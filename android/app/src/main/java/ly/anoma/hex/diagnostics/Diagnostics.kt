@@ -61,8 +61,9 @@ internal object Diagnostics {
     private const val RUNS = 2
 
     /** A way to run the clip: [threads] threads, [pool] of them kept ready with the model (0: new ones per graph) on
-     * the cores [mask] names (0: any core), or with Faster English dictation's model ([english]). */
-    private class Mode(val label: String, val threads: Int, val pool: Int, val mask: Long = 0, val english: Boolean = false)
+     * the cores [mask] names (0: any core), or with a Parakeet model ([english] / [ultra]). */
+    private class Mode(val label: String, val threads: Int, val pool: Int, val mask: Long = 0,
+                       val english: Boolean = false, val ultra: Boolean = false)
 
     /** Each way to keep the threads, named by what it does so reports from different builds read the same: ggml's
      * default of new threads for every graph, a kept pool on any core, the same pool on the fast cores (only where Hex
@@ -79,7 +80,9 @@ internal object Diagnostics {
             Mode(label(KEPT_FAST, dictation > 0), threads, threads, SpeechModel.poolMask).takeIf { SpeechModel.poolMask != 0L },
             Mode(KEPT_SIX, 6, 6, SpeechModel.poolMask).takeIf { fastCores(capacities) >= 6 },
             // Labs › Faster English dictation's model, once it is downloaded, whether or not its switch is on.
-            Mode(FASTER_MODE, threads, 0, english = true).takeIf { ModelStore.english.installed(c) != null })
+            Mode(FASTER_MODE, threads, 0, english = true).takeIf { ModelStore.english.installed(c) != null },
+            // Labs › Parakeet Ultra, once it is downloaded, whether or not its switch is on.
+            Mode(ULTRA_MODE, threads, 0, ultra = true).takeIf { ModelStore.ultra.installed(c) != null })
     }
 
     sealed interface Speed {
@@ -184,12 +187,15 @@ internal object Diagnostics {
             val before = sched()
             val sampler = CoreSampler(THREAD, cores(), parseCpuList(before.allowed)).also { it.start() }
             // Negative jobs: no dictation's ✕ (MicCapture counts up from 1) can stop this decode.
-            val measured = if (mode.english) SpeechModel.measureEnglish(c, pcm, -(++jobs))
-                else SpeechModel.measure(c, pcm, mode.threads, mode.pool, mode.mask, -(++jobs))
+            val measured = when {
+                mode.ultra -> SpeechModel.measureUltra(c, pcm, -(++jobs))
+                mode.english -> SpeechModel.measureEnglish(c, pcm, -(++jobs))
+                else -> SpeechModel.measure(c, pcm, mode.threads, mode.pool, mode.mask, -(++jobs))
+            }
             val (cores, clocks) = sampler.stop()
             if (measured == null) { into.value = Speed.Failed; return }
             runs += Run(mode.label, number, measured.downloaded, measured.wallMs, measured.cpuMs, measured.timings, measured.text,
-                before, sched(), cores, clocks, if (mode.english) SpeechModel.threads else 0)
+                before, sched(), cores, clocks, if (mode.english || mode.ultra) SpeechModel.threads else 0)
         }
         into.value = Speed.Done(runs, pcm.size / 16_000.0)
     }
@@ -211,6 +217,8 @@ internal object Diagnostics {
                 (if (ModelStore.small.installed(c) != null) "installed" else "not installed") +
                 "; dictation threads: ${SpeechModel.threads} ${runCatching { poolWords(SpeechModel.dictationCores()) }.getOrDefault("not known")}",
             fasterEnglishLine(SpeechPreferences(c).fastEnglish, ModelStore.english.installed(c) != null,
+                engineFor(SpeechPreferences(c).options(null))),
+            parakeetUltraLine(SpeechPreferences(c).parakeetUltra, ModelStore.ultra.installed(c) != null,
                 engineFor(SpeechPreferences(c).options(null))),
         ) + SpeechPreferences(c).let { s ->
             modelChoiceLines(s.pickModel, s.fastEnglishOffByHand, s.fastEnglish, ModelChoiceStore(c).state, ModelChoiceStore.decodeScale())
@@ -442,6 +450,7 @@ internal fun cgroupSummary(text: String) = text.lines().map { it.trim() }.filter
 
 /** The speed test's mode with Faster English dictation's model. */
 internal const val FASTER_MODE = "faster English dictation"
+internal const val ULTRA_MODE = "Parakeet Ultra"
 
 /** The speed test's rows, the same words in every build from 2412 on. */
 internal const val NEW_THREADS = "new threads every graph"
@@ -466,6 +475,10 @@ internal fun threadWords(t: LongArray) = "${t[6]} threads" + if (t.size >= 8) " 
 internal fun fasterEnglishLine(on: Boolean, downloaded: Boolean, engine: Engine) =
     "Faster English dictation: ${if (on) "on" else "off"}, ${if (downloaded) "downloaded" else "not downloaded"}; " +
         "the dictation language now uses ${if (engine == Engine.English && downloaded) "faster" else "standard"} dictation"
+
+internal fun parakeetUltraLine(on: Boolean, downloaded: Boolean, engine: Engine) =
+    "Parakeet Ultra: ${if (on) "on" else "off"}, ${if (downloaded) "downloaded" else "not downloaded"}; " +
+        "the dictation language now uses ${if (engine == Engine.Ultra && downloaded) "Parakeet Ultra" else "standard"} dictation"
 
 /** Labs › Pick the English model for this phone in the report: whether it is on, what it decided and when, the median it
  * decides on against the threshold, how far along the English dictations in a row are, and how many dictations didn't
@@ -564,10 +577,12 @@ private fun schedLine(parts: Map<String, String>) = parts.entries.joinToString("
 internal fun ranOn(ran: RanOn) = when (ran) {
     RanOn.Standard -> "standard dictation"
     RanOn.Faster -> "faster English dictation"
+    RanOn.Ultra -> "Parakeet Ultra"
     RanOn.NoFile -> "standard dictation, as faster English dictation's download is missing or failed its check"
     RanOn.LowMemory -> "standard dictation, as the phone was low on memory for faster English dictation"
     RanOn.LoadFailed -> "standard dictation, as faster English dictation's model didn't load"
     RanOn.FasterFailed -> "standard dictation, after faster English dictation failed (its try is in the decode's time)"
+    RanOn.UltraFailed -> "standard dictation, after Parakeet Ultra failed (its try is in the decode's time)"
 }
 
 /** The last real dictation's durations (MicCapture's [DictationTimes]), or that there was none since Hex started. */
@@ -655,8 +670,10 @@ internal fun report(facts: List<String>?, app: Diagnostics.Speed, keyboard: Diag
                 if (shared.isNotEmpty()) append("  same for every run: ").append(schedLine(shared)).append('\n')
                 speed.runs.forEach { append("  ").append(runLines(it, shared.keys)).append('\n') }
                 // Each model's text once: the faster model's punctuation needn't match today's.
-                val (standard, faster) = speed.runs.partition { it.mode != FASTER_MODE }
-                for ((label, runs) in listOf("text" to standard, "$FASTER_MODE text" to faster)) {
+                val standard = speed.runs.filter { it.mode != FASTER_MODE && it.mode != ULTRA_MODE }
+                val faster = speed.runs.filter { it.mode == FASTER_MODE }
+                val ultra = speed.runs.filter { it.mode == ULTRA_MODE }
+                for ((label, runs) in listOf("text" to standard, "$FASTER_MODE text" to faster, "$ULTRA_MODE text" to ultra)) {
                     if (runs.isEmpty()) continue
                     append("  ").append(label).append(": ").append(runs.first().text)
                     append(if (runs.all { it.text == runs.first().text }) " (every run)\n" else " (runs differ)\n")

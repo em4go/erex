@@ -163,6 +163,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     var vocabularyDraft by remember(imports) { mutableStateOf(speech.vocabularyTerms.joinToString("\n")) }
     val signature = remember(revision) { speech.signature }
     val fastEnglish = remember(revision) { speech.fastEnglish }
+    val parakeetUltra = remember(revision) { speech.parakeetUltra }
     val pickModel = remember(revision) { speech.pickModel }
     // Labs › Pick the English model for this phone chose faster English dictation, and nobody turned it off since.
     val chosenForPhone = remember(revision) { pickModel && !speech.fastEnglishOffByHand && ModelChoiceStore(context).state.decided }
@@ -174,6 +175,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val storedFixes = remember(revision) { fixStore.hasRecords() }
     var forgetting by remember { mutableStateOf(false) }
     val english = ModelStore.english.state.collectAsState().value
+    val ultra = ModelStore.ultra.state.collectAsState().value
     var signatureDraft by remember { mutableStateOf(speech.signatureText) }
     val emojiSuggestions = remember(revision) { typing.emojiSuggestions }
     val emojiSearch = remember(revision) { typing.emojiSearch }
@@ -398,7 +400,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                             // Chosen for this phone (Labs › Pick the English model for this phone), the line says what is
                             // true now: waiting for Wi-Fi, downloading, stopped, or in use.
                             val size = ModelStore.english.megabytes
-                            val line = if (!fastEnglish || listening) null else if (chosenForPhone) when (english) {
+                            val line = if (parakeetUltra && ultra == ModelStore.State.Ready) {
+                                stringResource(R.string.parakeet_ultra_in_use)
+                            } else if (!fastEnglish || listening) null else if (chosenForPhone) when (english) {
                                 ModelStore.State.Ready -> stringResource(R.string.fast_english_chosen)
                                 ModelStore.State.WaitingForWifi -> stringResource(R.string.fast_english_chosen_waiting, size)
                                 is ModelStore.State.Loading -> stringResource(R.string.fast_english_chosen_loading, size, english.percent)
@@ -504,6 +508,30 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                             action = {
                                                 ModelStore.english.delete(context); speech.fastEnglish = false
                                                 speech.fastEnglishOffByHand = ModelChoice.offByHandWhenFasterEnglishTurned(false, speech.fastEnglishOffByHand)
+                                            })
+                                    }
+                                }
+                                Rule()
+                                val ultraSize = ModelStore.ultra.megabytes
+                                Toggle(stringResource(R.string.parakeet_ultra), stringResource(R.string.parakeet_ultra_detail, ultraSize),
+                                    parakeetUltra, noteLines = Int.MAX_VALUE) {
+                                    speech.parakeetUltra = it
+                                    if (!it && ultra != ModelStore.State.Ready) ModelStore.ultra.delete(context)
+                                }
+                                if (parakeetUltra) {
+                                    Rule()
+                                    when (ultra) {
+                                        ModelStore.State.Available -> Entry(stringResource(R.string.fast_english_download, ultraSize), value = "",
+                                            action = { ModelStore.ultra.download(context) })
+                                        ModelStore.State.WaitingForWifi -> Entry(stringResource(R.string.fast_english_waiting_wifi, ultraSize),
+                                            value = stringResource(R.string.model_use_mobile_data), action = { ModelStore.ultra.useMobileData(context) }, titleLines = 2)
+                                        is ModelStore.State.Loading -> Entry(stringResource(R.string.fast_english_loading, ultraSize, ultra.percent))
+                                        is ModelStore.State.Retry -> Entry(stringResource(fastEnglishProblem(ultra.problem)),
+                                            value = stringResource(R.string.model_try_again), action = { ModelStore.ultra.download(context) })
+                                        ModelStore.State.Ready -> Entry(stringResource(R.string.fast_english_ready, ultraSize),
+                                            value = stringResource(R.string.fast_english_delete),
+                                            action = {
+                                                ModelStore.ultra.delete(context); speech.parakeetUltra = false
                                             })
                                     }
                                 }

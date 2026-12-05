@@ -149,6 +149,9 @@
     <string name="fast_english_no_connection">没有网络连接</string>
     <string name="fast_english_no_space">存储空间不足</string>
     <string name="fast_english_in_use">英语使用更快的听写（实验室）。</string>
+    <string name="parakeet_ultra">Parakeet Ultra (Q4)</string>
+    <string name="parakeet_ultra_detail">一次性下载 %1$d MB 后使用多语言语音模型（Moondream Parakeet Ultra Q4_K_M）。支持除挪威语外的所有语言；翻译仍使用 Whisper。</string>
+    <string name="parakeet_ultra_in_use">支持的语言使用 Parakeet Ultra（实验室）。</string>
     <string name="fast_english_waiting_wifi">%1$d MB，连上 Wi-Fi 后自动开始下载。</string>
     <string name="fast_english_chosen">英语使用更快的听写，已为这台手机选定。</string>
     <string name="fast_english_chosen_waiting">已为这台手机选定更快的英语听写：%1$d MB，连上 Wi-Fi 后自动开始下载。</string>

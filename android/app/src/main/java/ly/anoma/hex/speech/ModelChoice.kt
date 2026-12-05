@@ -45,7 +45,7 @@ internal object ModelChoice {
      * ([SpeechOptions.fastEnglish]), another model than the standard one wrote it, or no text went in. [scale] multiplies
      * the decode's time (debug builds' HexDecodeScale; 1 elsewhere). */
     fun sample(times: DictationTimes, options: SpeechOptions, scale: Double = 1.0): ChoiceSample? {
-        if (options.fastEnglish || times.ran != RanOn.Standard || times.insertedMs == null) return null
+        if (options.fastEnglish || options.parakeetUltra || times.ran != RanOn.Standard || times.insertedMs == null) return null
         val retried = times.timings?.let { it.size >= 10 && it[8] > 0 } ?: false
         return ChoiceSample(engineFor(options.copy(fastEnglish = true)) == Engine.English, times.keptMs,
             ((times.decodeEndedMs - times.decodeStartedMs) * scale).toLong(), times.model, retried)

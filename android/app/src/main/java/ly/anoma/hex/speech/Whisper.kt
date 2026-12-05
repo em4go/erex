@@ -65,13 +65,17 @@ internal object SpeechModel {
     private var handle = 0L
     /** The loaded model: the downloaded file's path, "" for the bundled one, null for none. */
     private var loaded: String? = null
-    /** Faster English dictation's session, while it is the model loaded. */
-    private var english = 0L
+    /** Active Parakeet session (either Faster English 110M or Parakeet Ultra 0.6B), while it is the model loaded. */
+    private var parakeet = 0L
+    /** Which Parakeet model is currently loaded in [parakeet], or null when none is loaded. */
+    private var parakeetKind: Engine? = null
     /** Whether libhexenglish.so has been loaded in this process: until then nothing touches [Parakeet]. */
     @Volatile private var englishUsed = false
-    /** Android's available memory below which an English dictation keeps today's model, when that is the one loaded,
+    /** Android's available memory below which a Parakeet dictation keeps today's model, when that is the one loaded,
      * rather than load another: loading is what gets the keyboard's process killed. */
     private const val SHORT_OF_MEMORY = 300_000_000L
+    /** Higher available memory threshold for Parakeet Ultra Q4_K_M (~486 MB weights). */
+    private const val SHORT_OF_MEMORY_ULTRA = 700_000_000L
 
     /** Debug builds only: core ratings that stand in for the kernel's, so an emulator (which rates none) can take the
      * pinned branch once. MainActivity sets it from `--es cpu_capacity 300,300,1024,1024` before anything reads them. */
@@ -113,7 +117,7 @@ internal object SpeechModel {
 
     @Synchronized fun prepare(app: Context, engine: Engine): Boolean {
         val before = opened
-        if (engine == Engine.Standard || openEnglish(app) != null) { load(app); ensurePool() }
+        if (engine == Engine.Standard || openParakeet(app, engine) != null) { load(app); ensurePool() }
         keep()
         return opened != before
     }
@@ -140,8 +144,13 @@ internal object SpeechModel {
     @Synchronized fun decode(app: Context, pcm: ShortArray, count: Int, options: SpeechOptions, job: Long): Decoded {
         val before = opened
         decodeAt = 0L; decodeCpu = -1L; whisperRan = false
-        val decoded = transcribe(engineFor(options), pcm, count, { abandoned == job },
-            english = { audio, n -> openEnglish(app) ?: decodeEnglish(app, audio, n, options.recognitionHints, job) },
+        val engine = engineFor(options)
+        val decoded = transcribe(engine, pcm, count, { abandoned == job },
+            english = { audio, n ->
+                openParakeet(app, engine) ?: if (engine == Engine.Ultra)
+                    decodeUltra(audio, n, options.spoken, options.recognitionHints, job)
+                else decodeEnglish(app, audio, n, options.recognitionHints, job)
+            },
             standard = { audio, n -> decodeStandard(app, audio, n, options.languages.joinToString(",") { it.code }, options.translate,
                 whisperPrompt(options.recognitionHints), job) })
         val ended = System.nanoTime()
@@ -166,7 +175,7 @@ internal object SpeechModel {
 
     private fun decodeEnglish(app: Context, pcm: ShortArray, count: Int, vocabulary: List<String>, job: Long): EnglishResult {
         decodeStarts()
-        return Parakeet.decode(english, pcm, count, vocabulary.takeIf { it.isNotEmpty() }?.toTypedArray(), job)
+        return Parakeet.decode(parakeet, pcm, count, vocabulary.takeIf { it.isNotEmpty() }?.toTypedArray(), job)
             ?.decodeToString()?.let { decoded ->
                 // A formatting step never costs a dictation: if it fails, the model's text goes out as it came.
                 try {
@@ -177,6 +186,22 @@ internal object SpeechModel {
                 }
             }?.let { text ->
                 try {
+                    SpokenNumbers.digits(text, vocabulary)
+                } catch (e: Exception) {
+                    Log.w("HexSpeech", "numbers as digits skipped: ${e.javaClass.simpleName}")
+                    text
+                }
+            }?.trim()
+            ?.let(EnglishResult::Text) ?: EnglishResult.Failed
+    }
+
+    /** Decodes with Parakeet Ultra (0.6B multilingual). Unlike 110M, 0.6B already punctuates sentence ends properly,
+     * so English-only SentenceEnds is skipped; SpokenNumbers runs only for English dictations. */
+    private fun decodeUltra(pcm: ShortArray, count: Int, spoken: DictationLanguage, vocabulary: List<String>, job: Long): EnglishResult {
+        decodeStarts()
+        return Parakeet.decode(parakeet, pcm, count, vocabulary.takeIf { it.isNotEmpty() }?.toTypedArray(), job)
+            ?.decodeToString()?.substringBefore('\n')?.let { text ->
+                if (spoken != DictationLanguage.English) text else try {
                     SpokenNumbers.digits(text, vocabulary)
                 } catch (e: Exception) {
                     Log.w("HexSpeech", "numbers as digits skipped: ${e.javaClass.simpleName}")
@@ -239,10 +264,21 @@ internal object SpeechModel {
      * runs it (its own thread count, SentenceEnds included); null when that model isn't downloaded or failed. Opening it
      * frees today's model, as a dictation would; the timing starts once it is open. */
     @Synchronized fun measureEnglish(app: Context, pcm: ShortArray, job: Long): Measured? {
-        if (ModelStore.english.installed(app) == null || openEnglish(app) != null) return null
+        if (ModelStore.english.installed(app) == null || openParakeet(app, Engine.English) != null) return null
         val cpu = android.os.Process.getElapsedCpuTime()
         val started = System.nanoTime()
         val result = decodeEnglish(app, pcm, pcm.size, emptyList(), job)
+        val wall = (System.nanoTime() - started) / 1_000_000
+        val processor = android.os.Process.getElapsedCpuTime() - cpu
+        keep()
+        return (result as? EnglishResult.Text)?.let { Measured(true, wall, processor, LongArray(0), it.text) }
+    }
+    /** Labs › Diagnostics' speed test with Parakeet Ultra, once downloaded. */
+    @Synchronized fun measureUltra(app: Context, pcm: ShortArray, job: Long): Measured? {
+        if (ModelStore.ultra.installed(app) == null || openParakeet(app, Engine.Ultra) != null) return null
+        val cpu = android.os.Process.getElapsedCpuTime()
+        val started = System.nanoTime()
+        val result = decodeUltra(pcm, pcm.size, DictationLanguage.English, emptyList(), job)
         val wall = (System.nanoTime() - started) / 1_000_000
         val processor = android.os.Process.getElapsedCpuTime() - cpu
         keep()
@@ -258,13 +294,13 @@ internal object SpeechModel {
     /** Frees the model off the caller's thread (it may wait for a dictation in progress). */
     fun releaseSoon() { timer.execute(::release) }
 
-    @Synchronized private fun release() { pending?.cancel(false); pending = null; unload(); freeEnglish() }
+    @Synchronized private fun release() { pending?.cancel(false); pending = null; unload(); freeParakeet() }
 
     /** Returns whether the downloaded model is the one loaded. */
     private fun load(app: Context): Boolean {
         val installed = ModelStore.small.installed(app)?.absolutePath
         if (handle != 0L && loaded == (installed ?: "")) return installed != null
-        unload(); freeEnglish()
+        unload(); freeParakeet()
         val path = ModelStore.small.verified(app)?.absolutePath
         if (path != null) {
             if (open(app, path)) return true
@@ -286,13 +322,15 @@ internal object SpeechModel {
 
     private fun unload() { if (handle != 0L) Whisper.free(handle); handle = 0L; loaded = null }
 
-    /** Opens Faster English dictation's model, freeing today's; null when it is ready, else why it can't run. Its file is
-     * hashed once per process ([ModelStore.verified]): one that is missing or fails goes unused, silently. */
-    private fun openEnglish(app: Context): EnglishResult.Unavailable? {
-        if (english != 0L) return null
-        val file = ModelStore.english.verified(app) ?: return EnglishResult.Unavailable(Unready.NoFile)
-        if (shortOfMemory(app)) return EnglishResult.Unavailable(Unready.LowMemory)
-        unload()
+    /** Opens the requested Parakeet model ([Engine.English] or [Engine.Ultra]), freeing any other loaded model;
+     * null when ready, else why it can't run. Its file is hashed once per process ([ModelStore.verified]). */
+    private fun openParakeet(app: Context, kind: Engine): EnglishResult.Unavailable? {
+        if (parakeet != 0L && parakeetKind == kind) return null
+        val store = if (kind == Engine.Ultra) ModelStore.ultra else ModelStore.english
+        val file = store.verified(app) ?: return EnglishResult.Unavailable(Unready.NoFile)
+        val minMem = if (kind == Engine.Ultra) SHORT_OF_MEMORY_ULTRA else SHORT_OF_MEMORY
+        if (shortOfMemory(app, minMem)) return EnglishResult.Unavailable(Unready.LowMemory)
+        unload(); freeParakeet()
         val loadedSession = try {
             Parakeet.load(file.absolutePath, threads)
         } catch (_: UnsatisfiedLinkError) {
@@ -302,19 +340,20 @@ internal object SpeechModel {
         if (loadedSession == 0L) {
             return EnglishResult.Unavailable(if (Parakeet.outOfMemory()) Unready.LowMemory else Unready.LoadFailed)
         }
-        english = loadedSession
+        parakeet = loadedSession
+        parakeetKind = kind
         englishUsed = true
         return null
     }
 
-    private fun freeEnglish() { if (english != 0L) Parakeet.free(english); english = 0L }
+    private fun freeParakeet() { if (parakeet != 0L) Parakeet.free(parakeet); parakeet = 0L; parakeetKind = null }
 
-    private fun shortOfMemory(app: Context): Boolean {
+    private fun shortOfMemory(app: Context, threshold: Long = SHORT_OF_MEMORY): Boolean {
         // Debug builds only: "adb shell setprop log.tag.HexLowMemory DEBUG" acts out a shortage, to see the fallback.
         if (BuildConfig.DEBUG && Log.isLoggable("HexLowMemory", Log.DEBUG)) return true
         val info = ActivityManager.MemoryInfo()
         app.getSystemService(ActivityManager::class.java)?.getMemoryInfo(info) ?: return false
-        return info.lowMemory || info.availMem < SHORT_OF_MEMORY
+        return info.lowMemory || info.availMem < threshold
     }
 
     private fun keep() {
