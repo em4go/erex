@@ -14,21 +14,23 @@ internal class EmojiWords(private val assets: AssetManager, private val backgrou
     /** Whether a read was started; a failed read stays requested and is never retried. */
     @Volatile var requested = false
         private set
+    @Volatile private var loadedWithCompat = false
 
     /** [word]'s emoji for a typing model in [language] when the list is in memory, else null. */
     fun match(word: String, language: String): String? = keywords?.match(word, language)
 
-    /** Reads the assets on [background], then calls [ready] there. Only the first call reads them,
-     * whether that read succeeds or fails. */
+    /** Reads the assets on [background], then calls [ready] there. Reloads once if EmojiCompat finishes
+     * loading after the initial read so newer downloadable emojis become available too. */
     fun load(ready: () -> Unit) {
+        val compatNow = EmojiSupport.isReady()
         synchronized(this) {
-            if (requested) return
+            if (requested && (loadedWithCompat || !compatNow)) return
             requested = true
+            loadedWithCompat = compatNow
         }
+        if (!compatNow) EmojiSupport.onReady { load(ready) }
         background.execute {
             keywords = try {
-                // Only what this platform can draw: minSdk 31 stops at Emoji 13.1, so a newer
-                // asset entry would otherwise be offered as tofu in the plain TextView strip.
                 val paint = Paint()
                 val loaded = HashMap<String, List<String>>()
                 for ((lang, path) in EmojiKeywords.ASSETS) {
@@ -37,7 +39,9 @@ internal class EmojiWords(private val assets: AssetManager, private val backgrou
                     }.getOrNull()?.let { loaded[lang] = it }
                 }
                 if (loaded.isEmpty()) null
-                else EmojiKeywords.parseMulti(loaded.mapValues { it.value.asSequence() }) { emoji -> paint.hasGlyph(emoji) }
+                else EmojiKeywords.parseMulti(loaded.mapValues { it.value.asSequence() }) { emoji ->
+                    EmojiSupport.canRender(paint, emoji)
+                }
             } catch (_: IOException) {
                 null
             }

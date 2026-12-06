@@ -49,15 +49,21 @@ internal class EmojiSearchIndex(private val assets: AssetManager, private val ba
     @Volatile var index: EmojiSearch? = null
         private set
     @Volatile private var requested = false
+    @Volatile private var loadedWithCompat = false
 
     fun load(ready: () -> Unit) {
-        synchronized(this) { if (requested) return; requested = true }
+        val compatNow = EmojiSupport.isReady()
+        synchronized(this) {
+            if (requested && (loadedWithCompat || !compatNow)) return
+            requested = true
+            loadedWithCompat = compatNow
+        }
+        if (!compatNow) EmojiSupport.onReady { load(ready) }
         background.execute {
             index = try {
-                // Only what this platform can draw, as EmojiWords: minSdk 31 stops at Emoji 13.1.
                 val paint = Paint()
                 val base = assets.open(EmojiSearch.ASSET).bufferedReader(Charsets.UTF_8).use {
-                    EmojiSearch.parse(it.lineSequence()) { emoji -> paint.hasGlyph(emoji) }
+                    EmojiSearch.parse(it.lineSequence()) { emoji -> EmojiSupport.canRender(paint, emoji) }
                 }
                 runCatching {
                     assets.open(EmojiSearch.ASSET_ES).bufferedReader(Charsets.UTF_8).use {
@@ -167,7 +173,7 @@ internal class EmojiSearchView(context: Context, ink: Int, quiet: Int, fill: Int
         val cell = dp(KeyboardMetrics.EMOJI_CELL)
         results.removeAllViews(); results.rowCount = rows
         for (e in emoji) results.addView(TextView(context).apply {
-            this.text = e; gravity = Gravity.CENTER; setTextSize(TypedValue.COMPLEX_UNIT_DIP, 28f); includeFontPadding = false
+            this.text = EmojiSupport.render(e); gravity = Gravity.CENTER; setTextSize(TypedValue.COMPLEX_UNIT_DIP, 28f); includeFontPadding = false
             setTextColor(ink); contentDescription = name(e) ?: e; isFocusable = true
             background = GradientDrawable().apply { cornerRadius = dp(8f).toFloat() }.let { shape ->
                 android.graphics.drawable.StateListDrawable().apply {

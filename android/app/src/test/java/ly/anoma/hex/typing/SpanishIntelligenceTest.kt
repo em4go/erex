@@ -90,6 +90,12 @@ class SpanishIntelligenceTest {
         assertTrue("❤️" in search.search("corazón"))
         assertTrue("🍺" in search.search("cerveza"))
         assertTrue("🔥" in search.search("fire"))
+        // Emoji 17.0 (Android 16) coverage in Spanish search, suggestions, and picker category CSV
+        assertTrue("🫪" in search.search("deformada"))
+        assertTrue("🫪" in search.search("distorsionada"))
+        assertTrue("🫍" in search.search("orca"))
+        assertEquals("🫍", keywords.match("orca", "es"))
+        assertTrue(File("src/main/res/raw/emoji_category_emotions.csv").readText().contains("🫪"))
     }
 
     @Test fun personalLanguageModelLearnsAndRoundTrips() {
