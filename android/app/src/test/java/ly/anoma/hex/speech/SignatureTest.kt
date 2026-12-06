@@ -106,6 +106,33 @@ class FastEnglishRoutingTest {
         assertEquals(486, ModelStore.ultra.megabytes)
     }
 
+    @Test fun cpuFeaturesDetectsArmV82I8mmFromAuxv() {
+        fun auxv(vararg pairs: Pair<Long, Long>): ByteArray {
+            val buf = java.nio.ByteBuffer.allocate((pairs.size + 1) * 16).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            for ((k, v) in pairs) { buf.putLong(k); buf.putLong(v) }
+            buf.putLong(0L); buf.putLong(0L)
+            return buf.array()
+        }
+        // Full ARMv9 (e.g. Cortex-A715 / Dimensity 7200-Ultra): all bits present -> true
+        assertTrue(CpuFeatures.hasArmV82I8mm(auxv(
+            CpuFeatures.AT_HWCAP to CpuFeatures.REQUIRED_HWCAP,
+            CpuFeatures.AT_HWCAP2 to CpuFeatures.HWCAP2_I8MM,
+        )))
+        // ARMv8.2 with dotprod+fp16 but no i8mm (e.g. Cortex-A76 / Dimensity 6080) -> false
+        assertFalse(CpuFeatures.hasArmV82I8mm(auxv(
+            CpuFeatures.AT_HWCAP to CpuFeatures.REQUIRED_HWCAP,
+            CpuFeatures.AT_HWCAP2 to 0L,
+        )))
+        // Baseline ARMv8.0 (e.g. Cortex-A73 / Snapdragon 685) -> false
+        assertFalse(CpuFeatures.hasArmV82I8mm(auxv(
+            CpuFeatures.AT_HWCAP to CpuFeatures.HWCAP_CRC32,
+            CpuFeatures.AT_HWCAP2 to 0L,
+        )))
+        // Empty or truncated auxv -> false
+        assertFalse(CpuFeatures.hasArmV82I8mm(ByteArray(0)))
+        assertFalse(CpuFeatures.hasArmV82I8mm(ByteArray(8)))
+    }
+
     /** Records what each model was given, and answers as told. */
     private class Models(val english: EnglishResult, val standard: String? = "standard text") {
         val englishGot = mutableListOf<Pair<ShortArray, Int>>()

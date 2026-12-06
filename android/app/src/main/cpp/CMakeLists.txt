@@ -78,3 +78,65 @@ target_link_libraries(hexenglish PRIVATE -Wl,--start-group ${BINARY_DIR}/src/lib
 target_link_options(hexenglish PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
 add_custom_command(TARGET hexenglish POST_BUILD VERBATIM
     COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DLIB=$<TARGET_FILE:hexenglish> -P ${CMAKE_CURRENT_LIST_DIR}/check-imports.cmake)
+
+# Optimized ARMv8.2-A + dotprod + fp16 + i8mm builds (chosen at runtime via AT_HWCAP/AT_HWCAP2).
+# Reuses the already-fetched and patched source trees of whisper_cpp and transcribe_cpp.
+ExternalProject_Add(whisper_cpp_v82
+    SOURCE_DIR ${whisper_cpp_SOURCE_DIR}
+    DOWNLOAD_COMMAND ""
+    UPDATE_COMMAND ""
+    PATCH_COMMAND ""
+    CMAKE_ARGS -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE} -DANDROID_ABI=${ANDROID_ABI}
+        -DANDROID_PLATFORM=${ANDROID_PLATFORM} -DANDROID_STL=${ANDROID_STL}
+        -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=${ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES}
+        -DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM} -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+        "-DCMAKE_C_FLAGS=${HEXENGLISH_FLAGS}" "-DCMAKE_CXX_FLAGS=${HEXENGLISH_FLAGS} -fvisibility-inlines-hidden"
+        -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=OFF -DWHISPER_BUILD_SERVER=OFF
+        -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_LLAMAFILE=OFF
+        -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16+i8mm
+    INSTALL_COMMAND ""
+    BUILD_BYPRODUCTS <BINARY_DIR>/src/libwhisper.a <BINARY_DIR>/ggml/src/libggml.a
+        <BINARY_DIR>/ggml/src/libggml-cpu.a <BINARY_DIR>/ggml/src/libggml-base.a)
+ExternalProject_Get_Property(whisper_cpp_v82 BINARY_DIR)
+set(WHISPER_V82_BIN ${BINARY_DIR})
+add_library(hexspeech_v82 SHARED hexspeech.cpp)
+add_dependencies(hexspeech_v82 whisper_cpp_v82)
+target_compile_features(hexspeech_v82 PRIVATE cxx_std_17)
+target_include_directories(hexspeech_v82 PRIVATE ${whisper_cpp_SOURCE_DIR}/include ${whisper_cpp_SOURCE_DIR}/ggml/include)
+target_link_libraries(hexspeech_v82 PRIVATE -Wl,--start-group ${WHISPER_V82_BIN}/src/libwhisper.a
+    ${WHISPER_V82_BIN}/ggml/src/libggml.a ${WHISPER_V82_BIN}/ggml/src/libggml-cpu.a
+    ${WHISPER_V82_BIN}/ggml/src/libggml-base.a -Wl,--end-group android log)
+target_link_options(hexspeech_v82 PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
+add_custom_command(TARGET hexspeech_v82 POST_BUILD VERBATIM
+    COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DLIB=$<TARGET_FILE:hexspeech_v82> -P ${CMAKE_CURRENT_LIST_DIR}/check-imports.cmake)
+
+ExternalProject_Add(transcribe_cpp_v82
+    DEPENDS transcribe_cpp
+    SOURCE_DIR ${SOURCE_DIR}
+    DOWNLOAD_COMMAND ""
+    UPDATE_COMMAND ""
+    PATCH_COMMAND ""
+    CMAKE_ARGS -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE} -DANDROID_ABI=${ANDROID_ABI}
+        -DANDROID_PLATFORM=${ANDROID_PLATFORM} -DANDROID_STL=${ANDROID_STL}
+        -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=${ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES}
+        -DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM} -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+        "-DCMAKE_C_FLAGS=${HEXENGLISH_FLAGS}" "-DCMAKE_CXX_FLAGS=${HEXENGLISH_FLAGS} -fvisibility-inlines-hidden"
+        -DTRANSCRIBE_BUILD_TESTS=OFF -DTRANSCRIBE_BUILD_EXAMPLES=OFF -DTRANSCRIBE_BUILD_TOOLS=OFF -DTRANSCRIBE_METAL=OFF
+        -DTRANSCRIBE_VULKAN=OFF -DTRANSCRIBE_USE_SYSTEM_BLAS=OFF -DTRANSCRIBE_USE_OPENMP=OFF -DTRANSCRIBE_BUILD_SHARED=OFF
+        -DTRANSCRIBE_GGML_BACKEND_DL=OFF -DTRANSCRIBE_INSTALL=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_LLAMAFILE=OFF
+        -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16+i8mm
+    INSTALL_COMMAND ""
+    BUILD_BYPRODUCTS <BINARY_DIR>/src/libtranscribe.a <BINARY_DIR>/ggml/src/libggml.a
+        <BINARY_DIR>/ggml/src/libggml-cpu.a <BINARY_DIR>/ggml/src/libggml-base.a)
+ExternalProject_Get_Property(transcribe_cpp_v82 BINARY_DIR)
+set(TRANSCRIBE_V82_BIN ${BINARY_DIR})
+add_library(hexenglish_v82 SHARED hexenglish.cpp)
+add_dependencies(hexenglish_v82 transcribe_cpp_v82)
+target_compile_features(hexenglish_v82 PRIVATE cxx_std_17)
+target_include_directories(hexenglish_v82 PRIVATE ${SOURCE_DIR}/include)
+target_link_libraries(hexenglish_v82 PRIVATE -Wl,--start-group ${TRANSCRIBE_V82_BIN}/src/libtranscribe.a
+    ${TRANSCRIBE_V82_BIN}/ggml/src/libggml.a ${TRANSCRIBE_V82_BIN}/ggml/src/libggml-cpu.a
+    ${TRANSCRIBE_V82_BIN}/ggml/src/libggml-base.a -Wl,--end-group android log)
+target_link_options(hexenglish_v82 PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
+add_custom_command(TARGET hexenglish_v82 POST_BUILD VERBATIM
+    COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DLIB=$<TARGET_FILE:hexenglish_v82> -P ${CMAKE_CURRENT_LIST_DIR}/check-imports.cmake)

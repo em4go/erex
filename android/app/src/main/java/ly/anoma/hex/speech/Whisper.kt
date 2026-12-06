@@ -377,7 +377,7 @@ internal fun fastCoreMask(capacities: List<Int?>): Long {
 }
 
 internal object Whisper {
-    init { System.loadLibrary("hexspeech") }
+    init { CpuFeatures.loadSpeechLibrary("hexspeech") }
     external fun load(assets: AssetManager, file: String?): Long
     external fun free(handle: Long)
     external fun decode(handle: Long, small: Boolean, pcm: ShortArray, count: Int, threads: Int,
