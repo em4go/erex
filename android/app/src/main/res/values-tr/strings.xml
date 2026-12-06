@@ -248,6 +248,12 @@
     <string name="compact_german_detail">ü, ö ve ä tuşları olmadan Almanca QWERTZ; bunlar için a, o veya u\'yu basılı tutun</string>
     <string name="learn_words">Yeni kelimeleri öğren</string>
     <string name="learn_words_detail">Hiçbir sözlüğün bilmediği ve yazdığınız gibi bıraktığınız bir kelime kişisel sözlüğünüze eklenir</string>
+    <string name="learn_phrases">İfadelerini öğren</string>
+    <string name="learn_phrases_detail">Sonraki kelime tahminlerini geliştirmek için sık kullandığın kelimeleri ve kelime çiftlerini bu telefonda saklar</string>
+    <string name="learn_phrases_reset">Öğrenilen ifadeleri sıfırla</string>
+    <string name="learn_phrases_reset_confirm">Öğrenilen tüm kelimeler ve çiftler unutulsun mu?</string>
+    <string name="bilingual_english">İki dilli İngilizce</string>
+    <string name="bilingual_english_detail">Başka bir düzende yazarken İngilizce kelimeleri tanır, düzeltmez ve İngilizce tamamlamalar sunar</string>
     <string name="fast_taps">Hızlı dokunuşlara esneklik</string>
     <string name="fast_taps_detail">Hızlı dokunuşları her tuşun çevresinde daha geniş bir alanla okur. Geri aldığınız otomatik düzeltmelerden ve seçtiğiniz düzeltmelerden bu telefonda kendini ayarlar.</string>
     <string name="letter_spaces">Boşluk çubuğunun üstündeki harfler boşluk olsun</string>

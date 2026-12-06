@@ -60,6 +60,7 @@ import ly.anoma.hex.typing.AdaptiveTouchStore
 import ly.anoma.hex.typing.FastTaps
 import ly.anoma.hex.typing.ImportedWords
 import ly.anoma.hex.typing.PersonalDictionary
+import ly.anoma.hex.typing.PersonalLanguageStore
 import ly.anoma.hex.typing.PersonalWords
 import ly.anoma.hex.typing.SpatialDecoder
 import ly.anoma.hex.typing.TypingModel
@@ -144,7 +145,8 @@ class HexKeyboard : InputMethodService() {
             adaptiveTouch = { if (feedback.adaptiveTouch) AdaptiveTouchStore.get(this) else null },
             fastTaps = { if (feedback.fastTaps) FastTaps(feedback.fastTapsGain) { feedback.fastTapsGain = it } else null },
             swipeUnavailable = ::swipeUnavailable,
-            learnWord = ::learnWord)
+            learnWord = ::learnWord,
+            personalLanguage = { if (feedback.learnPhrases) PersonalLanguageStore.get(this) else null })
     }
     /** Labs › Keyboard › Emoji search's index, read the first time a search opens. */
     internal val emojiSearchIndex by lazy { EmojiSearchIndex(assets, words) }
@@ -163,6 +165,8 @@ class HexKeyboard : InputMethodService() {
         if (key == TypingPreferences.PASSWORD_MANAGER_SUGGESTIONS) clearInline()
         if (key == TypingPreferences.HEIGHT) resize()
         if (key == TypingPreferences.ADAPTIVE_TOUCH) engine.adaptiveTouchChanged()
+        if (key == TypingPreferences.LEARN_PHRASES) engine.learnPhrasesChanged()
+        if (key == TypingPreferences.BILINGUAL_ENGLISH) engine.bilingualEnglishChanged()
         if (key == TypingPreferences.FAST_TAPS) engine.fastTapsChanged()
         if (key == TypingPreferences.FAST_TAPS_GAIN) engine.fastTapsGainChanged(feedback.fastTapsGain)
         if (key == TypingPreferences.LETTER_SPACES) engine.letterSpacesChanged()

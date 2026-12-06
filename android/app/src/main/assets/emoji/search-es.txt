@@ -1,0 +1,386 @@
+# Spanish emoji search index for Hex Android.
+# emoji<TAB>name words|keywords
+😀	cara sonriente|alegre feliz risa sonrisa contento
+😃	cara sonriente ojos grandes|alegre feliz risa sonrisa genial
+😄	cara sonriente ojos alegres|alegre feliz risa jaja sonrisa
+😁	cara radiante|dientes sonrisa feliz alegre
+😆	cara riendo ojos cerrados|jaja jajaja risa gracioso carcajada
+😅	cara sonriente sudor|nervioso alivio uff sudor jeje
+🤣	revolcandose de risa|jajaja carcajada gracioso llorando risa
+😂	cara llorando de risa|jaja jajaja risa gracioso lagrimas
+🙂	cara ligeramente sonriente|sonrisa bien tranquilo
+🙃	cara al reves|ironia sarcasmo broma
+🫠	cara derritiendose|calor verguenza derretir sarcasmo
+😉	cara guinando|guino broma complice coqueto
+😊	cara feliz sonrojada|feliz contento alegre sonrojado tierno
+😇	cara con aureola|angel bueno inocente santo
+🥰	cara enamorada corazones|amor carino adorable te quiero tierno
+😍	cara ojos de corazon|amor enamorado encanta guapo guapa bonito
+🤩	cara ojos de estrella|increible genial emocionado fan wow
+😘	cara lanzando beso|beso besos amor carino muak
+😗	cara besando|beso amor carino
+😚	cara besando ojos cerrados|beso amor tierno
+😙	cara besando ojos sonrientes|beso amor
+🥲	cara sonriente con lagrima|emocion orgullo alivio agradecido
+😋	cara saboreando|rico deliciosa comida hambre yummy
+😛	cara sacando lengua|broma gracioso divertido
+😜	cara guinando lengua|loco broma fiesta divertido
+🤪	cara alocada|loco loca gracioso chiflado
+😝	cara ojos cerrados lengua|broma asco gracioso
+🤑	cara dinero|dinero rico pasta dolar euro
+🤗	cara abrazando|abrazo abrazos carino bienvenida
+🤭	cara mano en la boca|ups risa secreto sorpresa
+🫢	cara ojos abiertos mano boca|sorpresa susto incredulo
+🫣	cara espiando|espiar miedo verguenza timido
+🤫	cara pidiendo silencio|silencio callar secreto shh
+🤔	cara pensativa|pensar pensando duda hmm
+🫡	cara saludando|saludo respeto si senor entendido
+🤐	cara cremallera|silencio secreto callado
+🤨	cara ceja levantada|duda sospecha raro esceptico
+😐	cara neutral|serio normal sin emocion
+😑	cara inexpresiva|serio aburrido meh
+😶	cara sin boca|silencio callado mudo
+😏	cara picara|picaro chulo sarcasmo coqueto
+😒	cara aburrida|molesto enfadado envidia aburrido meh
+🙄	cara ojos en blanco|obvio pesado aburrido cansado
+😬	cara mueca|nervioso incomodo dientes ups
+😮‍💨	cara exhalando|alivio suspiro uff cansado
+🤥	cara mentirosa|mentira pinocho nariz
+🫨	cara temblando|temblor susto sorpresa shock
+😌	cara aliviada|calma paz tranquilo alivio
+😔	cara pensativa triste|triste pena desanimado
+😪	cara con sueno|sueno cansado dormir
+🤤	cara babeando|hambre rico deseo baba
+😴	cara durmiendo|dormir sueno siesta cansado zzz
+😷	cara mascarilla|enfermo medico virus tos
+🤒	cara termometro|enfermo fiebre malo
+🤕	cara vendada|herida golpe dolor malo
+🤢	cara nauseas|asco vomito malo enfermo
+🤮	cara vomitando|asco vomitar enfermo
+🤧	cara estornudando|resfriado alergia panuelo estornudo
+🥵	cara calor|calor verano sudor fuego picante
+🥶	cara frio|frio congelado hielo invierno
+🥴	cara mareada|mareo borracho fiesta raro
+😵	cara aturdida|mareo shock locura
+🤯	cabeza explotando|impresionante locura alucinar wow flipo
+🤠	cara vaquero|vaquero sombrero oeste
+🥳	cara fiesta|fiesta cumpleanos celebrar feliz
+🥸	cara disfrazada|disfraz gafas bigote incognito
+😎	cara gafas de sol|guay mola genial verano chulo
+🤓	cara empollon|gafas estudiar inteligente friki
+🧐	cara monoculo|investigar curioso elegante
+😕	cara confusa|duda confuso raro
+😟	cara preocupada|preocupado miedo nervioso
+🙁	cara triste|triste mal pena
+☹️	cara muy triste|triste mal pena
+😮	cara sorprendida|sorpresa asombro oh
+😯	cara asombrada|sorpresa callado
+😲	cara pasmada|sorpresa shock
+😳	cara sonrojada|verguenza rojo sorpresa timido
+🥺	cara suplicando|porfa tierno por favor ojitos
+🥹	cara conteniendo lagrimas|emocion orgullo tierno agradecido
+😦	cara boca abierta|sorpresa miedo
+😧	cara angustiada|angustia miedo preocupado
+😨	cara asustada|miedo susto terror
+😰	cara ansiosa sudor|nervioso ansiedad miedo
+😥	cara triste aliviada|pena alivio sudor
+😢	cara llorando|triste llorar lagrima pena
+😭	cara llorando fuerte|llorar llorando triste pena drama
+😱	cara gritando miedo|susto terror grito miedo omg
+😖	cara frustrada|frustracion rabia dolor
+😣	cara perseverante|dolor esfuerzo aguantar
+😞	cara decepcionada|decepcion triste mal
+😓	cara sudor frio|estres cansado alivio
+😩	cara agotada|cansado agotado estres uff
+😫	cara cansada|cansado agotado estres
+🥱	cara bostezando|sueno aburrido cansado bostezo
+😤	cara humo nariz|rabia enfadado orgullo triunfo
+😡	cara enfadada roja|enfadado rabia furia odio enojado
+😠	cara enfadada|enfadado molesto rabia enojado
+🤬	cara insultando|rabia palabrotas furia enfadado
+😈	diablo sonriente|diablo malo travieso demonio
+👿	diablo enfadado|diablo demonio malo
+💀	calavera|muerte muerto risa esqueleto
+☠️	calavera huesos|peligro veneno pirata muerte
+💩	caca|mierda broma gracioso
+🤡	payaso|circo broma gracioso tonto
+👻	fantasma|halloween susto miedo
+👽	alien|extraterrestre ovni espacio
+👾	monstruo alien|videojuego retro juego
+🤖	robot|ia tecnologia maquina bot
+👋	mano saludando|hola adios saludo buenas
+🤚	dorso de mano|parar mano alto
+🖐️	mano abierta|cinco parar hola
+✋	mano levantada|parar alto cinco
+👌	mano ok|vale perfecto bien ok okey
+🤌	dedos juntos|italiano que dices perfecto
+🤏	mano pellizco|poco poquito pequeno
+✌️	mano victoria|paz victoria foto guay
+🤞	dedos cruzados|suerte ojala promesa
+🤟	gesto te quiero|amor rock te quiero
+🤘	cuernos rock|rock musica concierto fiesta
+🤙	llamame|llamar surf guay tranqui
+👈	dedo izquierda|izquierda senalar
+👉	dedo derecha|derecha senalar tu
+👆	dedo arriba|arriba senalar
+👇	dedo abajo|abajo senalar
+☝️	indice arriba|uno idea atencion
+👍	pulgar arriba|bien si genial ok aprobar like
+👎	pulgar abajo|mal no fatal dislike
+✊	puno levantado|fuerza lucha poder
+👊	puno|golpe chocar amigo
+🤛	puno izquierda|chocar golpe
+🤜	puno derecha|chocar golpe
+👏	aplausos|bravo aplauso bien felicidades
+🙌	manos arriba|celebrar fiesta vamos genial viva
+🫶	manos corazon|amor carino gracias
+👐	manos abiertas|abrazo abrir
+🤲	palmas juntas arriba|pedir rezar por favor
+🤝	apreton de manos|trato acuerdo amigo equipo
+🙏	manos juntas|gracias por favor porfa rezar perdon
+✍️	mano escribiendo|escribir nota firmar
+💅	unas pintadas|unas moda diva belleza
+💪	biceps|fuerza fuerte gimnasio entrenar poder
+❤️	corazon rojo|amor te quiero corazon vida
+🧡	corazon naranja|amor naranja
+💛	corazon amarillo|amor amistad amarillo
+💚	corazon verde|amor naturaleza verde
+💙	corazon azul|amor confianza azul
+💜	corazon morado|amor morado lila
+🖤	corazon negro|amor negro oscuro
+🤍	corazon blanco|amor paz blanco
+🤎	corazon marron|amor marron
+💔	corazon roto|triste desamor roto pena
+❤️‍🔥	corazon en llamas|pasion amor fuego
+💕	dos corazones|amor carino pareja
+💞	corazones girando|amor
+💓	corazon latiendo|amor emocion
+💗	corazon creciendo|amor
+💖	corazon brillante|amor brillo
+💘	corazon flecha|amor cupido romance
+💝	corazon lazo|regalo amor
+🔥	fuego|llama caliente genial top lit ardiendo
+✨	brillos|magia limpio estrellas nuevo genial
+⭐	estrella|favorito genial noche
+🌟	estrella brillante|genial magia brillo
+💫	estrella fugaz|mareo magia
+💥	explosion|boom golpe impacto
+💯	cien puntos|perfecto verdad cien mucho total
+🎉	canon confeti|fiesta celebrar felicidades cumpleanos
+🎊	bola confeti|fiesta celebrar
+🎈	globo|fiesta cumpleanos
+🎁	regalo|cumpleanos navidad sorpresa presente
+🎂	tarta cumpleanos|cumple cumpleanos pastel torta fiesta
+🍰	trozo tarta|pastel postre dulce
+🧁	cupcake|magdalena postre dulce
+🏆	trofeo|premio ganar campeon exito mejor
+🥇	medalla oro|primero ganador oro
+🥈	medalla plata|segundo plata
+🥉	medalla bronce|tercero bronce
+⚽	balon futbol|futbol deporte partido gol
+🏀	baloncesto|basket deporte pelota
+🎾	tenis|raqueta deporte
+🎮	mando videojuegos|juego jugar consola gamer
+🎵	nota musical|musica cancion sonido
+🎶	notas musicales|musica cancion cantar
+🎸	guitarra|musica rock concierto
+🎤	microfono|cantar karaoke podcast voz
+🎧	auriculares|musica escuchar podcast
+🎬	claqueta|cine pelicula peli grabar
+📷	camara|foto fotografia
+📸	camara flash|foto fotos
+📱	movil|telefono celular smartphone llamar
+💻	portatil|ordenador computadora trabajo programar
+🖥️	ordenador escritorio|pantalla pc computadora
+⌨️	teclado|escribir ordenador
+⌚	reloj|hora tiempo
+⏰	despertador|alarma hora manana
+📅	calendario|fecha dia cita reunion
+📌	chincheta|fijar ubicacion nota
+📍	chincheta redonda|ubicacion sitio lugar mapa
+📎	clip|adjuntar oficina
+✏️	lapiz|escribir dibujar
+📝	nota|escribir lista examen apuntes
+📖	libro abierto|leer estudiar historia
+📚	libros|estudiar universidad colegio biblioteca
+💰	bolsa dinero|dinero pasta rico banco
+💵	billete dolar|dinero pagar
+💶	billete euro|dinero euros pagar
+💳	tarjeta credito|pagar compra banco
+🛒	carrito compra|supermercado compras comprar
+🔑	llave|abrir casa secreto coche
+🔒	candado cerrado|seguro privado bloqueo
+🔓	candado abierto|abierto desbloquear
+💡	bombilla|idea luz pensar genio
+🔋	bateria|energia carga movil
+⚡	rayo|energia rapido electricidad tormenta
+☀️	sol|calor verano dia buen tiempo
+🌤️	sol y nube|clima tiempo
+⛅	nubes y sol|nublado tiempo
+☁️	nube|nublado cielo
+🌧️	lluvia|lloviendo agua paraguas
+⛈️	tormenta|rayo lluvia trueno
+❄️	copo nieve|frio invierno nieve navidad
+🌈	arcoiris|colores lluvia orgullo
+🌙	luna|noche dormir
+🌍	planeta tierra|mundo pais viaje europa africa
+🌎	planeta america|mundo pais viaje
+🐶	perro|perrito mascota animal guau
+🐱	gato|gatito mascota animal miau
+🐭	raton|animal
+🐹	hamster|mascota animal
+🐰	conejo|animal pascua
+🦊	zorro|animal astuto
+🐻	oso|animal peluche
+🐼	panda|oso animal china
+🐨	koala|animal australia
+🐯	tigre|animal felino
+🦁	leon|animal rey valiente
+🐮	vaca|animal leche granja
+🐷	cerdo|animal granja
+🐸	rana|sapo animal
+🐵	mono|animal gracioso
+🐔	gallina|pollo animal
+🐧	pinguino|animal frio
+🐦	pajaro|ave volar animal
+🦆	pato|animal
+🦅	aguila|ave animal
+🦉	buho|sabio noche animal
+🦇	murcielago|noche halloween
+🐺	lobo|animal
+🐴	caballo|animal
+🦄	unicornio|magia fantasia
+🐝	abeja|miel insecto
+🦋	mariposa|naturaleza bonita
+🐌	caracol|lento
+🐙	pulpo|mar animal
+🐠	pez|mar agua
+🐟	pescado|mar comida
+🐬	delfin|mar playa
+🐳	ballena|mar grande
+🦈	tiburon|mar peligro
+🐊	cocodrilo|animal
+🐢	tortuga|lento animal
+🐍	serpiente|animal
+🐉	dragon|fantasia fuego
+🦕	dinosaurio|animal antiguo
+🌹	rosa|flor amor romantico
+🌸	flor cerezo|primavera flor bonita
+🌻	girasol|flor sol verano
+🌷	tulipan|flor primavera
+💐	ramo flores|regalo amor
+🌵	cactus|desierto planta
+🌴	palmera|playa verano vacaciones
+🌳	arbol|naturaleza bosque parque
+🌲	pino|bosque navidad
+🍀	trebol|suerte ojala
+🍃	hojas viento|naturaleza otono
+🍎	manzana roja|fruta sano
+🍊	naranja|fruta vitamina
+🍋	limon|fruta acido
+🍌	platano|banana fruta
+🍉	sandia|fruta verano
+🍇	uvas|fruta vino
+🍓	fresa|fruta dulce
+🍑	melocoton|durazno fruta
+🍍	pina|fruta tropical
+🥑	aguacate|palta sano comida
+🍅	tomate|verdura ensalada
+🥕	zanahoria|verdura
+🌽	maiz|choclo verdura
+🌶️	chile picante|picante fuego comida
+🥦	brocoli|verdura sano
+🍄	hongo|seta comida
+🍞	pan|desayuno comida
+🥐	croissant|desayuno merienda
+🧀	queso|comida
+🥚	huevo|desayuno comida
+🍳	huevo frito|desayuno cocinar sarten
+🥓	bacon|desayuno carne
+🥩	carne|filete asado comida
+🍗	pollo|carne comida
+🍔	hamburguesa|comida rapida cena
+🍟	patatas fritas|papas comida rapida
+🍕	pizza|comida cena fiesta
+🌭	perrito caliente|comida rapida
+🥪	sandwich|bocadillo merienda
+🌮	taco|tacos comida mexicana
+🌯	burrito|comida mexicana
+🥗	ensalada|sano verdura comida
+🥘	paella|arroz comida espana
+🍝	pasta|espaguetis comida italiana
+🍜	ramen|sopa fideos comida
+🍲	olla comida|sopa guiso cena
+🍣	sushi|comida japonesa pescado
+🍦	helado|postre verano dulce
+🍩	donut|dona dulce merienda
+🍪	galleta|dulce merienda
+🍫	chocolate|dulce postre
+🍬	caramelo|dulce
+☕	cafe|cafecito manana desayuno taza
+🍵	te|infusion matcha taza
+🍺	cerveza|birra cana bar fiesta
+🍻	cervezas brindando|canas birras brindis fiesta
+🥂	copas brindando|brindis salud champan celebrar
+🍷	copa vino|vino cena copa
+🍸	coctel|copa fiesta bar
+🍾	botella champan|celebrar fiesta brindis
+🥤	refresco|bebida vaso
+💧	gota agua|agua sed lluvia
+🚗	coche|auto carro conducir viaje
+🚕	taxi|coche transporte
+🚌	autobus|bus transporte
+🚆	tren|metro transporte viaje
+✈️	avion|viaje volar vacaciones aeropuerto
+🚀	cohete|espacio rapido despegue
+⛵	barco velero|mar navegar viaje
+🚲	bicicleta|bici deporte paseo
+🏍️	moto|motocicleta
+🏠	casa|hogar vivienda
+🏡	casa jardin|hogar vivienda
+🏢	edificio|oficina trabajo piso
+🏥	hospital|medico clinica salud
+🏫	colegio|escuela instituto clase
+🏖️	playa|vacaciones verano mar sol
+⛰️	montana|naturaleza senderismo
+🏕️	camping|tienda naturaleza
+✅	marca verificacion|si correcto hecho ok listo aprobado
+❌	cruz roja|no error mal cancelar
+⚠️	advertencia|peligro aviso atencion cuidado
+🚫	prohibido|no cancelar
+❓	interrogacion|pregunta duda que
+❗	exclamacion|atencion importante sorpresa
+💬	bocadillo dialogo|mensaje chat hablar comentar
+💭	nube pensamiento|pensar idea sueno
+🔔	campana|notificacion aviso alerta
+🔕	campana tachada|silencio sin sonido
+🔊	altavoz alto|sonido volumen ruido
+🔇	altavoz silencio|silencio mute
+🔍	lupa|buscar investigar
+💊	pastilla|medicina farmacia enfermo
+🩹	tirita|herida curar
+🩺	estetoscopio|medico doctor salud
+🧹	escoba|limpiar barrer
+🧺	cesta|ropa picnic
+🧼	jabon|lavar limpio
+🧻	papel higienico|bano
+🛍️	bolsas compra|compras tienda regalo
+🎒	mochila|colegio viaje escuela
+🧳	maleta|viaje vacaciones aeropuerto
+👓	gafas|lentes ver leer
+🕶️	gafas sol|verano sol guay
+☂️	paraguas|lluvia
+🇪🇸	bandera espana|espana espanol
+🇲🇽	bandera mexico|mexico mexicano
+🇦🇷	bandera argentina|argentina
+🇨🇴	bandera colombia|colombia
+🇨🇱	bandera chile|chile
+🇵🇪	bandera peru|peru
+🇺🇸	bandera estados unidos|eeuu usa ingles
+🇬🇧	bandera reino unido|uk ingles londres
+🇫🇷	bandera francia|francia frances
+🇮🇹	bandera italia|italia italiano
+🇩🇪	bandera alemania|alemania aleman
+🇵🇹	bandera portugal|portugal portugues
+🇧🇷	bandera brasil|brasil brasileno
+🇯🇵	bandera japon|japon japones

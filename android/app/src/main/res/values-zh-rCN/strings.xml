@@ -243,6 +243,12 @@
     <string name="compact_german_detail">德语 QWERTZ 不显示 ü、ö、ä 键；长按 a、o 或 u 输入</string>
     <string name="learn_words">学习新词</string>
     <string name="learn_words_detail">你保留原样输入、且词典中没有的词会加入你的个人词典</string>
+    <string name="learn_phrases">学习常用短语</string>
+    <string name="learn_phrases_detail">在本机记录你常用的词和词组，以改进下一词预测</string>
+    <string name="learn_phrases_reset">重置已学短语</string>
+    <string name="learn_phrases_reset_confirm">清除所有已学习的词和词组？</string>
+    <string name="bilingual_english">双语英语</string>
+    <string name="bilingual_english_detail">在其他键盘布局中同时识别英语单词，避免误改并提供英语补全</string>
     <string name="fast_taps">快速点击更宽松</string>
     <string name="fast_taps_detail">快速点击时，每个按键周围的识别范围更大。会根据你撤销的自动更正和你选择的更正，在这台手机上自行调整。</string>
     <string name="letter_spaces">空格键上方的字母可当作空格</string>

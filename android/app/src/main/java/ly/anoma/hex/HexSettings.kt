@@ -51,6 +51,7 @@ import ly.anoma.hex.keyboard.KeyboardHeight
 import ly.anoma.hex.speech.*
 import ly.anoma.hex.typing.AdaptiveTouchModel
 import ly.anoma.hex.typing.AdaptiveTouchStore
+import ly.anoma.hex.typing.PersonalLanguageStore
 import ly.anoma.hex.typing.TypingPreferences
 import ly.anoma.hex.updates.Updates
 import ly.anoma.hex.words.ImportedWordsRows
@@ -194,6 +195,10 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val swiftKeyLayout = remember(revision) { typing.swiftKeyLayout }
     val compactGerman = remember(revision) { typing.compactGerman }
     val learnWords = remember(revision) { typing.learnWords }
+    val learnPhrases = remember(revision) { typing.learnPhrases }
+    val phrasesStored = remember(revision) { PersonalLanguageStore.stored(context) }
+    var resettingPhrases by remember { mutableStateOf(false) }
+    val bilingualEnglish = remember(revision) { typing.bilingualEnglish }
     val adaptiveTouch = remember(revision) { typing.adaptiveTouch }
     val fastTaps = remember(revision) { typing.fastTaps }
     val letterSpaces = remember(revision) { typing.letterSpaces }
@@ -692,6 +697,28 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 Rule()
                                 Toggle(stringResource(R.string.learn_words), stringResource(R.string.learn_words_detail),
                                     learnWords) { typing.learnWords = it }
+                                Rule()
+                                Toggle(stringResource(R.string.learn_phrases), stringResource(R.string.learn_phrases_detail),
+                                    learnPhrases, noteLines = Int.MAX_VALUE) { typing.learnPhrases = it }
+                                if (learnPhrases || phrasesStored) {
+                                    Rule()
+                                    if (resettingPhrases) {
+                                        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically) {
+                                            Label(stringResource(R.string.learn_phrases_reset_confirm), size = 14, lines = 2,
+                                                mod = Modifier.weight(1f))
+                                            Action(stringResource(R.string.learn_fixes_cancel)) { resettingPhrases = false }
+                                            Action(stringResource(R.string.adaptive_touch_reset_action)) {
+                                                PersonalLanguageStore.clear(context); resettingPhrases = false
+                                            }
+                                        }
+                                    } else {
+                                        Entry(stringResource(R.string.learn_phrases_reset), action = { resettingPhrases = true })
+                                    }
+                                }
+                                Rule()
+                                Toggle(stringResource(R.string.bilingual_english), stringResource(R.string.bilingual_english_detail),
+                                    bilingualEnglish, noteLines = Int.MAX_VALUE) { typing.bilingualEnglish = it }
                                 Rule()
                                 // Labs › Keyboard › Looser fast taps: off, every tap is read with the same spread, nothing is tuned,
                                 // and what it tuned is forgotten.

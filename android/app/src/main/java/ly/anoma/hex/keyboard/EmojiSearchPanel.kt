@@ -56,9 +56,14 @@ internal class EmojiSearchIndex(private val assets: AssetManager, private val ba
             index = try {
                 // Only what this platform can draw, as EmojiWords: minSdk 31 stops at Emoji 13.1.
                 val paint = Paint()
-                assets.open(EmojiSearch.ASSET).bufferedReader(Charsets.UTF_8).use {
+                val base = assets.open(EmojiSearch.ASSET).bufferedReader(Charsets.UTF_8).use {
                     EmojiSearch.parse(it.lineSequence()) { emoji -> paint.hasGlyph(emoji) }
                 }
+                runCatching {
+                    assets.open(EmojiSearch.ASSET_ES).bufferedReader(Charsets.UTF_8).use {
+                        base.withExtraKeywords(it.lineSequence())
+                    }
+                }.getOrDefault(base)
             } catch (_: IOException) {
                 EmojiSearch.parse(emptySequence())
             }

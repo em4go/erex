@@ -149,6 +149,16 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var learnWords: Boolean
         get() = prefs.getBoolean(LEARN_WORDS, false)
         set(value) { prefs.edit().putBoolean(LEARN_WORDS, value).apply() }
+    /** Labs › Keyboard › Learn your phrases: remembers your own frequent words and word pairs locally on this phone
+     * ([PersonalLanguageModel]) to improve next-word predictions and completions. Off by default. */
+    var learnPhrases: Boolean
+        get() = prefs.getBoolean(LEARN_PHRASES, false)
+        set(value) { prefs.edit().putBoolean(LEARN_PHRASES, value).apply() }
+    /** Labs › Keyboard › Bilingual English: recognizes English words alongside a non-English layout so English words
+     * stay uncorrected and get English completions/fixes without switching keyboards. Off by default. */
+    var bilingualEnglish: Boolean
+        get() = prefs.getBoolean(BILINGUAL_ENGLISH, false)
+        set(value) { prefs.edit().putBoolean(BILINGUAL_ENGLISH, value).apply() }
     /** Labs › Keyboard › Adaptive touch: the decoder reads taps with your own key centres once it has learned them
      * ([AdaptiveTouch], kept by [AdaptiveTouchStore]). Off by default. */
     var adaptiveTouch: Boolean
@@ -293,6 +303,8 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val SWIFTKEY_LAYOUT = "swiftKeyLayout"
         const val COMPACT_GERMAN = "compactGerman"
         const val LEARN_WORDS = "learnWords"
+        const val LEARN_PHRASES = "learnPhrases"
+        const val BILINGUAL_ENGLISH = "bilingualEnglish"
         const val ADAPTIVE_TOUCH = "adaptiveTouch"
         const val FAST_TAPS = "fastTaps"
         const val FAST_TAPS_GAIN = "fastTapsGain"

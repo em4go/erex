@@ -1,0 +1,133 @@
+package ly.anoma.hex.typing
+
+import java.io.File
+import ly.anoma.hex.keyboard.KeyboardLetters
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SpanishIntelligenceTest {
+    private val esModel by lazy { TypingModel.file(File("src/main/assets/typing/es.hextm"), "es") }
+    private val enModel by lazy { TypingModel.file(File("src/main/assets/typing/en.hextm"), "en") }
+
+    private fun esGrid(): KeyGrid {
+        val rows = KeyboardLetters.rows("es")
+        val columns = rows.maxOf { it.length }
+        return KeyGrid(buildMap {
+            for ((row, letters) in rows.withIndex()) for ((i, c) in letters.withIndex())
+                if (c.isLetter()) put(c, KeyPoint(((columns - letters.length) / 2.0 + i + 0.5) * 40.0, (row + 0.5) * 56.0))
+        }, 40.0, 56.0, KeyRect(64.76, 212.0, 303.1, 257.0))
+    }
+
+    private fun TypingWord.type(grid: KeyGrid, text: String, before: String = "") = also {
+        reset(before)
+        for (c in text) {
+            val lower = c.lowercaseChar()
+            val p = grid.centres[lower] ?: error("No key for $c")
+            letter(c.toString(), p.x, p.y, grid)
+        }
+    }
+
+    @Test fun spanishContextWordsDecidesDiacritics() {
+        assertTrue(ContextWords.decides("es"))
+        assertTrue(ContextWords.keepsTypedAccent("es", "sí"))
+        assertFalse(ContextWords.keepsTypedAccent("es", "si"))
+        // "no esta bien" -> "está"
+        assertEquals("está", ContextWords.choice(esModel, "esta", "no", "bien", startsSentence = false))
+        // "esta casa" stays "esta" (null)
+        assertNull(ContextWords.choice(esModel, "esta", "en", "casa", startsSentence = false))
+        // "para el" vs "el perro": "el perro" stays "el"
+        assertNull(ContextWords.choice(esModel, "el", null, "perro", startsSentence = true))
+        // "con el" followed by "y" or similar where él is strongly preferred
+        assertEquals("más", ContextWords.choice(esModel, "mas", "mucho", "grande", startsSentence = false))
+    }
+
+    @Test fun spanishFixesAndShorthand() {
+        val grid = esGrid()
+        val w = TypingWord(SpatialDecoder(esModel), spatial = true)
+        assertEquals("también", w.type(grid, "tambien").replacement())
+        assertEquals("porque", w.type(grid, "poruqe").replacement())
+        assertEquals("español", w.type(grid, "espanol").replacement())
+        assertEquals("España", w.type(grid, "espana").replacement())
+        // Shorthand stays untouched
+        assertNull(w.type(grid, "jajaja").replacement())
+        assertNull(w.type(grid, "porfa").replacement())
+        assertNull(w.type(grid, "finde").replacement())
+        assertNull(w.type(grid, "bizum").replacement())
+        // No identity entries in spanishFixes
+        for ((k, v) in spanishFixes) assertFalse("Identity fix for $k", k == v)
+    }
+
+    @Test fun startsSentenceHandlesSpanishInvertedPunctuation() {
+        assertTrue(TypingWord.startsSentence("¿"))
+        assertTrue(TypingWord.startsSentence("¡"))
+        assertTrue(TypingWord.startsSentence("Hola. ¿"))
+        assertTrue(TypingWord.startsSentence("Hola\n¡"))
+        assertFalse(TypingWord.startsSentence("Oye, ¿"))
+        assertFalse(TypingWord.startsSentence("Dime ¡"))
+    }
+
+    @Test fun spanishEmojiSuggestionsAndSearch() {
+        val enLines = File("src/main/assets/emoji/suggestions-en.txt").readLines()
+        val esLines = File("src/main/assets/emoji/suggestions-es.txt").readLines()
+        val keywords = EmojiKeywords.parseMulti(mapOf("en" to enLines.asSequence(), "es" to esLines.asSequence()))
+        assertEquals("❤️", keywords.match("corazón", "es"))
+        assertEquals("❤️", keywords.match("corazon", "es"))
+        assertEquals("☕", keywords.match("café", "es"))
+        assertEquals("😂", keywords.match("jajaja", "es"))
+        assertEquals("🔥", keywords.match("fuego", "es"))
+        assertEquals("❤️", keywords.match("heart", "en"))
+        assertNull(keywords.match("heart", "es"))
+
+        val searchEn = File("src/main/assets/emoji/search-en.txt").readLines()
+        val searchEs = File("src/main/assets/emoji/search-es.txt").readLines()
+        val search = EmojiSearch.parse(searchEn.asSequence()).withExtraKeywords(searchEs.asSequence())
+        assertTrue("🔥" in search.search("fuego"))
+        assertTrue("🐶" in search.search("perro"))
+        assertTrue("❤️" in search.search("corazón"))
+        assertTrue("🍺" in search.search("cerveza"))
+        assertTrue("🔥" in search.search("fire"))
+    }
+
+    @Test fun personalLanguageModelLearnsAndRoundTrips() {
+        val model = PersonalLanguageModel()
+        repeat(3) {
+            model.record("es", "buenos", "días")
+            model.record("es", "qué", "tal")
+        }
+        assertEquals(listOf("días"), model.nextWords("es", "buenos"))
+        assertEquals(listOf("tal"), model.nextWords("es", "qué"))
+        assertTrue("días" in model.completions("es", "dí", "buenos"))
+
+        val restored = PersonalLanguageModel.deserialize(model.serialize())
+        assertEquals(listOf("días"), restored.nextWords("es", "buenos"))
+        assertEquals(listOf("tal"), restored.nextWords("es", "qué"))
+
+        // Integrated in TypingWord.predictions
+        val w = TypingWord(SpatialDecoder(esModel), spatial = true).apply { personalLanguage = restored }
+        val preds = w.predictions("buenos ")
+        assertEquals("días", preds.firstOrNull())
+    }
+
+    @Test fun bilingualEnglishAlongsideSpanish() {
+        val grid = esGrid()
+        val w = TypingWord(SpatialDecoder(esModel), spatial = true).apply {
+            secondary = SpatialDecoder(enModel)
+        }
+        // English words stay recognized and uncorrected in Spanish layout
+        assertTrue(w.knows("meeting"))
+        assertTrue(w.knows("deploy"))
+        assertTrue(w.knows("weekend"))
+        assertNull(w.type(grid, "meeting").replacement())
+        assertNull(w.type(grid, "deploy").replacement())
+        assertNull(w.type(grid, "weekend").replacement())
+        // English contractions fix when not a Spanish word
+        assertEquals("don't", w.type(grid, "dont").replacement())
+        // Spanish words still work normally
+        assertEquals("también", w.type(grid, "tambien").replacement())
+        assertNotNull(w.type(grid, "meeti").strip().firstOrNull { it.text == "meeting" })
+    }
+}

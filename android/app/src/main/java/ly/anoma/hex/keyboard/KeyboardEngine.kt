@@ -19,6 +19,7 @@ import ly.anoma.hex.typing.KeyGrid
 import ly.anoma.hex.typing.KeyPoint
 import ly.anoma.hex.typing.LearnedWords
 import ly.anoma.hex.typing.PendingKeep
+import ly.anoma.hex.typing.PersonalLanguageModel
 import ly.anoma.hex.typing.PersonalWords
 import ly.anoma.hex.typing.SmartQuotes
 import ly.anoma.hex.typing.SpatialDecoder
@@ -98,6 +99,8 @@ internal class KeyboardEngine(
     private val fastTaps: () -> FastTaps? = { null },
     /** Labs › Keyboard › Learn new words: adds a spelling (and its model's language) to Android's personal dictionary. */
     private val learnWord: ((String, String) -> Unit)? = null,
+    /** Labs › Keyboard › Learn your phrases: local per-language unigram/bigram counts while the lab is on. */
+    private val personalLanguage: () -> PersonalLanguageModel? = { null },
 ) {
     private companion object {
         /** The fix and the decoder's readings wait for this pause in typing: working them out costs a
@@ -270,6 +273,7 @@ internal class KeyboardEngine(
         learnsTyping = field.learns
         resetTyping(); word = null; clearSpaces(); forgetSwipe(); toldSwipe = false
         adaptive = adaptiveTouch(); adaptive?.beginSession()
+        phrases = personalLanguage()
         fast = fastTaps()
         pad = Pad.of(attribute.inputType)
         symbols = pad != null
@@ -480,6 +484,37 @@ internal class KeyboardEngine(
         adaptive = adaptiveTouch()
         word?.adaptive = adaptive
     }
+    private var phrases: PersonalLanguageModel? = null
+    /** Labs › Keyboard › Learn your phrases was turned on or off. */
+    fun learnPhrasesChanged() {
+        phrases?.save()
+        phrases = personalLanguage()
+        word?.personalLanguage = phrases
+    }
+    /** Labs › Keyboard › Bilingual English was turned on or off. */
+    fun bilingualEnglishChanged() {
+        val w = word ?: return
+        w.secondary = secondaryDecoder(w.decoder.model.language, w.standIn)
+        showSuggestions(w)
+    }
+    private fun secondaryDecoder(language: String, standIn: Boolean): SpatialDecoder? =
+        if (feedback.bilingualEnglish && !standIn && language != "en")
+            runCatching { models.getOrPut("en") { loadDecoder("en").also(::loadPersonal) } }.getOrNull()
+        else null
+    private fun recordPhrase(w: TypingWord?, contextBefore: String, committed: String) {
+        val p = phrases ?: return
+        if (w == null || w.standIn || !feedback.learnPhrases || !correctingField || !learnsTyping || secure || exactField || keyEventEditor) return
+        val lang = w.decoder.model.language
+        var prev = TypingWord.previousWord(contextBefore).takeIf { it.isNotEmpty() }
+        for (part in committed.split(' ')) {
+            val clean = part.trim()
+            if (clean.isEmpty()) continue
+            if (!w.decoder.model.neverSuggest.blocks(clean.lowercase(), false, -1)) {
+                p.record(lang, prev, clean)
+            }
+            prev = clean.lowercase()
+        }
+    }
     // What a space, mark or Return tells Adaptive touch about the word it ends, [before] the text still ending in it: the
     // word as typed, or what autocorrect made of it ([fix]). Two words joined teach nothing, and neither does a word the
     // keys lost track of or, left as typed, one no dictionary has.
@@ -535,6 +570,8 @@ internal class KeyboardEngine(
                         it.addsCapitals = feedback.autoCapitalize
                         it.adaptive = adaptive
                         it.fastTaps = fast
+                        it.personalLanguage = phrases
+                        it.secondary = secondaryDecoder(language, standIn)
                     }
             } catch (_: java.io.IOException) { null } // The editor can still type if its assets cannot be read.
         } else null
@@ -764,6 +801,7 @@ internal class KeyboardEngine(
         val inserted = (if (lead) " " else "") + (if (holds) committed else "$committed ")
         if (replace(old, inserted)) {
             if (keptBefore != null) learn(w, old, keptBefore)
+            recordPhrase(w, if (old.isNotEmpty()) b.dropLast(old.length) else b, committed)
             // Looser fast taps: a correction picked for a fast word says its taps strayed further than they were read.
             if (old.isNotEmpty()) tuner?.picked(old, text, w.speed)
             resetTyping()
@@ -877,6 +915,7 @@ internal class KeyboardEngine(
                     cancelChip()
                     undo = Undo(lang, fix.original, fix.replacement, speed)
                     if (expectedCaret >= 0) recordExpectedCaret(expectedCaret + fix.replacement.length + 1 - fix.original.length)
+                    recordPhrase(w, b.dropLast(fix.original.length.coerceAtMost(b.length)), fix.replacement)
                     teachEnd(b, fix); w.reset()
                     afterSpace(now, advanceBefore(b, fix.original.length, fix.replacement + " "))
                     if (feedback.marksTakeFixSpace) fixedAnchor = spaceAnchor
@@ -884,6 +923,9 @@ internal class KeyboardEngine(
                     return
                 }
             }
+        }
+        if (w != null && w.token.isNotEmpty() && b.endsWith(w.token)) {
+            recordPhrase(w, b.dropLast(w.token.length), w.token)
         }
         teachEnd(b); learnKept(b)
         val ok = commitToTarget(" ")
@@ -1113,6 +1155,7 @@ internal class KeyboardEngine(
     fun leave() {
         tracker.finish(); main?.removeCallbacks(checkDictation)
         adaptive?.forget(); adaptive?.save()
+        phrases?.save()
         shift.reset()
         edited(); resetTyping(); clearSpaces(); word = null; showStrip(emptyList())
     }
