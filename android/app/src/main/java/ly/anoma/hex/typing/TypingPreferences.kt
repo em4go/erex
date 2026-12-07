@@ -163,6 +163,11 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var bilingualEnglish: Boolean
         get() = prefs.getBoolean(BILINGUAL_ENGLISH, false)
         set(value) { prefs.edit().putBoolean(BILINGUAL_ENGLISH, value).apply() }
+    /** Labs › Keyboard › Automatic ¿ and ¡: typing ? or ! in Spanish inserts the opening ¿/¡ at the start of the
+     * clause and accents interrogative words (que → qué, como → cómo, etc.) retroactively. Off by default. */
+    var spanishOpeningMarks: Boolean
+        get() = prefs.getBoolean(SPANISH_OPENING_MARKS, false)
+        set(value) { prefs.edit().putBoolean(SPANISH_OPENING_MARKS, value).apply() }
     /** Labs › Keyboard › Adaptive touch: the decoder reads taps with your own key centres once it has learned them
      * ([AdaptiveTouch], kept by [AdaptiveTouchStore]). Off by default. */
     var adaptiveTouch: Boolean
@@ -310,6 +315,7 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val LEARN_WORDS = "learnWords"
         const val LEARN_PHRASES = "learnPhrases"
         const val BILINGUAL_ENGLISH = "bilingualEnglish"
+        const val SPANISH_OPENING_MARKS = "spanishOpeningMarks"
         const val ADAPTIVE_TOUCH = "adaptiveTouch"
         const val FAST_TAPS = "fastTaps"
         const val FAST_TAPS_GAIN = "fastTapsGain"

@@ -20,6 +20,7 @@ import ly.anoma.hex.typing.KeyPoint
 import ly.anoma.hex.typing.LearnedWords
 import ly.anoma.hex.typing.PendingKeep
 import ly.anoma.hex.typing.PersonalLanguageModel
+import ly.anoma.hex.typing.SpanishQuestionMarks
 import ly.anoma.hex.typing.PersonalWords
 import ly.anoma.hex.typing.SmartQuotes
 import ly.anoma.hex.typing.SpatialDecoder
@@ -146,6 +147,7 @@ internal class KeyboardEngine(
         val committed get() = replacement + trailing
     }
     private var undo: Undo? = null
+    private var openingMarkUndo: Pair<String, String>? = null
     // Labs › Keyboard › Learn new words: the spelling an undone autocorrection put back, the text before it then
     // ([before]) and right after it ([anchor]). It is learned only once that same word ends unchanged (space or a
     // closing mark); any delete, letter or other edit drops it, so holding Delete never teaches a typo.
@@ -466,7 +468,7 @@ internal class KeyboardEngine(
     /** The symbol pad's !?#: back to the symbol page. */
     fun symbolsPage() { adaptive?.forget(); resetTyping(); pad = null; symbols = true; more = false; showPlane() }
     private fun resetTyping() {
-        cancelChip(); word?.reset(); undo = null; expectedCaret = -1; pendingCarets.clear(); prefix = ""; kept.drop()
+        cancelChip(); word?.reset(); undo = null; openingMarkUndo = null; expectedCaret = -1; pendingCarets.clear(); prefix = ""; kept.drop()
     }
     private fun clearSpaces() { spaceAnchor = null; pickedAnchor = null; fixedAnchor = null; heldAnchor = null; swipeAnchor = null }
 
@@ -728,7 +730,7 @@ internal class KeyboardEngine(
         edited(); kept.drop()
         val w = word
         if (w == null || symbols || !text.single().isLetter()) { type(text); return }
-        undo = null
+        undo = null; openingMarkUndo = null
         if (w.token.isEmpty()) {
             val b = takeHeldSpace(before())
             prefix = b.takeLast(40); w.reset(b)
@@ -1013,27 +1015,53 @@ internal class KeyboardEngine(
                 val lang = w.decoder.model.language
                 val speed = w.speed
                 val fix = w.finish(value[0], commit = ::smartWord) { orig, repl -> feedback.blocked(lang, orig, repl) }
-                if (fix != null && replace(fix.original, fix.replacement + value)) {
-                    cancelChip()
-                    val caretBase = if (expectedCaret >= 0) expectedCaret else selStart
-                    teachEnd(text, fix)
-                    w.reset()
-                    undo = Undo(lang, fix.original, fix.replacement, speed, trailing = value)
-                    if (caretBase >= 0) recordExpectedCaret(caretBase + fix.replacement.length + value.length - fix.original.length)
-                    showPredictions(advanceBefore(text, fix.original.length, fix.replacement + value))
-                    if (feedback.keyboardTools) surface?.toolsChanged()
-                    inputDone()
-                    return
+                if (fix != null) {
+                    if ((value == "?" || value == "!") && applySpanishOpeningMark(w, text, value[0], fix)) {
+                        teachEnd(text, fix)
+                        return
+                    }
+                    if (replace(fix.original, fix.replacement + value)) {
+                        cancelChip()
+                        val caretBase = if (expectedCaret >= 0) expectedCaret else selStart
+                        teachEnd(text, fix)
+                        w.reset()
+                        undo = Undo(lang, fix.original, fix.replacement, speed, trailing = value)
+                        if (caretBase >= 0) recordExpectedCaret(caretBase + fix.replacement.length + value.length - fix.original.length)
+                        showPredictions(advanceBefore(text, fix.original.length, fix.replacement + value))
+                        if (feedback.keyboardTools) surface?.toolsChanged()
+                        inputDone()
+                        return
+                    }
                 }
             }
         }
         // A mark, digit or Return ends the word as typed; a letter outside a word, or an emoji, is nothing to follow.
         if (value.length == 1 && !value[0].isLetter()) teachEnd(text) else adaptive?.forget()
         if (mark) learnKept(b)
+        if ((value == "?" || value == "!") && applySpanishOpeningMark(w, text, value[0])) return
         resetTyping()
         val ok = commitToTarget(value)
         showPredictions(if (w != null && ok) advanceBefore(text, 0, value) else null)
         inputDone()
+    }
+
+    private fun applySpanishOpeningMark(w: TypingWord?, textBeforeMark: String, mark: Char, fix: Correction? = null): Boolean {
+        if (!feedback.spanishOpeningMarks || !correctingField || secure || exactField || keyEventEditor || hasSelection()) return false
+        if (w == null || w.standIn || w.decoder.model.language != "es") return false
+        val candidateBefore = if (fix != null && textBeforeMark.endsWith(fix.original)) {
+            textBeforeMark.dropLast(fix.original.length) + fix.replacement
+        } else textBeforeMark
+        val rw = SpanishQuestionMarks.rewrite(candidateBefore, mark) ?: return false
+        val editorOriginal = if (fix != null && textBeforeMark.endsWith(fix.original) && rw.original.length >= fix.replacement.length) {
+            textBeforeMark.takeLast(rw.original.length - fix.replacement.length + fix.original.length)
+        } else rw.original
+        if (!replace(editorOriginal, rw.replacement)) return false
+        cancelChip()
+        resetTyping()
+        openingMarkUndo = rw.replacement to (rw.original + mark)
+        showPredictions(advanceBefore(textBeforeMark, editorOriginal.length, rw.replacement))
+        inputDone()
+        return true
     }
     fun delete() {
         emojiQuery?.let { it.delete(); return }
@@ -1054,8 +1082,13 @@ internal class KeyboardEngine(
         // Right after a pick held its space, delete takes that space back and deletes nothing.
         if (sameAnchor(heldAnchor, b)) { clearSpaces(); showStrip(emptyList()); return }
         clearSpaces()
+        val markUndo = openingMarkUndo
+        openingMarkUndo = null
+        if (markUndo != null && b.endsWith(markUndo.first) && replace(markUndo.first, markUndo.second)) {
+            showStrip(emptyList()); inputDone(); return
+        }
         val last = undo
-        undo = null
+        undo = null; openingMarkUndo = null
         if (last != null && revert(last)) {
             if (feedback.keyboardTools) surface?.toolsChanged()
             showStrip(listOf(Suggestion(last.original.substringAfterLast(' '), Suggestion.Kind.Typed))); return
@@ -1225,7 +1258,7 @@ internal class KeyboardEngine(
         if (!canUndoAutocorrection) { surface?.toolsChanged(); return }
         edited(); clearSpaces()
         val last = undo ?: return
-        undo = null
+        undo = null; openingMarkUndo = null
         if (!revert(last)) { surface?.toolsChanged(); return }
         surface?.toolsChanged()
         showStrip(listOf(Suggestion(last.original.substringAfterLast(' '), Suggestion.Kind.Typed)))

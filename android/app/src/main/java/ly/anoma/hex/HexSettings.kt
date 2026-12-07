@@ -200,6 +200,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val phrasesStored = remember(revision) { PersonalLanguageStore.stored(context) }
     var resettingPhrases by remember { mutableStateOf(false) }
     val bilingualEnglish = remember(revision) { typing.bilingualEnglish }
+    val spanishOpeningMarks = remember(revision) { typing.spanishOpeningMarks }
     val adaptiveTouch = remember(revision) { typing.adaptiveTouch }
     val fastTaps = remember(revision) { typing.fastTaps }
     val letterSpaces = remember(revision) { typing.letterSpaces }
@@ -723,6 +724,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 Rule()
                                 Toggle(stringResource(R.string.bilingual_english), stringResource(R.string.bilingual_english_detail),
                                     bilingualEnglish, noteLines = Int.MAX_VALUE) { typing.bilingualEnglish = it }
+                                Rule()
+                                Toggle(stringResource(R.string.spanish_opening_marks), stringResource(R.string.spanish_opening_marks_detail),
+                                    spanishOpeningMarks, noteLines = Int.MAX_VALUE) { typing.spanishOpeningMarks = it }
                                 Rule()
                                 // Labs › Keyboard › Looser fast taps: off, every tap is read with the same spread, nothing is tuned,
                                 // and what it tuned is forgotten.
