@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.view.Gravity
+import android.view.View
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -40,7 +41,7 @@ internal class EmojiKitchenBar(
     fun reset() {
         lastFirst = null
         lastSecond = null
-        showPopular()
+        showDefault()
     }
 
     fun onEmojiTapped(emoji: String) {
@@ -60,29 +61,40 @@ internal class EmojiKitchenBar(
         }
     }
 
-    fun showPopular() {
+    fun showDefault() {
         val gen = ++generation
         EmojiKitchen.loadIndexAsync(context) { idx ->
-            val combos = idx.popular(18)
-            post { if (gen == generation) render(combos, gen) }
+            val (recents, featured) = EmojiKitchenRecents.defaultFeed(
+                EmojiKitchenRecents.recent(context),
+                idx.popular(18),
+            )
+            post { if (gen == generation) render(recents, featured, gen) }
         }
     }
 
     private fun showFor(first: String, second: String?) {
         val gen = ++generation
         EmojiKitchen.loadIndexAsync(context) { idx ->
-            val combos = idx.suggestions(first, second, 20).ifEmpty { idx.popular(18) }
-            post { if (gen == generation) render(combos, gen) }
+            val combos = idx.suggestions(first, second, 20)
+            if (combos.isNotEmpty()) {
+                post { if (gen == generation) render(combos, emptyList(), gen) }
+            } else {
+                val (recents, featured) = EmojiKitchenRecents.defaultFeed(
+                    EmojiKitchenRecents.recent(context),
+                    idx.popular(18),
+                )
+                post { if (gen == generation) render(recents, featured, gen) }
+            }
         }
     }
 
-    private fun render(combos: List<KitchenCombo>, gen: Int) {
+    private fun render(primary: List<KitchenCombo>, secondary: List<KitchenCombo>, gen: Int) {
         row.removeAllViews()
         scrollTo(0, 0)
         val cellPx = dp(52f)
         val gap = dp(6f)
         val pad = dp(4f)
-        for ((i, combo) in combos.withIndex()) {
+        fun addTile(combo: KitchenCombo, startMargin: Int) {
             val tile = FrameLayout(context).apply {
                 background = tileShape()
                 setPadding(pad, pad, pad, pad)
@@ -96,7 +108,7 @@ internal class EmojiKitchenBar(
             }
             tile.addView(img, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
             row.addView(tile, LinearLayout.LayoutParams(cellPx, cellPx).apply {
-                if (i > 0) marginStart = gap
+                if (startMargin > 0) marginStart = startMargin
             })
             val cached = EmojiKitchen.cachedThumb(combo)
             if (cached != null) {
@@ -106,6 +118,29 @@ internal class EmojiKitchenBar(
                     if (bmp != null) post { if (gen == generation) img.setImageBitmap(bmp) }
                 }
             }
+        }
+
+        for ((i, combo) in primary.withIndex()) {
+            addTile(combo, if (i > 0) gap else 0)
+        }
+        if (primary.isNotEmpty() && secondary.isNotEmpty()) {
+            val divider = View(context).apply {
+                background = GradientDrawable().apply { cornerRadius = dp(1f).toFloat(); setColor(color(R.color.rule)) }
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            row.addView(divider, LinearLayout.LayoutParams(maxOf(1, dp(1f)), dp(32f)).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                marginStart = dp(8f)
+                marginEnd = dp(8f)
+            })
+        }
+        for ((i, combo) in secondary.withIndex()) {
+            val startMargin = when {
+                i > 0 -> gap
+                primary.isNotEmpty() -> 0
+                else -> 0
+            }
+            addTile(combo, startMargin)
         }
     }
 

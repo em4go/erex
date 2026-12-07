@@ -315,7 +315,10 @@ class HexKeyboard : InputMethodService() {
                     }
                     send(format.mime) || (format == StickerFormat.WHATSAPP_STICKER && send(StickerFormat.WEBP.mime))
                 }.getOrDefault(false)
-                if (ok) engine.pasted()
+                if (ok) {
+                    if (engine.learnsTyping) EmojiKitchenRecents.record(this, combo)
+                    engine.pasted()
+                }
             }
         }
     }

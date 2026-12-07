@@ -70,4 +70,42 @@ class EmojiKitchenTest {
         assertNull(EmojiKitchen.chooseStickerFormat(emptyArray()))
         assertNull(EmojiKitchen.chooseStickerFormat(null))
     }
+
+    @Test fun recentsEncodeDecodePrependAndDefaultFeed() {
+        val c1 = KitchenCombo("1f602", "1f525", "20230301")
+        val c2 = KitchenCombo("1f60d", "1f47b", "20230401")
+        val c3 = KitchenCombo("1f97a", "2764-fe0f", "20230501")
+
+        // Encode -> decode round-trip
+        val encoded = EmojiKitchenRecents.encode(listOf(c1, c2, c3))
+        assertEquals(listOf(c1, c2, c3), EmojiKitchenRecents.decode(encoded))
+
+        // Ignores malformed or blank entries and deduplicates by combo id
+        val dirty = "\u001Fbad|entry\u001F${c2.date}|${c2.leftCp}|${c2.rightCp}\u001F20230101||1f525\u001F${c2.date}|${c2.leftCp}|${c2.rightCp}\u001F${c1.date}|${c1.leftCp}|${c1.rightCp}"
+        assertEquals(listOf(c2, c1), EmojiKitchenRecents.decode(dirty))
+        assertTrue(EmojiKitchenRecents.decode(null).isEmpty())
+
+        // Prepend promotes existing combo to front without duplicating and caps at MAX_RECENT (12)
+        var list = emptyList<KitchenCombo>()
+        for (i in 1..15) {
+            list = EmojiKitchenRecents.prepend(list, KitchenCombo("1f60$i", "1f525", "20230101"))
+        }
+        assertEquals(EmojiKitchenRecents.MAX_RECENT, list.size)
+        assertEquals("1f6015", list.first().leftCp)
+
+        val promoted = EmojiKitchenRecents.prepend(listOf(c1, c2, c3), c2)
+        assertEquals(listOf(c2, c1, c3), promoted)
+
+        // Default feed filters recents out of the featured/popular section
+        val (recentsSection, popularSection) = EmojiKitchenRecents.defaultFeed(
+            recents = listOf(c2, c1),
+            popular = listOf(c1, c2, c3),
+        )
+        assertEquals(listOf(c2, c1), recentsSection)
+        assertEquals(listOf(c3), popularSection)
+
+        val (emptyRecents, allPopular) = EmojiKitchenRecents.defaultFeed(emptyList(), listOf(c1, c2, c3))
+        assertTrue(emptyRecents.isEmpty())
+        assertEquals(listOf(c1, c2, c3), allPopular)
+    }
 }

@@ -379,3 +379,58 @@ internal object EmojiKitchen {
         }
     }
 }
+
+/** Persistent MRU store of recently sent Emoji Kitchen combinations (up to [MAX_RECENT]). */
+internal object EmojiKitchenRecents {
+    const val MAX_RECENT = 12
+    private const val PREFS = "emoji_kitchen_recent"
+    private const val KEY = "items"
+    private const val ENTRY_SEP = "\u001F"
+    private const val FIELD_SEP = "|"
+
+    fun decode(raw: String?): List<KitchenCombo> {
+        if (raw.isNullOrEmpty()) return emptyList()
+        val out = ArrayList<KitchenCombo>(MAX_RECENT)
+        val seen = HashSet<String>(MAX_RECENT * 2)
+        for (entry in raw.split(ENTRY_SEP)) {
+            if (entry.isBlank()) continue
+            val parts = entry.split(FIELD_SEP)
+            if (parts.size != 3 || parts.any { it.isBlank() }) continue
+            val combo = KitchenCombo(leftCp = parts[1], rightCp = parts[2], date = parts[0])
+            if (seen.add(combo.id)) {
+                out.add(combo)
+                if (out.size >= MAX_RECENT) break
+            }
+        }
+        return out
+    }
+
+    fun encode(combos: List<KitchenCombo>): String =
+        combos.take(MAX_RECENT).joinToString(ENTRY_SEP) { "${it.date}$FIELD_SEP${it.leftCp}$FIELD_SEP${it.rightCp}" }
+
+    fun prepend(current: List<KitchenCombo>, combo: KitchenCombo, limit: Int = MAX_RECENT): List<KitchenCombo> =
+        (listOf(combo) + current.filter { it.id != combo.id }).take(limit)
+
+    fun defaultFeed(
+        recents: List<KitchenCombo>,
+        popular: List<KitchenCombo>,
+    ): Pair<List<KitchenCombo>, List<KitchenCombo>> {
+        if (recents.isEmpty()) return emptyList<KitchenCombo>() to popular
+        val recentIds = recents.mapTo(HashSet(recents.size * 2)) { it.id }
+        return recents to popular.filter { it.id !in recentIds }
+    }
+
+    fun recent(context: Context): List<KitchenCombo> =
+        decode(context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null))
+
+    fun record(context: Context, combo: KitchenCombo) {
+        val next = prepend(recent(context), combo)
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY, encode(next)).apply()
+    }
+
+    fun clear(context: Context) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().remove(KEY).apply()
+    }
+}
