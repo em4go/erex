@@ -174,6 +174,11 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var spanishOpeningMarks: Boolean
         get() = prefs.getBoolean(SPANISH_OPENING_MARKS, false)
         set(value) { prefs.edit().putBoolean(SPANISH_OPENING_MARKS, value).apply() }
+    /** Labs › Keyboard › Smart Spanish predictions: offline neural next-word LSTM model (`es.nwp.bin`) reading
+     * the whole sentence to improve Spanish next-word predictions, accents, and swipe re-ranking. Off by default. */
+    var spanishNeuralLm: Boolean
+        get() = prefs.getBoolean(SPANISH_NEURAL_LM, false)
+        set(value) { prefs.edit().putBoolean(SPANISH_NEURAL_LM, value).apply() }
     /** Labs › Keyboard › Adaptive touch: the decoder reads taps with your own key centres once it has learned them
      * ([AdaptiveTouch], kept by [AdaptiveTouchStore]). Off by default. */
     var adaptiveTouch: Boolean
@@ -323,6 +328,7 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val BILINGUAL_ENGLISH = "bilingualEnglish"
         const val BILINGUAL_SWIPE = "bilingualSwipe"
         const val SPANISH_OPENING_MARKS = "spanishOpeningMarks"
+        const val SPANISH_NEURAL_LM = "spanishNeuralLm"
         const val ADAPTIVE_TOUCH = "adaptiveTouch"
         const val FAST_TAPS = "fastTaps"
         const val FAST_TAPS_GAIN = "fastTapsGain"

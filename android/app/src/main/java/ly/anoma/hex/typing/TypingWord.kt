@@ -108,6 +108,8 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     /** Labs › Keyboard › Learn your phrases: local per-language unigram/bigram counts for personalized next-word
      * predictions and prefix completions. */
     var personalLanguage: PersonalLanguageModel? = null
+    /** Labs › Keyboard › Smart Spanish predictions: offline neural LSTM for full-sentence predictions and context. */
+    var neuralLanguage: NeuralLanguageModel? = null
     /** Labs › Keyboard › Bilingual English: secondary English decoder active alongside a non-English layout so
      * English words stay uncorrected and get English fixes/completions. */
     var secondary: SpatialDecoder? = null
@@ -156,8 +158,10 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
                 val beforePrev = prev2Raw?.let { lookup(it.lowercase()) }
                 val index = model.context(previous)
                 val learnedNext = personalLanguage?.nextWords(model.language, previous, 3, beforePrev).orEmpty()
+                val neural = neuralLanguage?.takeIf { it.language == model.language }
+                val neuralNext = if (neural != null) neural.predict(NeuralContext.words(text), "", 6) else emptyList()
                 val next = if (index >= 0) model.nextWords(index, suggestSwearWords, fill = false) else emptyList()
-                (learnedNext + next + commonWords[model.language].orEmpty()).filter {
+                (learnedNext + neuralNext + next + commonWords[model.language].orEmpty()).filter {
                     it.lowercase() != previous && !model.neverSuggest.blocks(it.lowercase(), suggestSwearWords, index) &&
                         !userBlocked(it.lowercase())
                 }
@@ -273,12 +277,18 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
             personalLanguage?.completions(model.language, lower, previousText, 2, beforePreviousText).orEmpty().map(::shown)
         else emptyList()
         if (fix == null) learnedCompletions.firstOrNull { s -> pool.none { it.equals(s, ignoreCase = true) } }?.let(::add)
+        val neural = neuralLanguage?.takeIf { it.language == model.language }
+        val neuralCompletions = if (!standIn && neural != null && token.length in 1..4)
+            neural.predict(NeuralContext.words(before), lower, 3).map(::shown)
+        else emptyList()
+        if (fix == null) neuralCompletions.firstOrNull { s -> pool.none { it.equals(s, ignoreCase = true) } }?.let(::add)
         val short = if (!standIn && token.length <= 3) model.completionsAfter(lower, previous, suggestSwearWords).map { shown(model.text(it)) } else emptyList()
         if (fix == null) short.firstOrNull { s -> pool.none { it.equals(s, ignoreCase = true) } }?.let(::add)
         val readings = nearWords && !standIn && spatial && token.length >= 2 && !protected()
         fun reading(text: String) = if (decoder.personal?.owns(text) == true) yours(text) else shown(text)
         if (readings && token.length >= 3) for (r in decision().readings) add(reading(r.text))
         for (s in learnedCompletions) add(s)
+        for (s in neuralCompletions) add(s)
         for (s in short) add(s)
         // Your own words before the rest of the dictionary's (iOS lists UILexicon terms with them).
         for (w in personalCompletions) add(yours(w))
@@ -451,8 +461,10 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         if (model.language == "es" && lower in spanishShorthand) return null
         // A word the same letters spell with an apostrophe or an accent, or one that sounds alike,
         // chosen by the word before when it says so clearly ("yes id" -> "yes I'd", "the id" stays).
-        if (!allCaps && '\'' !in token && '\u2019' !in token) ContextWords.choice(model, token, previousText, null, sentenceStart)
-            ?.takeUnless(::blocked)?.let { return it }
+        if (!allCaps && '\'' !in token && '\u2019' !in token) ContextWords.choice(
+            model, token, previousText, null, sentenceStart,
+            neural = neuralLanguage, sentenceContext = NeuralContext.words(before),
+        )?.takeUnless(::blocked)?.let { return it }
         if (model.language == "en") {
             englishFixes[lower]?.takeUnless(::blocked)?.let { return if (allCaps) {
                 if (token.length >= 3) it.uppercase(Locale.ROOT) else null

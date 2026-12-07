@@ -135,7 +135,7 @@ internal object ContextWords {
      * choice. French and Italian still let the next word revise one ("il à faim" -> "il a faim"). */
     fun keepsTypedAccent(language: String, typed: String) = (language == "pt" || language == "es") && fold(typed) != typed
 
-    private fun cost(model: TypingModel, word: String, previous: String?, next: String?, startsSentence: Boolean): Double {
+    private fun baseCost(model: TypingModel, word: String, previous: String?, next: String?, startsSentence: Boolean): Double {
         val expanded = if (model.language == "en") expansions[word.lowercase()] else null
         var best = Double.POSITIVE_INFINITY
         for (words in expanded ?: listOf(listOf(word.lowercase()))) {
@@ -148,9 +148,11 @@ internal object ContextWords {
             }
             best = minOf(best, cost)
         }
-        val base = if (expanded != null && startsSentence) best - SENTENCE_START else best
-        return if (model.language == "es") base + spanishGrammarAdjustment(word.lowercase(), previous, next) else base
+        return if (expanded != null && startsSentence) best - SENTENCE_START else best
     }
+
+    internal fun spanishPrior(word: String, previous: String?, next: String? = null): Double =
+        spanishGrammarAdjustment(word.lowercase(), previous, next)
 
     /** Grammatical prior (in nats; negative = more likely) for Spanish present (-o) vs preterite (-ó)
      * and imperfect verb forms (`sabía`/`hacía`) based on unambiguous subject/temporal/determiner cues. */
@@ -185,15 +187,37 @@ internal object ContextWords {
 
     /** The word of `word`'s group the words around it make clearly likelier, cased as `word`, or
      * null to keep it. `previous` and `next` are lowercase, null when unknown. */
-    fun choice(model: TypingModel, word: String, previous: String?, next: String?, startsSentence: Boolean): String? {
+    @JvmOverloads
+    fun choice(
+        model: TypingModel,
+        word: String,
+        previous: String?,
+        next: String?,
+        startsSentence: Boolean,
+        neural: NeuralLanguageModel? = null,
+        sentenceContext: List<String> = emptyList(),
+    ): String? {
         val lower = word.lowercase()
         val group = groupOf[model.language]?.get(lower) ?: return null
-        val own = cost(model, word, previous, next, startsSentence)
+        val useNeural = neural != null && neural.language == model.language && next == null
+        val neuralScores = if (useNeural) {
+            val lps = neural!!.scoreWords(sentenceContext, group.map { it.lowercase() })
+            group.indices.associate { group[it].lowercase() to lps[it] }
+        } else null
+        fun score(candidate: String): Double {
+            val candLower = candidate.lowercase()
+            val base = baseCost(model, candidate, previous, next, startsSentence)
+            val blended = if (neuralScores != null) {
+                NeuralContext.blendedCost(base, neuralScores[candLower] ?: Float.NaN, 0.65)
+            } else base
+            return if (model.language == "es") blended + spanishGrammarAdjustment(candLower, previous, next) else blended
+        }
+        val own = score(word)
         var best: String? = null
         var bestCost = Double.POSITIVE_INFINITY
         for (other in group) {
             if (other.lowercase() == lower) continue
-            val c = cost(model, other, previous, next, startsSentence)
+            val c = score(other)
             if (c < bestCost) { best = other; bestCost = c }
         }
         best ?: return null

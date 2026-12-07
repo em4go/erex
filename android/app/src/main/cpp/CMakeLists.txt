@@ -140,3 +140,12 @@ target_link_libraries(hexenglish_v82 PRIVATE -Wl,--start-group ${TRANSCRIBE_V82_
 target_link_options(hexenglish_v82 PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
 add_custom_command(TARGET hexenglish_v82 POST_BUILD VERBATIM
     COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DLIB=$<TARGET_FILE:hexenglish_v82> -P ${CMAKE_CURRENT_LIST_DIR}/check-imports.cmake)
+
+# Offline Spanish neural next-word LSTM (Labs): pure C++ reader with zero ML runtime dependencies.
+add_library(hexnwp SHARED hexnwp.cpp nwp_model.cpp)
+target_compile_features(hexnwp PRIVATE cxx_std_17)
+target_compile_options(hexnwp PRIVATE -O3)
+target_link_libraries(hexnwp PRIVATE android log)
+target_link_options(hexnwp PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
+add_custom_command(TARGET hexnwp POST_BUILD VERBATIM
+    COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DLIB=$<TARGET_FILE:hexnwp> -P ${CMAKE_CURRENT_LIST_DIR}/check-imports.cmake)

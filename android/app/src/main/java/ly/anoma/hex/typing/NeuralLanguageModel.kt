@@ -1,0 +1,168 @@
+package ly.anoma.hex.typing
+
+import android.content.Context
+import android.content.res.AssetManager
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executor
+
+/** Sentence-level neural language model used alongside [TypingModel] when enabled in Labs. */
+internal interface NeuralLanguageModel {
+    val language: String
+    fun predict(contextWords: List<String>, prefix: String = "", limit: Int = 6): List<String>
+    fun scoreWords(contextWords: List<String>, candidates: List<String>): FloatArray
+}
+
+/** Sentence context extraction and log-probability blending shared across typing, disambiguation, and swipe. */
+internal object NeuralContext {
+    /** Extracts up to [maxWords] lowercase letter-only words in the current sentence before the cursor,
+     * scanning backwards and stopping at sentence boundaries (`.`, `!`, `?`, or newlines). */
+    fun words(before: String, maxWords: Int = 20): List<String> {
+        if (before.isEmpty() || maxWords <= 0) return emptyList()
+        val reversed = ArrayList<String>(minOf(maxWords, 16))
+        var i = before.length - 1
+        while (i >= 0 && reversed.size < maxWords) {
+            val c = before[i]
+            if (c == '\n' || c == '\r' || c == '.' || c == '!' || c == '?') break
+            if (c.isLetter()) {
+                val end = i + 1
+                while (i > 0 && (before[i - 1].isLetter() || before[i - 1] == '\'' || before[i - 1] == '\u2019')) i--
+                // Ignore tokens attached to digits or URLs/handles.
+                val prev = if (i > 0) before[i - 1] else ' '
+                val next = if (end < before.length) before[end] else ' '
+                if (!prev.isDigit() && !next.isDigit() && prev !in "@/#_:-") {
+                    val token = before.substring(i, end).lowercase(Locale.ROOT)
+                        .replace("'", "").replace("\u2019", "")
+                    if (token.isNotEmpty() && token.all { it.isLetter() }) {
+                        reversed.add(token)
+                    }
+                }
+            }
+            i--
+        }
+        reversed.reverse()
+        return reversed
+    }
+
+    /** Blends a [TypingModel] nats cost (`-ln P_ngram`) with a neural natural-log probability (`ln P_neural`).
+     * Unknown neural words (`Float.NaN` or non-finite) keep [hextmCostNats] untouched. */
+    fun blendedCost(hextmCostNats: Double, neuralLogProb: Float, weight: Double = 0.65): Double {
+        if (!neuralLogProb.isFinite()) return hextmCostNats
+        val neuralCost = -neuralLogProb.toDouble()
+        return weight * neuralCost + (1.0 - weight) * hextmCostNats
+    }
+}
+
+/** JNI handle to `libhexnwp.so` reading quantized `SWKBNWP1` LSTM models. */
+internal class NativeNeuralLm private constructor(
+    override val language: String,
+    @Volatile private var handle: Long,
+) : NeuralLanguageModel, AutoCloseable {
+    private val callLock = Any()
+
+    override fun predict(contextWords: List<String>, prefix: String, limit: Int): List<String> {
+        if (limit <= 0) return emptyList()
+        synchronized(callLock) {
+            val ptr = handle
+            if (ptr == 0L) return emptyList()
+            return nativePredict(ptr, contextWords.toTypedArray(), prefix, limit).toList()
+        }
+    }
+
+    override fun scoreWords(contextWords: List<String>, candidates: List<String>): FloatArray {
+        if (candidates.isEmpty()) return FloatArray(0)
+        synchronized(callLock) {
+            val ptr = handle
+            if (ptr == 0L) return FloatArray(candidates.size) { Float.NaN }
+            return nativeScoreWords(ptr, contextWords.toTypedArray(), candidates.toTypedArray())
+        }
+    }
+
+    override fun close() {
+        synchronized(callLock) {
+            val ptr = handle
+            if (ptr != 0L) {
+                handle = 0L
+                nativeClose(ptr)
+            }
+        }
+    }
+
+    companion object {
+        private val libraryLoaded by lazy {
+            runCatching { System.loadLibrary("hexnwp"); true }.getOrDefault(false)
+        }
+
+        fun openAsset(assets: AssetManager, language: String, assetPath: String): NativeNeuralLm? {
+            if (!libraryLoaded) return null
+            val ptr = runCatching { nativeLoadAsset(assets, assetPath) }.getOrDefault(0L)
+            return if (ptr != 0L) NativeNeuralLm(language, ptr) else null
+        }
+
+        @JvmStatic private external fun nativeLoadAsset(assets: AssetManager, assetPath: String): Long
+        @JvmStatic private external fun nativeLoadFile(filePath: String): Long
+        @JvmStatic private external fun nativeClose(handle: Long)
+        @JvmStatic private external fun nativePredict(
+            handle: Long,
+            contextWords: Array<String>,
+            prefix: String,
+            limit: Int,
+        ): Array<String>
+        @JvmStatic private external fun nativeScoreWords(
+            handle: Long,
+            contextWords: Array<String>,
+            candidates: Array<String>,
+        ): FloatArray
+    }
+}
+
+/** Process-shared lazy cache for on-device neural language models. */
+internal object NeuralLmStore {
+    private val assetByLanguage = mapOf("es" to "nwp/es.nwp.bin")
+    private val models = ConcurrentHashMap<String, NativeNeuralLm>()
+    private val loading = HashSet<String>()
+    private val lock = Any()
+
+    fun supports(language: String): Boolean = language in assetByLanguage
+
+    fun getIfLoaded(language: String): NeuralLanguageModel? = models[language]
+
+    /** Returns the cached neural model for [language], or schedules a background load and calls [onLoaded]. */
+    fun getOrLoadAsync(
+        context: Context,
+        language: String,
+        executor: Executor,
+        onLoaded: () -> Unit,
+    ): NeuralLanguageModel? {
+        models[language]?.let { return it }
+        val assetPath = assetByLanguage[language] ?: return null
+        val app = context.applicationContext
+        val startLoad = synchronized(lock) {
+            models[language]?.let { return it }
+            loading.add(language)
+        }
+        if (startLoad) {
+            executor.execute {
+                val loaded = NativeNeuralLm.openAsset(app.assets, language, assetPath)
+                var notify = false
+                synchronized(lock) {
+                    loading.remove(language)
+                    if (loaded != null) {
+                        val existing = models.putIfAbsent(language, loaded)
+                        if (existing != null) loaded.close() else notify = true
+                    }
+                }
+                if (notify) onLoaded()
+            }
+        }
+        return null
+    }
+
+    fun unload(language: String) {
+        val removed = synchronized(lock) {
+            loading.remove(language)
+            models.remove(language)
+        }
+        removed?.close()
+    }
+}

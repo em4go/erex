@@ -45,6 +45,52 @@ val prepareSpeechModel by tasks.registering {
     }
 }
 
+// Offline Spanish neural next-word prediction model (youcoded/next-word-spanish, resolved at build time).
+val nwpAssets = layout.buildDirectory.dir("generated/nwp/assets")
+val nwpRevision = "1afe484acd2a59e98a81b7bd151353bd0a52d8b0"
+val nwpSha256 = "fb051d4cb06e96c351ce232bc0a65cac22d477fcc982838ee37585d1f266c4a8"
+val prepareSpanishNwpModel by tasks.registering {
+    val modelUrl = "https://huggingface.co/youcoded/next-word-spanish/resolve/$nwpRevision/es.nwp.bin"
+    inputs.property("url", modelUrl)
+    inputs.property("sha256", nwpSha256)
+    val destination = nwpAssets.map { it.file("nwp/es.nwp.bin") }
+    outputs.file(destination)
+    doLast {
+        val file = destination.get().asFile
+        if (file.isFile) {
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { s ->
+                val buf = ByteArray(8192)
+                while (true) {
+                    val n = s.read(buf)
+                    if (n <= 0) break
+                    digest.update(buf, 0, n)
+                }
+            }
+            if (digest.digest().joinToString("") { "%02x".format(it) } == nwpSha256) return@doLast
+        }
+        file.parentFile.mkdirs()
+        val part = Files.createTempFile(file.parentFile.toPath(), "nwp", ".part")
+        try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            URI(modelUrl).toURL().openConnection().apply {
+                connectTimeout = 30_000
+                readTimeout = 120_000
+            }.getInputStream().use { stream ->
+                DigestInputStream(stream, digest).use { input ->
+                    Files.newOutputStream(part).use { output -> input.copyTo(output) }
+                }
+            }
+            check(digest.digest().joinToString("") { "%02x".format(it) } == nwpSha256) {
+                "Spanish NWP model checksum mismatch"
+            }
+            Files.move(part, file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            Files.deleteIfExists(part)
+        }
+    }
+}
+
 // Labs › Dictation sounds plays desktop Hex's own sound sets, read from the repository rather than copied: the
 // dictation sounds of each set only (none of the onboarding sounds), as assets/sounds/<set>/<sound>.wav.
 val soundAssets = layout.buildDirectory.dir("generated/sounds/assets")
@@ -113,7 +159,7 @@ android {
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild.cmake {
             arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
-            targets += listOf("hexspeech", "hexspeech_v82", "hexenglish", "hexenglish_v82")
+            targets += listOf("hexspeech", "hexspeech_v82", "hexenglish", "hexenglish_v82", "hexnwp")
         }
     }
     externalNativeBuild.cmake {
@@ -166,6 +212,7 @@ android {
     // Labs › Dictation sounds hands SoundPool each sound through openFd too.
     androidResources { noCompress += listOf("bin", "hextm", "valid", "capitals", "spellings", "wav") }
     sourceSets["main"].assets.srcDir(modelAssets)
+    sourceSets["main"].assets.srcDir(nwpAssets)
     sourceSets["main"].assets.srcDir(soundAssets)
     // The same plain-text Android policy ships in Settings and in the Play listing drafts.
     sourceSets["main"].assets.srcDir(rootProject.file("play/policy"))
@@ -214,7 +261,7 @@ val verifyTypingModels by tasks.registering {
         }
     }
 }
-tasks.named("preBuild").configure { dependsOn(prepareSpeechModel, prepareDictationSounds, verifyInter, verifyTypingModels) }
+tasks.named("preBuild").configure { dependsOn(prepareSpeechModel, prepareSpanishNwpModel, prepareDictationSounds, verifyInter, verifyTypingModels) }
 // Every native library the APK ships, Hex's own and AndroidX's prebuilt ones, gets the check Hex's get when they are built
 // (src/main/cpp/check-imports.cmake): no call that starts, replaces or traces a process or loads a shared object, and
 // nothing exported but JNI entry points.

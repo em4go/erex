@@ -620,15 +620,26 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
     val model get() = spatial.model
     private val decoder = SwipeDecoder(spatial.model)
     @Volatile private var secondary: SwipeReader? = null
+    @Volatile private var neural: NeuralLanguageModel? = null
+    @Volatile private var personalLm: PersonalLanguageModel? = null
     @Volatile private var blockedWord: ((String) -> Boolean)? = null
     private var builtFrom: PersonalWords? = null
     private var built = false
 
     /** Swear words as Suggest swear words says, and the extra words again when your own words changed. */
-    fun prepare(swears: Boolean, secondaryDecoder: SpatialDecoder? = null, blocked: ((String) -> Boolean)? = null) {
+    @JvmOverloads
+    fun prepare(
+        swears: Boolean,
+        secondaryDecoder: SpatialDecoder? = null,
+        neuralLm: NeuralLanguageModel? = null,
+        personalLanguage: PersonalLanguageModel? = null,
+        blocked: ((String) -> Boolean)? = null,
+    ) {
         decoder.swears = swears
         blockedWord = blocked
         secondary = secondaryDecoder?.takeIf { it.model.language != model.language }?.swipe?.also { it.prepare(swears) }
+        neural = neuralLm?.takeIf { it.language == model.language }
+        personalLm = personalLanguage
         val personal = spatial.personal
         if (built && personal === builtFrom) return
         built = true; builtFrom = personal
@@ -662,7 +673,8 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
      * the model's lowercase list holds names ("kent", "ut") a loose swipe of a common word could read as, and they
      * would go in capitalised mid-sentence. Common ones ("john", "york") and your own words cost nothing more, and nor
      * does any in English, whose model holds SCOWL's names at their own counts (benchmark/typing/README.md › Swipe typing). */
-    fun ranked(candidates: List<SwipeDecoder.Candidate>): List<String> {
+    @JvmOverloads
+    fun ranked(candidates: List<SwipeDecoder.Candidate>, sentenceContext: List<String> = emptyList()): List<String> {
         val sec = secondary
         fun rareName(text: String): Boolean {
             // German's capitals list marks its nouns, not names, and English's names are words at their own counts.
@@ -673,10 +685,41 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
             if (i < 0 && sec != null && sec.model.index(text) >= 0) return false
             return i < 0 || model.unigramCost(i) > COMMON_NAME_COST
         }
+        val activeNeural = neural
+        val activePersonal = personalLm
+        val prev1 = sentenceContext.lastOrNull()
+        val prev2 = if (sentenceContext.size >= 2) sentenceContext[sentenceContext.size - 2] else null
+        val reRank = candidates.size >= 2 && sentenceContext.isNotEmpty() &&
+            (activeNeural != null || activePersonal != null || (model.language == "es" && prev1 != null))
+        val neuralScores = if (reRank && activeNeural != null) {
+            activeNeural.scoreWords(sentenceContext, candidates.map { it.text.lowercase() })
+        } else null
+        val personalNext = if (reRank && activePersonal != null && prev1 != null) {
+            activePersonal.nextWords(model.language, prev1, 3, prev2).map { it.lowercase() }.toSet()
+        } else emptySet()
+        fun contextDelta(idx: Int, text: String): Double {
+            if (!reRank) return 0.0
+            val lower = text.lowercase()
+            var delta = 0.0
+            if (neuralScores != null) {
+                val lp = neuralScores[idx]
+                if (lp.isFinite()) {
+                    val hextmLm = model.cost(lower, prev1)
+                    if (hextmLm != null) {
+                        delta += (0.65 * ((-lp.toDouble()) - hextmLm)).coerceIn(-3.0, 3.0)
+                    }
+                }
+            }
+            if (model.language == "es" && prev1 != null) {
+                delta += (0.5 * ContextWords.spanishPrior(lower, prev1)).coerceIn(-2.0, 2.0)
+            }
+            if (lower in personalNext) delta -= 1.2
+            return delta
+        }
         return candidates.withIndex()
             .filter { blockedWord?.invoke(it.value.text.lowercase()) != true }
             .sortedWith(compareBy<IndexedValue<SwipeDecoder.Candidate>> {
-                it.value.cost + if (rareName(it.value.text)) NAME_COST else 0.0
+                it.value.cost + (if (rareName(it.value.text)) NAME_COST else 0.0) + contextDelta(it.index, it.value.text)
             }.thenBy { it.index }).map { it.value.text }
     }
 

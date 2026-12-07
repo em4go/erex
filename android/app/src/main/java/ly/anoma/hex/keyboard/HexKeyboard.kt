@@ -64,6 +64,7 @@ import ly.anoma.hex.speech.typingLayout
 import ly.anoma.hex.typing.AdaptiveTouchStore
 import ly.anoma.hex.typing.FastTaps
 import ly.anoma.hex.typing.ImportedWords
+import ly.anoma.hex.typing.NeuralLmStore
 import ly.anoma.hex.typing.PersonalDictionary
 import ly.anoma.hex.typing.PersonalLanguageStore
 import ly.anoma.hex.typing.PersonalWords
@@ -141,7 +142,7 @@ class HexKeyboard : InputMethodService() {
             words.execute { added.clear() }
         }
     }
-    internal val engine by lazy {
+    internal val engine: KeyboardEngine by lazy {
         KeyboardEngine(InputConnectionTarget(this), feedback, { layoutLanguage }, { typingLanguage },
             { SpatialDecoder(TypingModel.sharedAsset(assets, it)) },
             readPersonal = { PersonalWords.read(contentResolver, it, if (feedback.importedWords) ImportedWords.read(this) else emptyList()) },
@@ -153,6 +154,11 @@ class HexKeyboard : InputMethodService() {
             swipeUnavailable = ::swipeUnavailable,
             learnWord = ::learnWord,
             personalLanguage = { if (feedback.learnPhrases) PersonalLanguageStore.get(this) else null },
+            neuralLanguage = { lang ->
+                if (lang == "es" && feedback.spanishNeuralLm) {
+                    NeuralLmStore.getOrLoadAsync(this, lang, words) { main.post { engine.spanishNeuralLmChanged() } }
+                } else null
+            },
             userBlocked = { lang, word -> UserBlockedWords.isBlocked(lang, word) },
             onBlockWord = { lang, word -> UserBlockedWords.block(this, lang, word) })
     }
@@ -174,6 +180,10 @@ class HexKeyboard : InputMethodService() {
         if (key == TypingPreferences.HEIGHT) resize()
         if (key == TypingPreferences.ADAPTIVE_TOUCH) engine.adaptiveTouchChanged()
         if (key == TypingPreferences.LEARN_PHRASES) engine.learnPhrasesChanged()
+        if (key == TypingPreferences.SPANISH_NEURAL_LM) {
+            if (!feedback.spanishNeuralLm) NeuralLmStore.unload("es")
+            engine.spanishNeuralLmChanged()
+        }
         if (key == TypingPreferences.BILINGUAL_ENGLISH) engine.bilingualEnglishChanged()
         if (key == TypingPreferences.FAST_TAPS) engine.fastTapsChanged()
         if (key == TypingPreferences.FAST_TAPS_GAIN) engine.fastTapsGainChanged(feedback.fastTapsGain)

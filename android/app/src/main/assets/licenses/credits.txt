@@ -83,3 +83,8 @@ probabilities into HXTM v3. The capitalization list is the share of
 each word the Brazilian counts write with a capital first letter. The validity list holds Brazil's
 spellings outside the model and Portugal's own spellings from the Portuguese counts, each word's
 count quantized to a cost. Hex's own chat words (such as vc, pra and tá) were written for Hex.
+
+Spanish neural next-word prediction model (Labs, es.nwp.bin): Models trained and released by Destin Moss via youcoded.ai, 2026.
+ODC-By 1.0 (FineWeb-2 by Hugging Face, derived from Common Crawl) and CC BY 2.0 FR (Tatoeba).
+Full attribution notice: youcoded-NOTICE.md.
+C++ neural inference reader (nwp_model): OpenSwipe (https://github.com/itsdestin/openswipe), MIT.

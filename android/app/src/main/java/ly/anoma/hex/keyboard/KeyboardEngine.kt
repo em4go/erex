@@ -18,6 +18,8 @@ import ly.anoma.hex.typing.FastTaps
 import ly.anoma.hex.typing.KeyGrid
 import ly.anoma.hex.typing.KeyPoint
 import ly.anoma.hex.typing.LearnedWords
+import ly.anoma.hex.typing.NeuralContext
+import ly.anoma.hex.typing.NeuralLanguageModel
 import ly.anoma.hex.typing.PendingKeep
 import ly.anoma.hex.typing.PersonalLanguageModel
 import ly.anoma.hex.typing.SpanishQuestionMarks
@@ -102,6 +104,8 @@ internal class KeyboardEngine(
     private val learnWord: ((String, String) -> Unit)? = null,
     /** Labs › Keyboard › Learn your phrases: local per-language unigram/bigram counts while the lab is on. */
     private val personalLanguage: () -> PersonalLanguageModel? = { null },
+    /** Labs › Keyboard › Smart Spanish predictions: offline neural next-word LSTM model. */
+    private val neuralLanguage: (String) -> NeuralLanguageModel? = { null },
     /** User-blocked suggestions (long-pressed in the suggestion strip to never suggest again). */
     private val userBlocked: (String, String) -> Boolean = { _, _ -> false },
     private val onBlockWord: (String, String) -> Unit = { _, _ -> },
@@ -530,6 +534,12 @@ internal class KeyboardEngine(
         w.secondary = secondaryDecoder(w.decoder.model.language, w.standIn)
         showSuggestions(w)
     }
+    /** Labs › Keyboard › Smart Spanish predictions was turned on, off, or finished loading. */
+    fun spanishNeuralLmChanged() {
+        val w = word ?: return
+        w.neuralLanguage = if (w.standIn) null else neuralLanguage(w.decoder.model.language)
+        showSuggestions(w)
+    }
     private fun secondaryDecoder(language: String, standIn: Boolean): SpatialDecoder? =
         if (feedback.bilingualEnglish && !standIn && language != "en")
             runCatching { models.getOrPut("en") { loadDecoder("en").also(::loadPersonal) } }.getOrNull()
@@ -608,6 +618,7 @@ internal class KeyboardEngine(
                         it.adaptive = adaptive
                         it.fastTaps = fast
                         it.personalLanguage = phrases
+                        it.neuralLanguage = if (standIn) null else neuralLanguage(language)
                         it.userBlocked = { candidate -> userBlocked(language, candidate) }
                         it.secondary = secondaryDecoder(language, standIn)
                     }
@@ -1356,7 +1367,7 @@ internal class KeyboardEngine(
     // MARK: Swipe typing (Keyboard › Swipe typing; SwipeTyping.kt and KeyPlaneView)
 
     /** What a swipe here is read with: the layout's reader and the word before. */
-    class SwipeContext(val reader: SwipeReader, val previous: String?)
+    class SwipeContext(val reader: SwipeReader, val previous: String?, val sentenceContext: List<String> = emptyList())
 
     /** Whether a letter touch may become a swipe now: the setting on, on the letters page of a word field
      * (not a password, email address or number, where Hex reads no words), with its typing model loaded and not
@@ -1379,16 +1390,18 @@ internal class KeyboardEngine(
         // A word delete took back stays remembered for this swipe; anything else ends the Undo dictation offer.
         if (dictated != null) offerUndo(null)
         continuation.clear(); cancelChip(); forgetSwipe(); adaptive?.forget()
+        val b = before()
+        val swipeText = if (SwipeText.needsSpace(b)) "$b " else b
+        val ctxWords = NeuralContext.words(swipeText)
         val swipeSecondary = if (feedback.bilingualEnglish && feedback.bilingualSwipe) w.secondary else null
         val reader = w.decoder.swipe.also {
-            it.prepare(feedback.suggestSwearWords, swipeSecondary) { candidate ->
+            it.prepare(feedback.suggestSwearWords, swipeSecondary, w.neuralLanguage, w.personalLanguage) { candidate ->
                 userBlocked(w.decoder.model.language, candidate)
             }
         }
         swiping = true
         showStrip(emptyList())
-        val b = before()
-        return SwipeContext(reader, TypingWord.previousWord(if (SwipeText.needsSpace(b)) "$b " else b).takeIf { it.isNotEmpty() })
+        return SwipeContext(reader, TypingWord.previousWord(swipeText).takeIf { it.isNotEmpty() }, ctxWords)
     }
 
     /** The swipe under way reads as [readings] so far, best first: the strip shows the first, as it would go in. */

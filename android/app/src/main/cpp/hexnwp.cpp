@@ -1,0 +1,272 @@
+#include <android/asset_manager_jni.h>
+#include <jni.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "nwp_model.hpp"
+
+namespace {
+
+bool hasNonAscii(const std::string &s) {
+    for (unsigned char c : s) {
+        if (c >= 0x80) return true;
+    }
+    return false;
+}
+
+// Folds Spanish accented UTF-8 letters (á é í ó ú ü ñ and uppercase) to ASCII base letters.
+std::string foldSpanishUtf8(const std::string &s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        unsigned char b0 = static_cast<unsigned char>(s[i]);
+        if (b0 < 0x80) {
+            out.push_back(static_cast<char>(b0 >= 'A' && b0 <= 'Z' ? b0 + 32 : b0));
+            continue;
+        }
+        if (b0 == 0xC3 && i + 1 < s.size()) {
+            unsigned char b1 = static_cast<unsigned char>(s[i + 1]);
+            char mapped = 0;
+            switch (b1) {
+                case 0xA1: case 0x81: case 0xA0: case 0x80: case 0xA4: case 0x84: mapped = 'a'; break;
+                case 0xA9: case 0x89: case 0xA8: case 0x88: case 0xAB: case 0x8B: mapped = 'e'; break;
+                case 0xAD: case 0x8D: case 0xAC: case 0x8C: case 0xAF: case 0x8F: mapped = 'i'; break;
+                case 0xB3: case 0x93: case 0xB2: case 0x92: case 0xB6: case 0x96: mapped = 'o'; break;
+                case 0xBA: case 0x9A: case 0xB9: case 0x99: case 0xBC: case 0x9C: mapped = 'u'; break;
+                case 0xB1: case 0x91: mapped = 'n'; break;
+                default: break;
+            }
+            if (mapped != 0) {
+                out.push_back(mapped);
+                ++i;
+                continue;
+            }
+        }
+        out.push_back(static_cast<char>(b0));
+    }
+    return out;
+}
+
+bool startsWith(const std::string &str, const std::string &prefix) {
+    return str.size() >= prefix.size() && str.compare(0, prefix.size(), prefix) == 0;
+}
+
+struct NwpHandle {
+    std::mutex lock;
+    swipekb::NwpModel model;
+    std::vector<std::string> foldedWords;
+    swipekb::NwpModel::State state;
+    std::vector<uint32_t> cachedSeq;
+    std::vector<float> logp;
+    bool logpValid = false;
+
+    void initAfterLoad() {
+        uint32_t n = model.vocabSize() > 3 ? model.vocabSize() - 3 : 0;
+        foldedWords.resize(n);
+        for (uint32_t i = 0; i < n; ++i) {
+            foldedWords[i] = foldSpanishUtf8(model.word(i + 3));
+        }
+        state = model.start();
+        cachedSeq.clear();
+        logp.clear();
+        logpValid = false;
+    }
+
+    // Advances or resets the LSTM state incrementally for the context sequence (capped at 20 words).
+    void prepareLocked(const std::vector<std::string> &ctx) {
+        constexpr size_t kMaxCtx = 20;
+        size_t offset = ctx.size() > kMaxCtx ? ctx.size() - kMaxCtx : 0;
+        std::vector<uint32_t> seq;
+        seq.reserve(kMaxCtx + 1);
+        if (ctx.size() - offset < kMaxCtx) seq.push_back(swipekb::NwpModel::kBos);
+        for (size_t i = offset; i < ctx.size(); ++i) {
+            if (!ctx[i].empty()) seq.push_back(model.token(ctx[i]));
+        }
+        bool extends = cachedSeq.size() <= seq.size() &&
+                       std::equal(cachedSeq.begin(), cachedSeq.end(), seq.begin());
+        if (!extends) {
+            state = model.start();
+            cachedSeq.clear();
+            logpValid = false;
+        }
+        if (cachedSeq.size() != seq.size() || !logpValid) {
+            for (size_t i = cachedSeq.size(); i < seq.size(); ++i) {
+                model.step(state, seq[i]);
+            }
+            cachedSeq = std::move(seq);
+            model.logProbs(state, logp);
+            logpValid = true;
+        }
+    }
+};
+
+std::string jstringToUtf8(JNIEnv *env, jstring s) {
+    if (!s) return {};
+    const char *chars = env->GetStringUTFChars(s, nullptr);
+    if (!chars) return {};
+    std::string out(chars);
+    env->ReleaseStringUTFChars(s, chars);
+    return out;
+}
+
+std::vector<std::string> jarrayToStrings(JNIEnv *env, jobjectArray arr) {
+    std::vector<std::string> out;
+    if (!arr) return out;
+    jsize n = env->GetArrayLength(arr);
+    out.reserve(size_t(n));
+    for (jsize i = 0; i < n; ++i) {
+        auto item = static_cast<jstring>(env->GetObjectArrayElement(arr, i));
+        out.push_back(jstringToUtf8(env, item));
+        if (item) env->DeleteLocalRef(item);
+    }
+    return out;
+}
+
+} // namespace
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_ly_anoma_hex_typing_NativeNeuralLm_nativeLoadAsset(JNIEnv *env, jclass, jobject assetManager, jstring assetPath) {
+    if (!assetManager || !assetPath) return 0;
+    AAssetManager *mgr = AAssetManager_fromJava(env, assetManager);
+    if (!mgr) return 0;
+    std::string path = jstringToUtf8(env, assetPath);
+    if (path.empty()) return 0;
+    AAsset *asset = AAssetManager_open(mgr, path.c_str(), AASSET_MODE_BUFFER);
+    if (!asset) return 0;
+    const void *buf = AAsset_getBuffer(asset);
+    off_t len = AAsset_getLength(asset);
+    bool ok = false;
+    auto *handle = new NwpHandle();
+    if (buf && len > 0) {
+        ok = handle->model.loadFromBuffer(static_cast<const uint8_t *>(buf), static_cast<size_t>(len));
+    }
+    AAsset_close(asset);
+    if (!ok) {
+        delete handle;
+        return 0;
+    }
+    handle->initAfterLoad();
+    return reinterpret_cast<jlong>(handle);
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_ly_anoma_hex_typing_NativeNeuralLm_nativeLoadFile(JNIEnv *env, jclass, jstring filePath) {
+    std::string path = jstringToUtf8(env, filePath);
+    if (path.empty()) return 0;
+    auto *handle = new NwpHandle();
+    if (!handle->model.load(path)) {
+        delete handle;
+        return 0;
+    }
+    handle->initAfterLoad();
+    return reinterpret_cast<jlong>(handle);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_ly_anoma_hex_typing_NativeNeuralLm_nativeClose(JNIEnv *, jclass, jlong handlePtr) {
+    if (handlePtr == 0) return;
+    auto *handle = reinterpret_cast<NwpHandle *>(handlePtr);
+    delete handle;
+}
+
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_ly_anoma_hex_typing_NativeNeuralLm_nativePredict(JNIEnv *env, jclass, jlong handlePtr, jobjectArray contextWords,
+                                                      jstring prefixStr, jint limit) {
+    jclass stringClass = env->FindClass("java/lang/String");
+    auto empty = [&]() -> jobjectArray {
+        return stringClass ? env->NewObjectArray(0, stringClass, nullptr) : nullptr;
+    };
+    if (handlePtr == 0 || limit <= 0 || !stringClass) return empty();
+    auto *handle = reinterpret_cast<NwpHandle *>(handlePtr);
+    auto ctx = jarrayToStrings(env, contextWords);
+    std::string prefix = jstringToUtf8(env, prefixStr);
+    size_t k = static_cast<size_t>(std::min<jint>(limit, 32));
+
+    std::vector<std::string> results;
+    {
+        std::lock_guard<std::mutex> guard(handle->lock);
+        if (!handle->model.loaded()) return empty();
+        handle->prepareLocked(ctx);
+
+        const uint32_t V = handle->model.vocabSize();
+        const auto &logp = handle->logp;
+        const bool checkPrefix = !prefix.empty();
+        const bool exactPrefix = checkPrefix && hasNonAscii(prefix);
+        const std::string foldedPrefix = exactPrefix ? std::string() : foldSpanishUtf8(prefix);
+
+        // Min-heap of top k (score, token) pairs.
+        std::vector<std::pair<float, uint32_t>> heap;
+        heap.reserve(k + 1);
+        const auto worse = [](const std::pair<float, uint32_t> &a, const std::pair<float, uint32_t> &b) {
+            return a.first > b.first;
+        };
+
+        for (uint32_t t = 3; t < V; ++t) {
+            if (heap.size() == k && logp[t] <= heap.front().first) continue;
+            if (checkPrefix) {
+                const std::string &w = handle->model.word(t);
+                if (w == prefix) continue;
+                if (exactPrefix) {
+                    if (!startsWith(w, prefix)) continue;
+                } else {
+                    if (!startsWith(handle->foldedWords[t - 3], foldedPrefix)) continue;
+                }
+            }
+            if (heap.size() == k) {
+                std::pop_heap(heap.begin(), heap.end(), worse);
+                heap.pop_back();
+            }
+            heap.emplace_back(logp[t], t);
+            std::push_heap(heap.begin(), heap.end(), worse);
+        }
+        std::sort(heap.begin(), heap.end(), [](const auto &a, const auto &b) {
+            return a.first > b.first;
+        });
+        results.reserve(heap.size());
+        for (const auto &entry : heap) {
+            results.push_back(handle->model.word(entry.second));
+        }
+    }
+
+    jobjectArray out = env->NewObjectArray(static_cast<jsize>(results.size()), stringClass, nullptr);
+    if (!out) return nullptr;
+    for (size_t i = 0; i < results.size(); ++i) {
+        jstring js = env->NewStringUTF(results[i].c_str());
+        env->SetObjectArrayElement(out, static_cast<jsize>(i), js);
+        env->DeleteLocalRef(js);
+    }
+    return out;
+}
+
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_ly_anoma_hex_typing_NativeNeuralLm_nativeScoreWords(JNIEnv *env, jclass, jlong handlePtr, jobjectArray contextWords,
+                                                         jobjectArray candidates) {
+    if (!candidates) return nullptr;
+    jsize n = env->GetArrayLength(candidates);
+    jfloatArray out = env->NewFloatArray(n);
+    if (!out) return nullptr;
+    std::vector<float> scores(size_t(n), std::numeric_limits<float>::quiet_NaN());
+    if (handlePtr != 0 && n > 0) {
+        auto *handle = reinterpret_cast<NwpHandle *>(handlePtr);
+        auto ctx = jarrayToStrings(env, contextWords);
+        auto words = jarrayToStrings(env, candidates);
+        std::lock_guard<std::mutex> guard(handle->lock);
+        if (handle->model.loaded()) {
+            handle->prepareLocked(ctx);
+            for (jsize i = 0; i < n; ++i) {
+                uint32_t tok = handle->model.token(words[size_t(i)]);
+                if (tok >= 3 && tok < handle->logp.size()) {
+                    scores[size_t(i)] = handle->logp[tok];
+                }
+            }
+        }
+    }
+    env->SetFloatArrayRegion(out, 0, n, scores.data());
+    return out;
+}
