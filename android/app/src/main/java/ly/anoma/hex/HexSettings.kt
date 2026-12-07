@@ -203,6 +203,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val bilingualEnglish = remember(revision) { typing.bilingualEnglish }
     val bilingualSwipe = remember(revision) { typing.bilingualSwipe }
     val spanishNeuralLm = remember(revision) { typing.spanishNeuralLm }
+    val retroactiveRepair = remember(revision) { typing.retroactiveRepair }
     val spanishOpeningMarks = remember(revision) { typing.spanishOpeningMarks }
     val adaptiveTouch = remember(revision) { typing.adaptiveTouch }
     val fastTaps = remember(revision) { typing.fastTaps }
@@ -736,6 +737,10 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 Rule()
                                 Toggle(stringResource(R.string.spanish_neural_lm), stringResource(R.string.spanish_neural_lm_detail),
                                     spanishNeuralLm, noteLines = Int.MAX_VALUE) { typing.spanishNeuralLm = it }
+                                Rule()
+                                // Labs › Keyboard › Fix the word before you: off, space leaves the word before as typed.
+                                Toggle(stringResource(R.string.retroactive_repair), stringResource(R.string.retroactive_repair_detail),
+                                    retroactiveRepair, noteLines = Int.MAX_VALUE) { typing.retroactiveRepair = it }
                                 Rule()
                                 Toggle(stringResource(R.string.spanish_opening_marks), stringResource(R.string.spanish_opening_marks_detail),
                                     spanishOpeningMarks, noteLines = Int.MAX_VALUE) { typing.spanishOpeningMarks = it }

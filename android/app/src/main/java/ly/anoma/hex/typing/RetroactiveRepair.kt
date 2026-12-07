@@ -1,0 +1,354 @@
+package ly.anoma.hex.typing
+
+import java.util.Locale
+
+/**
+ * Repairs the word before the one just finished (t-1) once the next word (t) shows it was
+ * misread. This is Android's port of iOS `RetroactiveWordRepair`: the taps of t-1 are kept as
+ * up to six spatial runner-up words, then weighed with the word before and the word after at
+ * t. It never writes a word the taps did not offer, never touches your own words or a name,
+ * and never edits a field that must keep what was typed.
+ *
+ * The decision is a pure function of [Snapshot] and [Policy], so the shared keyboard core can
+ * answer it later without changing the host. The state kept here is only undo suppression and
+ * the field epoch, exactly as the Swift type keeps its `State`.
+ */
+internal class RetroactiveRepair {
+    enum class Kind { Substitution, Transposition, Omission }
+
+    data class Candidate(val word: String, val deltaTouch: Double, val kind: Kind)
+
+    /** What t-1 left when it ended with a space. [before] is the text before it, without the space;
+     * [after] is the text after the cursor then, so an app that changed it can stop the repair. */
+    data class Snapshot(
+        val text: String,
+        val typed: String,
+        val before: String,
+        val previous: String?,
+        val startsSentence: Boolean,
+        val after: String?,
+        val at: Long,
+        val field: Long,
+        val candidates: List<Candidate>,
+        val language: String,
+    )
+
+    /** What only the host knows when t ends. */
+    data class Policy(
+        val allowed: Boolean,
+        val selection: Boolean,
+        val after: String?,
+        val field: Long,
+        val now: Long,
+    )
+
+    data class Revision(val from: String, val to: String)
+
+    private data class Suppressed(val language: String, val wrong: String, val right: String)
+
+    private companion object {
+        const val MAX_AGE_MS = 5_000L
+        const val MAX_SUPPRESSED = 16
+        const val MAX_CANDIDATES = 6
+        const val NEURAL_WEIGHT = 0.65
+        const val OOV_COST = 22.0
+    }
+
+    private val suppressed = ArrayDeque<Suppressed>()
+    private var epoch = 0L
+
+    val fieldEpoch: Long get() = epoch
+
+    /** A new field: nothing from the old one may be repaired. */
+    fun resetForField() {
+        epoch++
+        suppressed.clear()
+    }
+
+    /** The keyboard's language changed: its pairs are no longer this language's. */
+    fun resetForLanguage() {
+        epoch++
+        suppressed.clear()
+    }
+
+    fun undone(language: String, wrong: String, right: String) {
+        val pair = Suppressed(language, wrong.lowercase(Locale.ROOT), right.lowercase(Locale.ROOT))
+        suppressed.removeAll { it == pair }
+        suppressed.addLast(pair)
+        while (suppressed.size > MAX_SUPPRESSED) suppressed.removeFirst()
+    }
+
+    private fun isSuppressed(language: String, wrong: String, right: String? = null): Boolean {
+        val w = wrong.lowercase(Locale.ROOT)
+        return suppressed.any {
+            it.language == language && it.wrong == w && (right == null || it.right == right.lowercase(Locale.ROOT))
+        }
+    }
+
+    /**
+     * The snapshot of [typed] when it ends with a space. Nothing is kept for a word with taps or
+     * letters the models cannot read back, or with no spatial runner-up at all.
+     */
+    fun snapshot(
+        typed: String,
+        taps: List<SpatialDecoder.Tap>?,
+        decoder: SpatialDecoder,
+        before: String,
+        previous: String?,
+        startsSentence: Boolean,
+        after: String?,
+        at: Long,
+        suggestSwearWords: Boolean,
+    ): Snapshot? {
+        if (taps == null || taps.size != typed.length || typed.length !in 2..24) return null
+        if (typed.any { !it.isLetter() && it != '\'' && it != '\u2019' }) return null
+        val lower = typed.lowercase(Locale.ROOT)
+        if ('\'' in lower || '\u2019' in lower) return null
+        val model = decoder.model
+        if (lower.any { model.code(it) == 0 }) return null
+        val candidates = candidates(lower, taps, decoder, suggestSwearWords, model.context(previous.orEmpty()))
+        if (candidates.isEmpty()) return null
+        return Snapshot(typed, typed, before, previous, startsSentence, after, at, epoch, candidates, model.language)
+    }
+
+    /**
+     * The word t-1 should read as, or null. Mirrors `chooseCandidate` in iOS: it only takes a
+     * runner-up whose taps are close, whose left pair does not get worse, and whose right pair
+     * gets clearly better with t. The neural model, when the language has one, reads the whole
+     * sentence and is blended with the word pairs at [NEURAL_WEIGHT].
+     */
+    fun revise(
+        snapshot: Snapshot,
+        next: String,
+        policy: Policy,
+        decoder: SpatialDecoder,
+        neural: NeuralLanguageModel?,
+        suggestSwearWords: Boolean,
+    ): Revision? {
+        if (!policy.allowed || policy.selection) return null
+        if (policy.field != snapshot.field) return null
+        if ((policy.after ?: "") != (snapshot.after ?: "")) return null
+        val elapsed = policy.now - snapshot.at
+        if (elapsed < 0 || elapsed > MAX_AGE_MS) return null
+        if (snapshot.candidates.isEmpty()) return null
+        if (!safeLeft(snapshot.before)) return null
+        if (!plainWord(snapshot.text, snapshot.startsSentence)) return null
+
+        val nextLower = next.lowercase(Locale.ROOT).substringBefore(' ')
+        if (nextLower.isEmpty() || nextLower.any { !it.isLetter() && it != '\'' && it != '\u2019' }) return null
+        val model = decoder.model
+        val lit = snapshot.text.lowercase(Locale.ROOT)
+        if (isSuppressed(snapshot.language, lit)) return null
+
+        val previous = snapshot.previous
+        val previousIndex = previous?.let(model::index) ?: -1
+        val litIndex = model.index(lit)
+        val nextIndex = model.index(nextLower)
+        val hasLeftLit = previous != null && model.hasPair(previous, lit)
+        val hasRightLit = model.hasPair(lit, nextLower)
+        val clLit = pairCost(model, lit, litIndex, previousIndex)
+        val crLit = pairCost(model, nextLower, nextIndex, litIndex)
+
+        var best: Candidate? = null
+        var bestScore = Double.NEGATIVE_INFINITY
+        for (candidate in snapshot.candidates) {
+            val word = candidate.word
+            val wordIndex = model.index(word)
+            if (wordIndex < 0 || !model.hasPair(word, nextLower)) continue
+            if (model.neverSuggest.blocks(wordIndex, suggestSwearWords, model.neverSuggest.restrictedContext(previousIndex))) continue
+            if (nextIndex >= 0 && model.neverSuggest.blocksFollowing(nextIndex, suggestSwearWords, wordIndex)) continue
+            if (previous != null && hasLeftLit && !model.hasPair(previous, word)) continue
+
+            val clCand = pairCost(model, word, wordIndex, previousIndex)
+            val crCand = pairCost(model, nextLower, nextIndex, wordIndex)
+            val leftGain = clLit - clCand
+            val rightGain = crLit - crCand
+            val totalLM = blend(leftGain + rightGain, decoder.languageWeight, snapshot, lit, word, nextLower, neural)
+            val strongRight = rightGain >= 1.5 || (!hasRightLit && rightGain >= 1.0 && totalLM >= 5.5)
+            if (!strongRight || leftGain < -0.25) continue
+
+            val net = totalLM - candidate.deltaTouch
+            val passes = when (candidate.kind) {
+                Kind.Substitution -> totalLM >= 4.5 && net >= 5.5
+                Kind.Transposition -> totalLM >= 4.2 && net >= 2.75 &&
+                    (!hasRightLit || previous != null || rightGain >= 1.9)
+                Kind.Omission -> totalLM >= 9.0 && net >= 6.5
+            }
+            if (passes && net > bestScore) {
+                best = candidate
+                bestScore = net
+            }
+        }
+        val chosen = best ?: return null
+        val cased = matchCase(snapshot.text, chosen.word)
+        if (cased == snapshot.text) return null
+        if (isSuppressed(snapshot.language, lit, cased)) return null
+        return Revision(snapshot.text, cased)
+    }
+
+    private fun pairCost(model: TypingModel, word: String, index: Int, previousIndex: Int): Double =
+        if (index >= 0) model.languageCost(previousIndex, index) else (model.validCost(word) ?: OOV_COST)
+
+    private fun blend(
+        hextmGain: Double,
+        lmWeight: Double,
+        snapshot: Snapshot,
+        lit: String,
+        candidate: String,
+        next: String,
+        neural: NeuralLanguageModel?,
+    ): Double {
+        val hextm = lmWeight * hextmGain
+        if (neural == null || neural.language != snapshot.language) return hextm
+        val left = neural.scoreWords(NeuralContext.words(snapshot.before), listOf(lit, candidate))
+        if (left.size < 2 || !left[0].isFinite() || !left[1].isFinite()) return hextm
+        val rightLit = neural.scoreWords(NeuralContext.words(snapshot.before + " " + lit), listOf(next))
+        val rightCand = neural.scoreWords(NeuralContext.words(snapshot.before + " " + candidate), listOf(next))
+        if (rightLit.isEmpty() || rightCand.isEmpty() || !rightLit[0].isFinite() || !rightCand[0].isFinite()) return hextm
+        val neuralGain = (left[1] - left[0]).toDouble() + (rightCand[0] - rightLit[0]).toDouble()
+        return NEURAL_WEIGHT * neuralGain + (1.0 - NEURAL_WEIGHT) * hextm
+    }
+
+    /** Where a span may start: after a space, a line break or an opening mark, never inside a
+     * handle, path, URL or code run, and never over an inline attachment. */
+    private fun safeLeft(before: String): Boolean {
+        val previous = before.lastOrNull()
+        if (previous != null && previous !in " \n\t([{\"'\u201C\u2018") return false
+        if (before.takeLast(4).contains('\uFFFC')) return false
+        if (before.count { it == '`' } % 2 != 0) return false
+        return true
+    }
+
+    private fun plainWord(text: String, startsSentence: Boolean): Boolean {
+        if (text.length !in 2..24) return false
+        if (text.drop(1).any { it.isUpperCase() }) return false
+        if (text == text.uppercase(Locale.ROOT) && text != text.lowercase(Locale.ROOT)) return false
+        if (text.first().isUpperCase() && !startsSentence && text.length > 1 &&
+            text != "I" && !text.startsWith("I'") && !text.startsWith("I\u2019")) return false
+        return true
+    }
+
+    private fun matchCase(typed: String, target: String): String = when {
+        typed.isEmpty() -> target
+        typed == typed.uppercase(Locale.ROOT) && typed != typed.lowercase(Locale.ROOT) -> target.uppercase(Locale.ROOT)
+        typed.first().isUpperCase() -> target.replaceFirstChar { it.uppercaseChar() }
+        else -> target
+    }
+
+    /**
+     * Up to [MAX_CANDIDATES] words that t-1's own taps could have meant, by the same three
+     * families iOS keeps: a letter on a key border (a substitution), an adjacent transposition,
+     * and one omitted letter in a longer word. The costs are deltas against the literal, so a
+     * dead-centre tap never moves.
+     */
+    private fun candidates(
+        typed: String,
+        taps: List<SpatialDecoder.Tap>,
+        decoder: SpatialDecoder,
+        suggestSwearWords: Boolean,
+        previous: Int,
+    ): List<Candidate> {
+        val model = decoder.model
+        val n = typed.length
+        val literalCodes = IntArray(n) { model.code(typed[it]) }
+        if (literalCodes.any { it == 0 }) return emptyList()
+        var literalSpatial = 0.0
+        for (i in 0 until n) {
+            val cost = taps[i].cost[literalCodes[i]]
+            if (!cost.isFinite()) return emptyList()
+            literalSpatial += cost
+        }
+        val literalIndex = model.index(typed)
+        val apostrophe = model.apostrophe
+        val found = HashMap<Int, Pair<Double, Kind>>()
+
+        fun keep(word: Int, delta: Double, kind: Kind) {
+            if (word == literalIndex || model.length(word) == 0) return
+            val spelling = model.text(word)
+            if (model.neverSuggest.blocks(spelling.lowercase(Locale.ROOT), suggestSwearWords, previous)) return
+            val old = found[word]
+            if (old == null || delta < old.first) found[word] = delta to kind
+        }
+
+        val choices = Array(n) { i ->
+            (1..model.alphabet)
+                .filter { it != apostrophe && taps[i].cost[it] <= 4.5 }
+                .sortedBy { taps[i].cost[it] }
+                .take(4)
+        }
+
+        fun substitute(depth: Int, lo: Int, hi: Int, spatial: Double) {
+            if (spatial - literalSpatial > 3.6) return
+            if (depth == n) {
+                if (model.length(lo) == n) keep(lo, spatial - literalSpatial, Kind.Substitution)
+                return
+            }
+            for (code in choices[depth]) {
+                val packed = model.child(lo, hi, depth, code)
+                if (packed == 0L) continue
+                substitute(depth + 1, (packed ushr 32).toInt(), (packed and 0xffffffffL).toInt(),
+                    spatial + taps[depth].cost[code])
+            }
+        }
+        substitute(0, 0, model.size, 0.0)
+
+        if (n >= 4) {
+            for (swap in 0 until n - 1) {
+                if (literalCodes[swap] == literalCodes[swap + 1]) continue
+                var lo = 0
+                var hi = model.size
+                var spatial = 0.0
+                var valid = true
+                for (depth in 0 until n) {
+                    val source = when (depth) {
+                        swap -> swap + 1
+                        swap + 1 -> swap
+                        else -> depth
+                    }
+                    val code = literalCodes[source]
+                    val packed = model.child(lo, hi, depth, code)
+                    if (packed == 0L) { valid = false; break }
+                    lo = (packed ushr 32).toInt()
+                    hi = (packed and 0xffffffffL).toInt()
+                    spatial += taps[source].cost[code]
+                }
+                if (valid && model.length(lo) == n) keep(lo, spatial - literalSpatial + 3.5, Kind.Transposition)
+            }
+        }
+
+        if (n >= 5 && literalSpatial <= 4.0) {
+            for (at in 1..n) {
+                var lo = 0
+                var hi = model.size
+                var prefix = true
+                for (depth in 0 until at) {
+                    val packed = model.child(lo, hi, depth, literalCodes[depth])
+                    if (packed == 0L) { prefix = false; break }
+                    lo = (packed ushr 32).toInt()
+                    hi = (packed and 0xffffffffL).toInt()
+                }
+                if (!prefix) continue
+                for (extra in 1..model.alphabet) {
+                    if (extra == apostrophe) continue
+                    val withExtra = model.child(lo, hi, at, extra)
+                    if (withExtra == 0L) continue
+                    var lo2 = (withExtra ushr 32).toInt()
+                    var hi2 = (withExtra and 0xffffffffL).toInt()
+                    var suffix = true
+                    for (depth in at until n) {
+                        val packed = model.child(lo2, hi2, depth + 1, literalCodes[depth])
+                        if (packed == 0L) { suffix = false; break }
+                        lo2 = (packed ushr 32).toInt()
+                        hi2 = (packed and 0xffffffffL).toInt()
+                    }
+                    if (suffix && model.length(lo2) == n + 1) keep(lo2, 6.5, Kind.Omission)
+                }
+            }
+        }
+
+        return found.entries
+            .sortedBy { it.value.first }
+            .take(MAX_CANDIDATES)
+            .map { Candidate(model.text(it.key), it.value.first, it.value.second) }
+    }
+}

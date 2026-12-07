@@ -236,6 +236,34 @@ class KeyboardAuditFixesTest {
         assertEquals("Hello the ", replaceSel.editor.text.toString())
     }
 
+    @Test fun theWordBeforeIsLeftAloneWithTheLabOff() {
+        val h = Harness()
+        h.tap("read"); h.engine.space()
+        h.tap("form"); h.engine.space()
+        h.tap("the"); h.engine.space()
+        assertEquals("Read form the ", h.editor.text.toString())
+    }
+
+    @Test fun theWordBeforeIsRepairedOnceTheNextWordIsTyped() {
+        val h = Harness()
+        h.prefs.retroactiveRepair = true
+        h.tap("read"); h.engine.space()
+        h.tap("form"); h.engine.space()
+        h.tap("the"); h.engine.space()
+        assertEquals("Read from the ", h.editor.text.toString())
+    }
+
+    @Test fun backspaceUndoesTheWordBeforeRepair() {
+        val h = Harness()
+        h.prefs.retroactiveRepair = true
+        h.tap("read"); h.engine.space()
+        h.tap("form"); h.engine.space()
+        h.tap("the"); h.engine.space()
+        assertEquals("Read from the ", h.editor.text.toString())
+        h.engine.delete()
+        assertEquals("Read form the", h.editor.text.toString())
+    }
+
     @Test fun laggedSelectionEchoesAndHostPrefixMutationsDoNotWipeActiveWord() {
         val h = Harness("Wait -- ")
         // Start at caret 8 ("Wait -- "), type "teh" rapidly -> pending carets 9, 10, 11.

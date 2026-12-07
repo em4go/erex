@@ -174,6 +174,12 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var spanishOpeningMarks: Boolean
         get() = prefs.getBoolean(SPANISH_OPENING_MARKS, false)
         set(value) { prefs.edit().putBoolean(SPANISH_OPENING_MARKS, value).apply() }
+    /** Labs › Keyboard › Fix the word before you: once the next word is typed, the word before is reread with its
+     * own taps, the words around it, and the neural model when the language has one (iOS RetroactiveWordRepair).
+     * Off by default. */
+    var retroactiveRepair: Boolean
+        get() = prefs.getBoolean(RETROACTIVE_REPAIR, false)
+        set(value) { prefs.edit().putBoolean(RETROACTIVE_REPAIR, value).apply() }
     /** Labs › Keyboard › Smart Spanish predictions: offline neural next-word LSTM model (`es.nwp.bin`) reading
      * the whole sentence to improve Spanish next-word predictions, accents, and swipe re-ranking. Off by default. */
     var spanishNeuralLm: Boolean
@@ -329,6 +335,7 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val BILINGUAL_SWIPE = "bilingualSwipe"
         const val SPANISH_OPENING_MARKS = "spanishOpeningMarks"
         const val SPANISH_NEURAL_LM = "spanishNeuralLm"
+        const val RETROACTIVE_REPAIR = "retroactiveRepair"
         const val ADAPTIVE_TOUCH = "adaptiveTouch"
         const val FAST_TAPS = "fastTaps"
         const val FAST_TAPS_GAIN = "fastTapsGain"

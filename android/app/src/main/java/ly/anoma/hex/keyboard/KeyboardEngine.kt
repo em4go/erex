@@ -24,6 +24,7 @@ import ly.anoma.hex.typing.PendingKeep
 import ly.anoma.hex.typing.PersonalLanguageModel
 import ly.anoma.hex.typing.SpanishQuestionMarks
 import ly.anoma.hex.typing.PersonalWords
+import ly.anoma.hex.typing.RetroactiveRepair
 import ly.anoma.hex.typing.SmartQuotes
 import ly.anoma.hex.typing.SpatialDecoder
 import ly.anoma.hex.typing.Suggestion
@@ -150,10 +151,14 @@ internal class KeyboardEngine(
         val replacement: String,
         val speed: Double = 0.0,
         val trailing: String = " ",
+        /** The word before, when this undo restores it too. */
+        val revised: Pair<String, String>? = null,
     ) {
         val committed get() = replacement + trailing
     }
     private var undo: Undo? = null
+    /** The word before, repaired once the next one showed it was misread (iOS RetroactiveWordRepair). */
+    private val repair = RetroactiveRepair()
     private var openingMarkUndo: Pair<String, String>? = null
     // Labs › Keyboard › Learn new words: the spelling an undone autocorrection put back, the text before it then
     // ([before]) and right after it ([anchor]). It is learned only once that same word ends unchanged (space or a
@@ -272,6 +277,7 @@ internal class KeyboardEngine(
         }
         tracker.finish()
         edited()
+        repair.resetForField()
         editor = attribute
         val field = FieldTyping.of(attribute.inputType, attribute.imeOptions)
         secure = field.secure
@@ -600,6 +606,7 @@ internal class KeyboardEngine(
         val standIn = typing == null
         literalLayout = typing == null && !layout.hasModel
         val active = word
+        if (active?.decoder?.model?.language != language) repair.resetForLanguage()
         if (wordField && keepWord && active != null && active.standIn == standIn && active.decoder.model.language == language &&
             active.spatial == feedback.spatial && active.token.isNotEmpty() && wordBeforeCursorMatches(active)) {
             active.addsCapitals = feedback.autoCapitalize
@@ -619,6 +626,7 @@ internal class KeyboardEngine(
                         it.fastTaps = fast
                         it.personalLanguage = phrases
                         it.neuralLanguage = if (standIn) null else neuralLanguage(language)
+                        it.repairMemory = repair
                         it.userBlocked = { candidate -> userBlocked(language, candidate) }
                         it.secondary = secondaryDecoder(language, standIn)
                     }
@@ -717,6 +725,16 @@ internal class KeyboardEngine(
     private fun canEndWord() = !secure && (afterOnce()?.firstOrNull()?.let {
         !it.isLetterOrDigit() && it !in "'’_/@#"
     } ?: true)
+    /** What the word-before repair may read now: a prose field that corrects, nothing selected, and the
+     * text after the cursor as t-1 left it. Labs › Keyboard › Fix the word before you decides whether it runs. */
+    private fun repairPolicy() = RetroactiveRepair.Policy(
+        allowed = feedback.retroactiveRepair && feedback.autocorrect && correctingField &&
+            !secure && !exactField && !keyEventEditor,
+        selection = hasSelection(),
+        after = afterOnce(),
+        field = repair.fieldEpoch,
+        now = clock(),
+    )
     private fun inputDone() {
         val was = shift.uppercase
         shift.typed()
@@ -969,10 +987,12 @@ internal class KeyboardEngine(
             }
             if (feedback.autocorrect && correctingField && old.isNotEmpty() && wordBeforeCursorMatches(w)) {
                 val speed = w.speed
-                val fix = w.finish(' ', point, grid, ::smartWord) { orig, repl -> feedback.blocked(lang, orig, repl) }
+                val fix = w.finish(' ', point, grid, ::smartWord,
+                    blocked = { orig, repl -> feedback.blocked(lang, orig, repl) },
+                    repair = repairPolicy())
                 if (fix != null && replace(fix.original, fix.replacement + " ")) {
                     cancelChip()
-                    undo = Undo(lang, fix.original, fix.replacement, speed)
+                    undo = Undo(lang, fix.original, fix.replacement, speed, revised = fix.revised)
                     if (expectedCaret >= 0) recordExpectedCaret(expectedCaret + fix.replacement.length + 1 - fix.original.length)
                     recordPhrase(w, b.dropLast(fix.original.length.coerceAtMost(b.length)), fix.replacement)
                     teachEnd(b, fix); w.reset()
@@ -1067,7 +1087,9 @@ internal class KeyboardEngine(
             if (feedback.autocorrect && correctingField && w.token.isNotEmpty() && wordBeforeCursorMatches(w)) {
                 val lang = w.decoder.model.language
                 val speed = w.speed
-                val fix = w.finish(value[0], commit = ::smartWord) { orig, repl -> feedback.blocked(lang, orig, repl) }
+                val fix = w.finish(value[0], commit = ::smartWord,
+                    blocked = { orig, repl -> feedback.blocked(lang, orig, repl) },
+                    repair = repairPolicy())
                 if (fix != null) {
                     if ((value == "?" || value == "!") && applySpanishOpeningMark(w, text, value[0], fix)) {
                         teachEnd(text, fix)
@@ -1078,7 +1100,7 @@ internal class KeyboardEngine(
                         val caretBase = if (expectedCaret >= 0) expectedCaret else selStart
                         teachEnd(text, fix)
                         w.reset()
-                        undo = Undo(lang, fix.original, fix.replacement, speed, trailing = value)
+                        undo = Undo(lang, fix.original, fix.replacement, speed, trailing = value, revised = fix.revised)
                         if (caretBase >= 0) recordExpectedCaret(caretBase + fix.replacement.length + value.length - fix.original.length)
                         showPredictions(advanceBefore(text, fix.original.length, fix.replacement + value))
                         if (feedback.keyboardTools) surface?.toolsChanged()
@@ -1320,18 +1342,22 @@ internal class KeyboardEngine(
     private fun revert(last: Undo): Boolean {
         val b = before()
         if (!endsWith(last.committed) || !replace(last.committed, last.original)) return false
+        last.revised?.let { repair.undone(last.language, it.first, it.second) }
+        // The word before's repair is undone on its own; a two-word correction teaches the pair.
+        val wrong = last.revised?.first ?: last.original
+        val right = last.revised?.second ?: last.replacement
         // A no-learning field still takes the undo; only the rejection is not remembered for next time.
-        if (learnsTyping) feedback.undo(last.language, last.original, last.replacement)
+        if (learnsTyping) feedback.undo(last.language, wrong, right)
         // Adaptive touch: the word kept as typed over the fix teaches where its taps meant to go.
-        teacher?.undone(last.original)
+        teacher?.undone(wrong)
         // Looser fast taps: an undone correction of a fast word says its taps were read too loosely.
-        tuner?.undone(last.original, last.replacement, last.speed)
+        tuner?.undone(wrong, right, last.speed)
         val typed = last.original.substringAfterLast(' ')
         val after = advanceBefore(b, last.committed.length, last.original)
         prefix = after.dropLast(typed.length).takeLast(40); word?.restored(typed, prefix)
         // Labs › Keyboard › Learn new words: kept only once the word ends unchanged ([learnKept]); one of two words a
-        // missed space joined is not a word the person kept.
-        kept.undone(last.original, typed, last.language, prefix, after)
+        // missed space joined is not a word the person kept, and the word before's repair is left to its own undo.
+        if (last.revised == null) kept.undone(last.original, typed, last.language, prefix, after) else kept.drop()
         if (expectedCaret >= 0) recordExpectedCaret(expectedCaret + last.original.length - last.committed.length)
         return true
     }

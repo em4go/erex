@@ -39,6 +39,8 @@ internal class SpatialDecoder(val model: TypingModel) {
     data class Decision(val replace: String?, val readings: List<Reading>)
     // Google Books English has richer word pairs; these are the shared iOS R1 weights.
     private val lmWeight = if (model.language == "en") 1.5 else 1.25
+    /** How the word pairs weigh against the taps, for the word before's repair. */
+    val languageWeight get() = lmWeight
     // Spanish's many one- and two-letter words ("a", "es", "va") make a letter read as a space too
     // cheap a split ("vaxes" -> "va es"): there, only a tap below the letters is one.
     private val spaceTapCost = if (model.language == "es") Double.POSITIVE_INFINITY else 5.0

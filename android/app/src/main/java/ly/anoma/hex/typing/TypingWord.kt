@@ -5,7 +5,9 @@ import java.util.Locale
 /** What a space or closing mark does to the text before the cursor: [original], which that text
  * ends with, becomes [replacement]; the space or mark goes in after it. [original] may hold the
  * word before too ("well se" ... "well see" -> "we'll see"). */
-internal data class Correction(val original: String, val replacement: String)
+internal data class Correction(val original: String, val replacement: String,
+                                /** The word before that was revised too: wrong to right, for undo. */
+                                val revised: Pair<String, String>? = null)
 
 /** One slot of the suggestion strip. [Kind.Typed] keeps what was typed as typed; [Kind.Fix] is what
  * space will put in its place (shown highlighted); [Kind.Word] a completion or another reading;
@@ -72,7 +74,9 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     /** The word a space finished, as it reads and as typed, with its taps and its space tap, while the
      * next word may still revise or join it; [anchor] is the text before the cursor right after its space. */
     private class Finished(val text: String, val typed: String, val taps: List<SpatialDecoder.Tap>?,
-                           val space: SpatialDecoder.Tap?, val reach: Double, val anchor: String)
+                           val space: SpatialDecoder.Tap?, val reach: Double, val anchor: String,
+                           val repair: RetroactiveRepair.Snapshot?)
+    private data class Revised(val word: String, val fromSnapshot: Boolean)
     private var pending: Finished? = null
     private var finished: Finished? = null
     var suggestSwearWords = false
@@ -110,6 +114,8 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     var personalLanguage: PersonalLanguageModel? = null
     /** Labs › Keyboard › Smart Spanish predictions: offline neural LSTM for full-sentence predictions and context. */
     var neuralLanguage: NeuralLanguageModel? = null
+    /** Labs › Keyboard › Fix the word before you: the session's repair state, or null when the lab is off. */
+    var repairMemory: RetroactiveRepair? = null
     /** Labs › Keyboard › Bilingual English: secondary English decoder active alongside a non-English layout so
      * English words stay uncorrected and get English fixes/completions. */
     var secondary: SpatialDecoder? = null
@@ -564,7 +570,8 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     @JvmOverloads
     fun finish(ending: Char = ' ', space: KeyPoint? = null, grid: KeyGrid? = null,
                commit: (String) -> String = { it },
-               blocked: (String, String) -> Boolean = { _, _ -> false }): Correction? {
+               blocked: (String, String) -> Boolean = { _, _ -> false },
+               repair: RetroactiveRepair.Policy? = null): Correction? {
         val word = finished
         finished = null; pending = null
         if (standIn || token.isEmpty() || (ending == '.' && token.lowercase(Locale.ROOT) in abbreviations)) return null
@@ -590,21 +597,32 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
             // typed with an accent held for it.
             val revised = if (word != null && '\'' !in lookup(word.typed) &&
                 !ContextWords.keepsTypedAccent(model.language, word.typed))
-                revision(word.text, now)?.takeUnless { blocked(word.text + " " + token, commit("$it $now")) }
+                revision(word.text, now, word.repair, repair)?.takeUnless {
+                    blocked(word.text + " " + token, commit("${it.word} $now"))
+                }
             else null
             if (fix != null || revised != null)
-                result = Correction((if (revised != null) word!!.text + " " else "") + token, (revised?.let { "$it " } ?: "") + now)
+                result = Correction(
+                    (if (revised != null) word!!.text + " " else "") + token,
+                    (revised?.let { "${it.word} " } ?: "") + now,
+                    revised = if (revised?.fromSnapshot == true) word!!.text to revised.word else null,
+                )
         }
-        result = result?.let { Correction(it.original, commit(it.replacement)) }
+        result = result?.let { Correction(it.original, commit(it.replacement), it.revised) }
             ?.takeUnless { blocked(it.original, it.replacement) }
-        if (ending == ' ') remember(result, space, grid)
+        if (ending == ' ') remember(result, space, grid, repair)
         return result
     }
 
     // The word before, revised now that `next` follows it, or null: words the context decides
     // (`ContextWords`); a word typed with its own apostrophe never gets here.
-    private fun revision(text: String, next: String): String? {
-        if (!ContextWords.decides(model.language) || text.isEmpty() || (model.language == "en" && text.length < 2)) return null
+    private fun revision(
+        text: String,
+        next: String,
+        snapshot: RetroactiveRepair.Snapshot? = null,
+        policy: RetroactiveRepair.Policy? = null,
+    ): Revised? {
+        if (text.isEmpty() || (model.language == "en" && text.length < 2)) return null
         // ContextWords knows the straight spellings, so a word inserted with a smart apostrophe
         // ("it’s") is looked up by the straight one ("it's").
         val key = lookup(text)
@@ -612,9 +630,18 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         if (text.length >= 2 && text == text.uppercase() && text != text.lowercase() && !key.startsWith("I'")) return null
         val rest = before.dropLast(text.length + 1)
         val prev = previousWord(rest).takeIf { it.isNotEmpty() }
-        val choice = ContextWords.choice(model, key, prev, next.substringBefore(' ').lowercase(), startsSentence(rest)) ?: return null
+        val contextChoice = if (ContextWords.decides(model.language))
+            ContextWords.choice(model, key, prev, next.substringBefore(' ').lowercase(), startsSentence(rest))
+        else null
+        val snapshotChoice = if (contextChoice == null && snapshot != null && policy != null && snapshot.before == rest)
+            repairMemory?.revise(snapshot, next, policy, decoder, neuralLanguage, suggestSwearWords)?.to
+        else null
+        val fromSnapshot = contextChoice == null && snapshotChoice != null
+        val choice = contextChoice ?: snapshotChoice ?: return null
         if (model.neverSuggest.blocks(choice.lowercase(), suggestSwearWords, model.context(prev.orEmpty()))) return null
-        return if (addsCapitals || text.first().isUpperCase()) choice else choice.lowercase().takeIf { it != key }
+        val word = if (addsCapitals || text.first().isUpperCase()) choice
+        else choice.lowercase().takeIf { it != key } ?: return null
+        return Revised(word, fromSnapshot)
     }
 
     private fun knowsSecondary(spelling: String): Boolean {
@@ -638,7 +665,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
 
     // Keeps the word this space finished for the next word's revision or join. After a split or a
     // join it reads other letters than were typed: kept as it reads, without taps.
-    private fun remember(result: Correction?, space: KeyPoint?, grid: KeyGrid?) {
+    private fun remember(result: Correction?, space: KeyPoint?, grid: KeyGrid?, repair: RetroactiveRepair.Policy?) {
         val full = before + token
         val after = (if (result == null) full else full.dropLast(result.original.length) + result.replacement) + " "
         val text = after.dropLast(1).takeLastWhile { it.isLetter() || it == '\'' || it == '\u2019' }
@@ -647,7 +674,22 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         val wordTaps = if (sameLetters && spatial && !literalOnly && drawn.size == token.length) ArrayList(drawn) else null
         val spaceTap = if (wordTaps != null && space != null && grid != null) decoder.score(grid, space.x, space.y) else null
         val reach = if (spaceTap != null) decoder.rowCost(grid!!, space!!.x, space.y) else Double.POSITIVE_INFINITY
-        pending = Finished(text, if (sameLetters) token else text, wordTaps, spaceTap, reach, after)
+        val owned = decoder.personal?.owns(text) == true || text.lowercase(Locale.ROOT) in shorthand ||
+            (model.language == "es" && text.lowercase(Locale.ROOT) in spanishShorthand)
+        val snapshot = if (repair?.allowed == true && result == null && sameLetters && wordTaps != null && !owned) {
+            repairMemory?.snapshot(
+                typed = text,
+                taps = wordTaps,
+                decoder = decoder,
+                before = before,
+                previous = previousWord(before).takeIf { it.isNotEmpty() },
+                startsSentence = startsSentence(before),
+                after = repair.after,
+                at = repair.now,
+                suggestSwearWords = suggestSwearWords,
+            )
+        } else null
+        pending = Finished(text, if (sameLetters) token else text, wordTaps, spaceTap, reach, after, snapshot)
     }
     fun suggestions(): List<String> {
         if (standIn || token.length !in 1..MAX_LENGTH) return emptyList()

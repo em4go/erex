@@ -257,6 +257,8 @@
     <string name="spanish_opening_marks_detail">En español, al escribir ? o ! añade automáticamente ¿ o ¡ al inicio de la frase y acentúa interrogativos (que → qué, como → cómo…). Borrar lo deshace</string>
     <string name="spanish_neural_lm">Predicción neuronal en español</string>
     <string name="spanish_neural_lm_detail">Usa un modelo neuronal sin conexión (4,7 MB) que lee toda la frase para mejorar las sugerencias, tildes y el deslizado en español</string>
+    <string name="retroactive_repair">Corrige la palabra anterior</string>
+    <string name="retroactive_repair_detail">Al escribir la siguiente palabra, Hex relee la anterior con sus pulsaciones, las palabras que la rodean y las predicciones inteligentes en español si están activadas. Retroceso lo deshace</string>
     <string name="fast_taps">Pulsaciones rápidas más tolerantes</string>
     <string name="fast_taps_detail">Interpreta las pulsaciones rápidas con más margen alrededor de cada tecla. Se ajusta solo con las autocorrecciones que deshaces y las correcciones que eliges, en este teléfono.</string>
     <string name="letter_spaces">Letras sobre la barra espaciadora como espacios</string>
