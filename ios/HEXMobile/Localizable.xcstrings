@@ -1809,12 +1809,12 @@
         }
       }
     },
-    "Keeps the mic ready in Hex so keyboard dictation starts at once and your music keeps playing. Shows iOS’s orange mic indicator while active." : {
+    "A duration warms the mic when you open Hex, so keyboard dictation starts at once and your music keeps playing. Shows iOS’s orange mic indicator while active." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "让 Hex 的麦克风保持就绪，键盘听写即刻开始，音乐继续播放。启用期间，iOS 会显示橙色麦克风指示灯。"
+            "value" : "选择时长后，打开 Hex 时麦克风便会保持就绪，让键盘听写即刻开始，音乐继续播放。启用期间，iOS 会显示橙色麦克风指示灯。"
           }
         }
       }
@@ -3031,6 +3031,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "全部共享"
+          }
+        }
+      }
+    },
+    "Share diagnostic log" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "分享诊断日志"
+          }
+        }
+      }
+    },
+    "%@ · Model load and memory events (no typed text)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · 模型加载与内存事件（不含输入文本）"
           }
         }
       }
@@ -6813,6 +6833,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "旅行与地点"
+          }
+        }
+      }
+    },
+    "Trackpad haptics" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "触控板触感"
+          }
+        }
+      }
+    },
+    "On the space bar trackpad, ticks at words, lines, and edges" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在空格键触控板上经过词、行和边缘时轻震"
           }
         }
       }

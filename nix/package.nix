@@ -90,9 +90,9 @@ let
       rev = "ba5908636fc9d4dae6a3fd40ba67d495bb36c260";
       hash = "sha256-MvHOB1CsrDA6Qbudf8ZREz7vEhJI5f58T+sSyU40Q0w=";
     };
-    "transcribe-cpp-sys-0.4.1" = {
-      rev = "762cd9f9df42975a91a2690012fa12c3f34d2528";
-      hash = "sha256-u9RtB7XCK/hGFAZ1ZZBz/OneUuPUhvTDWAm662lx1dM=";
+    "transcribe-cpp-sys-0.6.0" = {
+      rev = "5c01a045f55ba0068b61f1a82a2628aa7bf8919f";
+      hash = "sha256-11D+LltxUsXIrbCZvsOxXbS7KfofIHzMWvbCDxHpMks=";
     };
   };
   # The vendor tree names every Git crate `<name>-<version>`, so the rune
@@ -126,6 +126,8 @@ rustPlatform.buildRustPackage (finalAttrs: {
       ../ios/HEXMobile/CleanupV3/CleanupV3Engine.swift
       # The Labs registry's published copy: a Rust test compares it to the registry.
       ../site/src/labs.json
+      # Third-party model and component notices: verified by Rust tests and shipped with the package.
+      ../THIRD_PARTY_NOTICES.md
       ../macos/HexMicrophoneDriver/Info.plist
       # The updater's and driver install's code-signature requirements, read at
       # compile time by src/updater/macos.rs and src/audio/hex_microphone.rs.
@@ -272,6 +274,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
 
   postInstall = ''
     install -Dm644 ${../packaging/anomaly.hex.desktop} $out/share/applications/anomaly.hex.desktop
+    install -Dm644 ${../THIRD_PARTY_NOTICES.md} $out/share/licenses/hex/THIRD_PARTY_NOTICES.md
     mkdir -p $out/share/icons
     cp -R ${../packaging/linux/icons/hicolor} $out/share/icons/hicolor
     substituteInPlace $out/share/applications/anomaly.hex.desktop \

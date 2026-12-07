@@ -86,7 +86,7 @@ final class KeyboardViewController: UIInputViewController {
     private lazy var barHaptics = UIImpactFeedbackGenerator(style: FullKeyboardView.keyTickStyle(hapticStrength))
     private var barCoreHaptics: CoreHapticsKeyTickDriver?
     /// Settings › Labs › Steadier key haptics as of the last bridge sync.
-    private var usesCoreHapticsKeyTicks = false
+    private var usesCoreHapticsKeyTicks = true
     /// Settings › Keyboard › Strength as of the last bridge sync.
     private var hapticStrength = KeyHapticStrength.light {
         didSet {
@@ -381,6 +381,7 @@ final class KeyboardViewController: UIInputViewController {
     private func beginTypingLogSession(trigger: String) {
         guard let log = TypingLogger.sharedIfEnabled() else {
             typingLog = nil
+            TypingLogger.observeTypingModel(nil, on: .shared)
             return
         }
         typingLog = log
@@ -390,6 +391,7 @@ final class KeyboardViewController: UIInputViewController {
         let traits = TypingLogTraits(textDocumentProxy, document: TypingLogTraits.documentIdentifier(of: textDocumentProxy))
         typingLogTraits = traits
         log.beginSession(typingLogSessionInfo(trigger: trigger, traits: traits))
+        TypingLogger.observeTypingModel(log, on: .shared)
         attachTypingLog()
     }
 
@@ -399,6 +401,7 @@ final class KeyboardViewController: UIInputViewController {
         pendingHostContext?.cancel()
         pendingHostContext = nil
         guard let log = typingLog else { return }
+        TypingLogger.observeTypingModel(nil, on: .shared)
         if logDictationEdits.isTracking { logDictationEdits.finish(context) }
         fullKeyboard?.typingLog = nil
         log.endSession(reason: reason)
@@ -471,6 +474,8 @@ final class KeyboardViewController: UIInputViewController {
         let bundle = Bundle.main.infoDictionary
         let orientation = fullKeyboard?.orientation ?? FullKeyboardView.orientation(for: traitCollection)
         let dark = textDocumentProxy.keyboardAppearance == .dark || traitCollection.userInterfaceStyle == .dark
+        let kbSettings = FullKeyboardSettings()
+        let adaptiveActive = fullKeyboard?.engine.adaptiveTouch?.isActive ?? AdaptiveTouch.current?.isActive ?? false
         return TypingLogSessionInfo(
             trigger: trigger,
             surface: fullKeyboard == nil ? "bar" : "full",
@@ -489,20 +494,28 @@ final class KeyboardViewController: UIInputViewController {
             inputMode: textDocumentProxy.documentInputMode?.primaryLanguage,
             fullAccess: hasFullAccess,
             settings: [
-                TypingLogField("autocorrect", .bool(FullKeyboardSettings().autocorrect)),
-                TypingLogField("spatialAutocorrect", .bool(FullKeyboardSettings().spatialAutocorrect)),
-                TypingLogField("swipeTyping", .bool(FullKeyboardSettings().swipeTyping)),
-                TypingLogField("emoji", .bool(FullKeyboardSettings().emojiKey)),
-                TypingLogField("emojiSuggestions", .bool(FullKeyboardSettings().emojiSuggestions)),
-                TypingLogField("key_popups", .bool(FullKeyboardSettings().keyPopups)),
-                TypingLogField("haptics", .bool(FullKeyboardSettings().haptics)),
+                TypingLogField("autocorrect", .bool(kbSettings.autocorrect)),
+                TypingLogField("spatialAutocorrect", .bool(kbSettings.spatialAutocorrect)),
+                TypingLogField("swipeTyping", .bool(kbSettings.swipeTyping)),
+                TypingLogField("emoji", .bool(kbSettings.emojiKey)),
+                TypingLogField("emojiSuggestions", .bool(kbSettings.emojiSuggestions)),
+                TypingLogField("key_popups", .bool(kbSettings.keyPopups)),
+                TypingLogField("haptics", .bool(kbSettings.haptics)),
                 TypingLogField("learnHowIType", .bool(TypingJournalSettings().isEnabled)),
                 TypingLogField("cleanupTagger", .bool(CleanupTaggerSettings().isEnabled)),
                 TypingLogField("hexKeyPlacement", .string(HexKeyPlacement.current.rawValue)),
                 TypingLogField("keyboardLayout", .string(fullKeyboard?.engine.language.rawValue ?? "")),
                 TypingLogField("dictationLanguage", .string(LanguageSettings().dictationLanguage ?? "automatic")),
                 TypingLogField("style", .string(bridge.style.rawValue)),
-            ]
+            ] + TypingLogSessionInfo.adaptiveAndSmartContextSettings(
+                adaptiveTouch: AdaptiveTouchSettings().isEnabled(fullAccess: hasFullAccess),
+                adaptiveTouchActive: adaptiveActive,
+                adaptiveTouchHitTest: kbSettings.adaptiveTouchHitTest,
+                smartContextAutocorrect: kbSettings.smartContextAutocorrect,
+                smartContextModelInstalled: TypingLMModelStore.installed() != nil,
+                smartContextEligible: TypingLMHardwareGate.isEligible(),
+                smartContextStatus: KeyboardNeuralLM.shared.status
+            )
         )
     }
 
@@ -970,6 +983,7 @@ final class KeyboardViewController: UIInputViewController {
         syncLocalDictationAvailability(access: effectiveFullAccess)
 
         guard effectiveFullAccess else {
+            localDictation.endWarmDucking()
             viewModel.applyBridgeState(
                 hasFullAccess: false,
                 snapshot: .offline,
@@ -992,6 +1006,9 @@ final class KeyboardViewController: UIInputViewController {
         localDictation.healIfStalled(now: now)
         let localSnapshot = localDictation.snapshot(now: now)
         let appSnapshot = bridge.snapshot()
+        localDictation.syncWarmDucking(snapshot: appSnapshot,
+            eligible: isShown && !isRetired && viewModel.pendingCommand?.kind != .stop
+                && viewModel.pendingCommand?.kind != .cancel, now: now)
         let snap = localSnapshot ?? appSnapshot
         if let timeline = warmStartTimeline, timeline.observe(snap, now: now) { warmStartTimeline = nil }
         var insertedResult = false
@@ -1392,6 +1409,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func stopWarmDictation() {
+        localDictation.endWarmDucking()
         let now = Date().timeIntervalSince1970
         guard let jobID = viewModel.currentSnapshot.jobID ?? viewModel.pendingCommand?.jobID else { return }
         viewModel.setPendingCommand(
@@ -1403,6 +1421,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func cancelWarmDictation() {
+        localDictation.endWarmDucking()
         let now = Date().timeIntervalSince1970
         guard let jobID = viewModel.currentSnapshot.jobID ?? viewModel.pendingCommand?.jobID else { return }
         viewModel.setPendingCommand(
