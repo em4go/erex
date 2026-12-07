@@ -120,6 +120,10 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     private var talkingKey: KeyCap? = null
     // The emoji panel: AndroidX's picker where the strip and the letter rows are, then ABC, space and delete.
     private var picker: EmojiPickerView? = null
+    private var kaomojiPanel: KaomojiPanel? = null
+    private var kaomojiOpen = false
+    private var emojiPanelHeight = 0
+    private lateinit var kaomojiKey: KeyCap
     private val emojiBottom = KeyRowLayout(context, 10f, side, gap, insetTop, insetBottom + bottomExtra)
     var emojiOpen = false
         private set
@@ -341,11 +345,15 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
             modifier, 17f) { host.closeEmoji(); ime.engine.letters() }
         letters.textEntry = false
         typesOnLift(letters, preview = { null }, holds = { emptyList() }, type = { letters.performClick() })
+        kaomojiKey = caps.cap(":-)", context.getString(R.string.keyboard_kaomoji), modifier, 14f) { toggleKaomoji() }
+        kaomojiKey.textEntry = false
+        typesOnLift(kaomojiKey, preview = { null }, holds = { emptyList() }, type = { kaomojiKey.performClick() })
         val emojiSpace = caps.cap("", context.getString(R.string.keyboard_space), caps.key, 14f) { ime.engine.space() }
         emojiSpace.sound = AudioManager.FX_KEYPRESS_SPACEBAR
         typesOnLift(emojiSpace, preview = { null }, holds = { emptyList() }, type = { emojiSpace.performClick() })
         emojiBottom.add(letters, 0f, KeyboardMetrics.MODE)
-        emojiBottom.add(emojiSpace, KeyboardMetrics.MODE, 10f - 2 * KeyboardMetrics.MODE)
+        emojiBottom.add(kaomojiKey, KeyboardMetrics.MODE, KeyboardMetrics.MODE)
+        emojiBottom.add(emojiSpace, 2 * KeyboardMetrics.MODE, 10f - 3 * KeyboardMetrics.MODE)
         emojiBottom.add(newDeleteKey(), 10f - KeyboardMetrics.MODE, KeyboardMetrics.MODE)
         emojiBottom.visibility = GONE
         addView(emojiBottom, LayoutParams(LayoutParams.MATCH_PARENT, rowHeight + bottomExtra))
@@ -773,7 +781,10 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         val grow = minOf(px(KeyboardMetrics.EMOJI_GROW), (resources.displayMetrics.heightPixels * share).toInt() - keyboard).coerceAtLeast(0)
         // With the number row on, the panel takes its place too, so the keyboard keeps its height.
         val height = upperHeight(current) + reach + extra + grow
+        emojiPanelHeight = height
         searchGrow = grow; searchStrip = extra
+        kaomojiOpen = false; kaomojiPanel?.visibility = GONE
+        kaomojiKey.label?.text = ":-)"; kaomojiKey.contentDescription = context.getString(R.string.keyboard_kaomoji)
         // Labs › Keyboard › Emoji search: its bar takes the top of the panel, the grid the rest.
         val bar = if (ime.feedback.emojiSearch) px(EmojiSearchBar.HEIGHT) else 0
         val bars = searchBar ?: if (bar > 0) EmojiSearchBar(context, quiet, caps.key) { beginSearch() }.also { searchBar = it; addView(it, 0, LayoutParams(LayoutParams.MATCH_PARENT, bar)) } else null
@@ -806,9 +817,34 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         if (!emojiOpen) return
         if (searching) endSearch()
         cancelGestures()
-        picker?.visibility = GONE; emojiBottom.visibility = GONE; searchBar?.visibility = GONE
+        picker?.visibility = GONE; kaomojiPanel?.visibility = GONE; emojiBottom.visibility = GONE; searchBar?.visibility = GONE
         rows.visibility = VISIBLE; bottom.visibility = VISIBLE
-        emojiOpen = false
+        emojiOpen = false; kaomojiOpen = false
+    }
+
+    private fun toggleKaomoji() {
+        if (!emojiOpen) return
+        if (searching) endSearch()
+        cancelGestures()
+        kaomojiOpen = !kaomojiOpen
+        if (kaomojiOpen) {
+            val panel = kaomojiPanel ?: KaomojiPanel(context, learns = { ime.engine.learnsTyping }) { kaomoji ->
+                tap(context, ime.feedback.haptics, Tap.Press, ime.feedback.vibrationPercent)
+                ime.engine.type(kaomoji)
+            }.also { kaomojiPanel = it; addView(it, 0, LayoutParams(LayoutParams.MATCH_PARENT, emojiPanelHeight)) }
+            if (panel.layoutParams.height != emojiPanelHeight) {
+                panel.layoutParams.height = emojiPanelHeight; panel.requestLayout()
+            }
+            panel.refresh()
+            picker?.visibility = GONE; searchBar?.visibility = GONE
+            panel.visibility = VISIBLE
+            kaomojiKey.label?.text = "☺"; kaomojiKey.contentDescription = context.getString(R.string.keyboard_emoji)
+        } else {
+            kaomojiPanel?.visibility = GONE
+            picker?.visibility = VISIBLE
+            searchBar?.visibility = if (ime.feedback.emojiSearch) VISIBLE else GONE
+            kaomojiKey.label?.text = ":-)"; kaomojiKey.contentDescription = context.getString(R.string.keyboard_kaomoji)
+        }
     }
     private val recents by lazy { RecentEmoji(context) { ime.engine.learnsTyping } }
 

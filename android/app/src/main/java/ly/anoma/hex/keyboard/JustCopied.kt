@@ -10,7 +10,8 @@ internal object JustCopied {
     /** The newest kept text when it was copied in the last [FRESH_MS] before [now], and after [offered], the newest copy
      * already tapped, dismissed or typed past: each copy is offered once. A clock set back offers nothing. */
     fun fresh(items: List<CopiedText>, now: Long, offered: Long): CopiedText? =
-        items.maxByOrNull { it.copiedAt }?.takeIf { it.copiedAt > offered && now - it.copiedAt in 0 until FRESH_MS }
+        items.filterNot { it.isImage }.maxByOrNull { it.copiedAt }
+            ?.takeIf { it.copiedAt > offered && now - it.copiedAt in 0 until FRESH_MS }
 
     /** Whether the strip offers a copy now: the lab, Clipboard history and Keyboard tools on, the strip free for the
      * tools ([busy] false) and not a password field. The field and the kept texts are read only once all of that holds,

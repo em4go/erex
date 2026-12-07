@@ -2,6 +2,7 @@ package ly.anoma.hex.keyboard
 
 import android.Manifest
 import android.content.BroadcastReceiver
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -36,6 +37,10 @@ import androidx.autofill.inline.UiVersions
 import androidx.autofill.inline.common.TextViewStyle
 import androidx.autofill.inline.common.ViewStyle
 import androidx.autofill.inline.v1.InlineSuggestionUi
+import androidx.core.content.FileProvider
+import androidx.core.view.inputmethod.EditorInfoCompat
+import androidx.core.view.inputmethod.InputConnectionCompat
+import androidx.core.view.inputmethod.InputContentInfoCompat
 import kotlin.math.roundToInt
 import ly.anoma.hex.BuildConfig
 import ly.anoma.hex.MainActivity
@@ -247,6 +252,29 @@ class HexKeyboard : InputMethodService() {
     internal fun pasteCopied(text: String) {
         if (engine.secure) return
         if (currentInputConnection?.commitText(text, 1) == true) engine.pasted()
+    }
+
+    /** A copied image from the Clipboard page is sent via Android's commitContent API if the app accepts images. */
+    internal fun pasteCopiedImage(fileName: String, mimeType: String) {
+        if (engine.secure) return
+        val ic = currentInputConnection ?: return
+        val info = currentInputEditorInfo ?: return
+        val accepted = EditorInfoCompat.getContentMimeTypes(info)
+        val file = ClipboardImages.file(this, fileName)
+        if (!ClipboardImages.accepts(accepted, mimeType) || !file.isFile) {
+            val note = StripNotice(getString(R.string.keyboard_clipboard_image_unsupported),
+                getString(R.string.keyboard_note_dismiss), tap = { view?.notice(null) }, dismiss = { view?.notice(null) })
+            view?.notice(note)
+            main.postDelayed({ if (view?.shownNotice === note) view?.notice(null) }, LEARNED_NOTICE_MS)
+            return
+        }
+        val ok = runCatching {
+            val uri = FileProvider.getUriForFile(this, "$packageName.words", file)
+            val desc = ClipDescription(getString(R.string.keyboard_clipboard_image), arrayOf(mimeType))
+            val content = InputContentInfoCompat(uri, desc, null)
+            InputConnectionCompat.commitContent(ic, info, content, InputConnectionCompat.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null)
+        }.getOrDefault(false)
+        if (ok) engine.pasted()
     }
 
     override fun onCreate() {

@@ -1,13 +1,18 @@
 package ly.anoma.hex.keyboard
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Outline
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.text.TextUtils
+import android.util.LruCache
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.ViewOutlineProvider
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.view.ViewCompat
@@ -20,10 +25,13 @@ import kotlin.math.roundToInt
  * closes the menu; a hold keeps the text in view and adds Pin, Delete and Cancel under it. Clear asks first and says
  * that pinned texts stay. The tiles take the system's key colour, as the emoji panel does, whatever the key colours. */
 internal class ClipboardPage(private val context: Context, private val body: LinearLayout,
-                             private val paste: (String) -> Unit, private val redraw: () -> Unit) {
+                             private val paste: (String) -> Unit,
+                             private val pasteImage: (String, String) -> Unit,
+                             private val redraw: () -> Unit) {
     /** The text held for Pin and Delete, and whether Clear is asking. Both reset when the page opens. */
     var holding: String? = null
     var clearing = false
+    private val thumbs = LruCache<String, Bitmap>(24)
     private val density = context.resources.displayMetrics.density
     private fun dp(n: Float) = (density * n).roundToInt()
     private fun s(id: Int) = context.getString(id)
@@ -68,11 +76,16 @@ internal class ClipboardPage(private val context: Context, private val body: Lin
             orientation = LinearLayout.VERTICAL
             background = keyShape(held)
         }
+        val label = if (item.isImage) s(R.string.keyboard_clipboard_image) else item.text
         val face = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12f), dp(10f), dp(12f), dp(10f)); minimumHeight = dp(44f)
-            isFocusable = true; contentDescription = item.text +
+            isFocusable = true; contentDescription = label +
                 if (item.pinned) ", " + s(R.string.keyboard_clipboard_pinned) else ""
-            setOnClickListener { holding = null; clearing = false; paste(item.text) }
+            setOnClickListener {
+                holding = null; clearing = false
+                val img = item.imageFile
+                if (img != null) pasteImage(img, item.mimeType ?: "image/png") else paste(item.text)
+            }
             setOnLongClickListener { holding = if (held) null else item.text; clearing = false; redraw(); true }
             // TalkBack's actions in place of the hold.
             ViewCompat.addAccessibilityAction(this, s(if (item.pinned) R.string.keyboard_clipboard_unpin else R.string.keyboard_clipboard_pin)) { _, _ ->
@@ -82,10 +95,35 @@ internal class ClipboardPage(private val context: Context, private val body: Lin
                 ClipboardHistory.delete(context, item.text); redraw(); true
             }
         }
-        face.addView(text(ClipboardRules.preview(item.text), 15f, 450, R.color.ink).apply {
-            maxLines = if (held) 2 else 3; ellipsize = TextUtils.TruncateAt.END
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LinearLayout.LayoutParams(0, -2, 1f))
+        val imgName = item.imageFile
+        if (imgName != null) {
+            val bmp = thumbs.get(imgName) ?: ClipboardImages.decodeThumbnail(
+                ClipboardImages.file(context, imgName), dp(240f), dp(120f)
+            )?.also { thumbs.put(imgName, it) }
+            if (bmp != null) {
+                val radius = dp(6f).toFloat()
+                face.addView(ImageView(context).apply {
+                    setImageBitmap(bmp)
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    adjustViewBounds = true
+                    maxHeight = dp(112f)
+                    clipToOutline = true
+                    outlineProvider = object : ViewOutlineProvider() {
+                        override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height, radius)
+                    }
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, LinearLayout.LayoutParams(0, dp(96f), 1f))
+            } else {
+                face.addView(text(label, 15f, 450, R.color.quiet).apply {
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+            }
+        } else {
+            face.addView(text(ClipboardRules.preview(item.text), 15f, 450, R.color.ink).apply {
+                maxLines = if (held) 2 else 3; ellipsize = TextUtils.TruncateAt.END
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
         if (item.pinned) face.addView(text(s(R.string.keyboard_clipboard_pinned), 12f, 500, R.color.quiet).apply {
             setPadding(dp(10f), 0, 0, 0); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         })
