@@ -238,6 +238,7 @@ class KeyboardAuditFixesTest {
 
     @Test fun theWordBeforeIsLeftAloneWithTheLabOff() {
         val h = Harness()
+        h.prefs.retroactiveRepair = false
         h.tap("read"); h.engine.space()
         h.tap("form"); h.engine.space()
         h.tap("the"); h.engine.space()

@@ -40,6 +40,8 @@ internal class RetroactiveRepair {
         val after: String?,
         val field: Long,
         val now: Long,
+        /** A pair the user has turned down twice before, as iOS's rejected pairs. */
+        val blocked: (language: String, wrong: String, right: String) -> Boolean = { _, _, _ -> false },
     )
 
     data class Revision(val from: String, val to: String)
@@ -187,6 +189,7 @@ internal class RetroactiveRepair {
         val cased = matchCase(snapshot.text, chosen.word)
         if (cased == snapshot.text) return null
         if (isSuppressed(snapshot.language, lit, cased)) return null
+        if (policy.blocked(snapshot.language, snapshot.text, cased)) return null
         return Revision(snapshot.text, cased)
     }
 

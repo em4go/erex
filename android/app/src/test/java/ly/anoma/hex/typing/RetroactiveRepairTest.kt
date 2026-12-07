@@ -106,6 +106,12 @@ class RetroactiveRepairTest {
         assertTrue(calls > 0)
     }
 
+    @Test fun aPairTheUserTurnedDownTwiceStaysDown() {
+        val s = snapshot("form", before = "read ", previous = "read")!!
+        val policy = policy().copy(blocked = { _, _, _ -> true })
+        assertNull(repair.revise(s, "the", policy, decoder, null, false))
+    }
+
     @Test fun namesAndUrlsStayAsTyped() {
         val name = repair.snapshot(
             typed = "Form", taps = taps("form"), decoder = decoder, before = "read ",

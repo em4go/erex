@@ -176,9 +176,9 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         set(value) { prefs.edit().putBoolean(SPANISH_OPENING_MARKS, value).apply() }
     /** Labs › Keyboard › Fix the word before you: once the next word is typed, the word before is reread with its
      * own taps, the words around it, and the neural model when the language has one (iOS RetroactiveWordRepair).
-     * Off by default. */
+     * On by default; turning the Labs switch off keeps it off. */
     var retroactiveRepair: Boolean
-        get() = prefs.getBoolean(RETROACTIVE_REPAIR, false)
+        get() = prefs.getBoolean(RETROACTIVE_REPAIR, true)
         set(value) { prefs.edit().putBoolean(RETROACTIVE_REPAIR, value).apply() }
     /** Labs › Keyboard › Smart Spanish predictions: offline neural next-word LSTM model (`es.nwp.bin`) reading
      * the whole sentence to improve Spanish next-word predictions, accents, and swipe re-ranking. Off by default. */

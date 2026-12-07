@@ -734,6 +734,7 @@ internal class KeyboardEngine(
         after = afterOnce(),
         field = repair.fieldEpoch,
         now = clock(),
+        blocked = { language, wrong, right -> feedback.blocked(language, wrong, right) },
     )
     private fun inputDone() {
         val was = shift.uppercase
