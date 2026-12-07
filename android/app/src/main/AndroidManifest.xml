@@ -16,6 +16,9 @@
          input method may read; declared so package visibility never hides the provider. -->
     <queries>
         <provider android:authorities="user_dictionary" />
+        <intent>
+            <action android:name="androidx.content.action.LOAD_EMOJI_FONT" />
+        </intent>
     </queries>
     <application android:label="@string/app_name" android:icon="@mipmap/ic_launcher"
         android:theme="@style/HexApp" android:allowBackup="false"

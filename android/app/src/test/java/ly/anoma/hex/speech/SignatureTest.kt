@@ -78,10 +78,60 @@ class SignatureTest {
 // Kept here, in one class, until it has a file of its own.
 class FastEnglishRoutingTest {
     private fun options(spoken: DictationLanguage = DictationLanguage.English, fastEnglish: Boolean = true,
+                        parakeetUltra: Boolean = false,
                         translate: Boolean = false, vocabulary: List<String> = emptyList(),
                         candidates: List<DictationLanguage> = emptyList()) =
         SpeechOptions(Style.Polished, spoken, clean = false, translate = translate, vocabulary = vocabulary, fastEnglish = fastEnglish,
-            candidates = candidates)
+            parakeetUltra = parakeetUltra, candidates = candidates)
+
+    @Test fun parakeetUltraRoutesSupportedLanguagesAndFallsBackForNorwegianAndTranslation() {
+        for (language in DictationLanguage.entries - DictationLanguage.Norwegian)
+            assertEquals(language.name, Engine.Ultra, engineFor(options(spoken = language, fastEnglish = false, parakeetUltra = true)))
+        assertEquals(Engine.Standard, engineFor(options(spoken = DictationLanguage.Norwegian, fastEnglish = false, parakeetUltra = true)))
+        assertEquals(Engine.Standard, engineFor(options(spoken = DictationLanguage.Spanish, fastEnglish = false, parakeetUltra = true, translate = true)))
+        // Multi-language Automatic: uses Ultra when all candidates are supported, Standard if Norwegian is included.
+        assertEquals(Engine.Ultra, engineFor(options(fastEnglish = false, parakeetUltra = true,
+            candidates = listOf(DictationLanguage.English, DictationLanguage.Spanish))))
+        assertEquals(Engine.Standard, engineFor(options(fastEnglish = false, parakeetUltra = true,
+            candidates = listOf(DictationLanguage.English, DictationLanguage.Norwegian))))
+    }
+
+    @Test fun parakeetUltraTranscribeSuccessAndFallback() {
+        val ok = Models(EnglishResult.Text("Hola mundo."))
+        assertEquals(Decoded("Hola mundo.", RanOn.Ultra), ok.run(Engine.Ultra, ShortArray(16_000)))
+        val failed = Models(EnglishResult.Failed)
+        assertEquals(Decoded("standard text", RanOn.UltraFailed), failed.run(Engine.Ultra, ShortArray(16_000)))
+        val missing = Models(EnglishResult.Unavailable(Unready.NoFile))
+        assertEquals(Decoded("standard text", RanOn.NoFile), missing.run(Engine.Ultra, ShortArray(16_000)))
+        assertEquals(486, ModelStore.ultra.megabytes)
+    }
+
+    @Test fun cpuFeaturesDetectsArmV82I8mmFromAuxv() {
+        fun auxv(vararg pairs: Pair<Long, Long>): ByteArray {
+            val buf = java.nio.ByteBuffer.allocate((pairs.size + 1) * 16).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            for ((k, v) in pairs) { buf.putLong(k); buf.putLong(v) }
+            buf.putLong(0L); buf.putLong(0L)
+            return buf.array()
+        }
+        // Full ARMv9 (e.g. Cortex-A715 / Dimensity 7200-Ultra): all bits present -> true
+        assertTrue(CpuFeatures.hasArmV82I8mm(auxv(
+            CpuFeatures.AT_HWCAP to CpuFeatures.REQUIRED_HWCAP,
+            CpuFeatures.AT_HWCAP2 to CpuFeatures.HWCAP2_I8MM,
+        )))
+        // ARMv8.2 with dotprod+fp16 but no i8mm (e.g. Cortex-A76 / Dimensity 6080) -> false
+        assertFalse(CpuFeatures.hasArmV82I8mm(auxv(
+            CpuFeatures.AT_HWCAP to CpuFeatures.REQUIRED_HWCAP,
+            CpuFeatures.AT_HWCAP2 to 0L,
+        )))
+        // Baseline ARMv8.0 (e.g. Cortex-A73 / Snapdragon 685) -> false
+        assertFalse(CpuFeatures.hasArmV82I8mm(auxv(
+            CpuFeatures.AT_HWCAP to CpuFeatures.HWCAP_CRC32,
+            CpuFeatures.AT_HWCAP2 to 0L,
+        )))
+        // Empty or truncated auxv -> false
+        assertFalse(CpuFeatures.hasArmV82I8mm(ByteArray(0)))
+        assertFalse(CpuFeatures.hasArmV82I8mm(ByteArray(8)))
+    }
 
     /** Records what each model was given, and answers as told. */
     private class Models(val english: EnglishResult, val standard: String? = "standard text") {

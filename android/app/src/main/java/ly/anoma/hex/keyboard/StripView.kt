@@ -347,7 +347,11 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             val fix = slot?.kind == Suggestion.Kind.Fix
             val emoji = slot?.kind == Suggestion.Kind.Emoji
             if (fix) chip = i
-            this.words[i].text = if (typed) context.getString(R.string.keyboard_literal, s) else s
+            this.words[i].text = when {
+                typed -> context.getString(R.string.keyboard_literal, s)
+                emoji -> EmojiSupport.render(s)
+                else -> s
+            }
             this.words[i].background = if (fix) shape(key, dp(15).toFloat()) else null
             slotViews[i].contentDescription = when {
                 s.isEmpty() -> null

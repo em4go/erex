@@ -38,6 +38,9 @@ internal enum class DictationLanguage(val code: String, val label: String, val l
     // keys but no typing model yet, so its letters type as tapped.
     Polish("pl", "Polski", null), Russian("ru", "Русский", Spoken.Russian);
 
+    /** Parakeet Ultra (TDT 0.6B v3) covers 25 European languages, which includes every Hex Android language except Norwegian. */
+    val supportedByParakeetUltra get() = this != Norwegian
+
     companion object {
         fun matching(code: String?): DictationLanguage? = when (code) {
             "no", "nb", "nn" -> Norwegian
@@ -107,6 +110,8 @@ internal data class SpeechOptions(val style: Style, val spoken: DictationLanguag
                                    /** Custom terms plus any learned fixed word with a capital: formatting forces
                                     * exactly these spellings, never the plain learned words. */
                                    val vocabulary: List<String> = emptyList(), val fastEnglish: Boolean = false,
+                                   /** Labs › Parakeet Ultra: multilingual 0.6B Q4_K_M model for supported languages. */
+                                   val parakeetUltra: Boolean = false,
                                    /** Labs › Learn from my fixes' active fixes, applied to the raw transcript. */
                                    val fixes: List<DictationFix> = emptyList(),
                                    /** Whether the lab was on when the dictation started; its tracking is keyboard-only. */
@@ -216,6 +221,10 @@ internal class SpeechPreferences(private val context: Context) {
     var fastEnglish: Boolean
         get() = prefs.getBoolean("fastEnglish", false)
         set(value) { prefs.edit().putBoolean("fastEnglish", value).apply() }
+    // Labs › Parakeet Ultra, off by default: supported languages use the downloaded Parakeet Ultra Q4_K_M model.
+    var parakeetUltra: Boolean
+        get() = prefs.getBoolean("parakeetUltra", false)
+        set(value) { prefs.edit().putBoolean("parakeetUltra", value).apply() }
     // Faster English dictation turned off by hand (its switch or Delete download): Labs › Pick the English model for this
     // phone never turns it on again. Kept when that lab goes off.
     var fastEnglishOffByHand: Boolean
@@ -253,7 +262,7 @@ internal class SpeechPreferences(private val context: Context) {
         // as iOS's spellings do; their other words are recognition hints alone.
         val vocabulary = forcedSpellings(terms, learned, learnFixes, translated)
         return SpeechOptions(style, spoken, clean, translated, lowercase, endWithPeriod, formatLists, spokenPunctuation,
-            vocabulary, fastEnglish, learned, learnFixes, recognitionHints(terms, learned, learnFixes, translated),
+            vocabulary, fastEnglish, parakeetUltra, learned, learnFixes, recognitionHints(terms, learned, learnFixes, translated),
             if (customVocabulary) wordReplacements else emptyList(), candidates)
     }
 }

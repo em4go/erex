@@ -150,6 +150,9 @@
     <string name="fast_english_no_connection">Bağlantı yok</string>
     <string name="fast_english_no_space">Yeterli depolama alanı yok</string>
     <string name="fast_english_in_use">İngilizce daha hızlı dikte kullanıyor (Labs).</string>
+    <string name="parakeet_ultra">Parakeet Ultra (Q4)</string>
+    <string name="parakeet_ultra_detail">Tek seferlik %1$d MB indirmeden sonra çok dilli konuşma modeli (Moondream Parakeet Ultra Q4_K_M). Norveççe dışındaki tüm dilleri kapsar; çeviri Whisper\'da kalır.</string>
+    <string name="parakeet_ultra_in_use">Desteklenen diller Parakeet Ultra kullanıyor (Labs).</string>
     <string name="fast_english_waiting_wifi">%1$d MB. Wi-Fi\'a bağlanınca kendiliğinden başlar.</string>
     <string name="fast_english_chosen">İngilizce, bu telefon için seçilen daha hızlı dikteyi kullanıyor.</string>
     <string name="fast_english_chosen_waiting">Bu telefon için daha hızlı İngilizce dikte seçildi: %1$d MB, Wi-Fi\'a bağlanınca kendiliğinden başlar.</string>
@@ -245,6 +248,12 @@
     <string name="compact_german_detail">ü, ö ve ä tuşları olmadan Almanca QWERTZ; bunlar için a, o veya u\'yu basılı tutun</string>
     <string name="learn_words">Yeni kelimeleri öğren</string>
     <string name="learn_words_detail">Hiçbir sözlüğün bilmediği ve yazdığınız gibi bıraktığınız bir kelime kişisel sözlüğünüze eklenir</string>
+    <string name="learn_phrases">İfadelerini öğren</string>
+    <string name="learn_phrases_detail">Sonraki kelime tahminlerini geliştirmek için sık kullandığın kelimeleri ve kelime çiftlerini bu telefonda saklar</string>
+    <string name="learn_phrases_reset">Öğrenilen ifadeleri sıfırla</string>
+    <string name="learn_phrases_reset_confirm">Öğrenilen tüm kelimeler ve çiftler unutulsun mu?</string>
+    <string name="bilingual_english">İki dilli İngilizce</string>
+    <string name="bilingual_english_detail">Başka bir düzende yazarken İngilizce kelimeleri tanır, düzeltmez ve İngilizce tamamlamalar sunar</string>
     <string name="fast_taps">Hızlı dokunuşlara esneklik</string>
     <string name="fast_taps_detail">Hızlı dokunuşları her tuşun çevresinde daha geniş bir alanla okur. Geri aldığınız otomatik düzeltmelerden ve seçtiğiniz düzeltmelerden bu telefonda kendini ayarlar.</string>
     <string name="letter_spaces">Boşluk çubuğunun üstündeki harfler boşluk olsun</string>

@@ -51,6 +51,7 @@ import ly.anoma.hex.keyboard.KeyboardHeight
 import ly.anoma.hex.speech.*
 import ly.anoma.hex.typing.AdaptiveTouchModel
 import ly.anoma.hex.typing.AdaptiveTouchStore
+import ly.anoma.hex.typing.PersonalLanguageStore
 import ly.anoma.hex.typing.TypingPreferences
 import ly.anoma.hex.updates.Updates
 import ly.anoma.hex.words.ImportedWordsRows
@@ -163,6 +164,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     var vocabularyDraft by remember(imports) { mutableStateOf(speech.vocabularyTerms.joinToString("\n")) }
     val signature = remember(revision) { speech.signature }
     val fastEnglish = remember(revision) { speech.fastEnglish }
+    val parakeetUltra = remember(revision) { speech.parakeetUltra }
     val pickModel = remember(revision) { speech.pickModel }
     // Labs › Pick the English model for this phone chose faster English dictation, and nobody turned it off since.
     val chosenForPhone = remember(revision) { pickModel && !speech.fastEnglishOffByHand && ModelChoiceStore(context).state.decided }
@@ -174,6 +176,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val storedFixes = remember(revision) { fixStore.hasRecords() }
     var forgetting by remember { mutableStateOf(false) }
     val english = ModelStore.english.state.collectAsState().value
+    val ultra = ModelStore.ultra.state.collectAsState().value
     var signatureDraft by remember { mutableStateOf(speech.signatureText) }
     val emojiSuggestions = remember(revision) { typing.emojiSuggestions }
     val emojiSearch = remember(revision) { typing.emojiSearch }
@@ -192,6 +195,10 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val swiftKeyLayout = remember(revision) { typing.swiftKeyLayout }
     val compactGerman = remember(revision) { typing.compactGerman }
     val learnWords = remember(revision) { typing.learnWords }
+    val learnPhrases = remember(revision) { typing.learnPhrases }
+    val phrasesStored = remember(revision) { PersonalLanguageStore.stored(context) }
+    var resettingPhrases by remember { mutableStateOf(false) }
+    val bilingualEnglish = remember(revision) { typing.bilingualEnglish }
     val adaptiveTouch = remember(revision) { typing.adaptiveTouch }
     val fastTaps = remember(revision) { typing.fastTaps }
     val letterSpaces = remember(revision) { typing.letterSpaces }
@@ -398,7 +405,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                             // Chosen for this phone (Labs › Pick the English model for this phone), the line says what is
                             // true now: waiting for Wi-Fi, downloading, stopped, or in use.
                             val size = ModelStore.english.megabytes
-                            val line = if (!fastEnglish || listening) null else if (chosenForPhone) when (english) {
+                            val line = if (parakeetUltra && ultra == ModelStore.State.Ready) {
+                                stringResource(R.string.parakeet_ultra_in_use)
+                            } else if (!fastEnglish || listening) null else if (chosenForPhone) when (english) {
                                 ModelStore.State.Ready -> stringResource(R.string.fast_english_chosen)
                                 ModelStore.State.WaitingForWifi -> stringResource(R.string.fast_english_chosen_waiting, size)
                                 is ModelStore.State.Loading -> stringResource(R.string.fast_english_chosen_loading, size, english.percent)
@@ -504,6 +513,30 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                             action = {
                                                 ModelStore.english.delete(context); speech.fastEnglish = false
                                                 speech.fastEnglishOffByHand = ModelChoice.offByHandWhenFasterEnglishTurned(false, speech.fastEnglishOffByHand)
+                                            })
+                                    }
+                                }
+                                Rule()
+                                val ultraSize = ModelStore.ultra.megabytes
+                                Toggle(stringResource(R.string.parakeet_ultra), stringResource(R.string.parakeet_ultra_detail, ultraSize),
+                                    parakeetUltra, noteLines = Int.MAX_VALUE) {
+                                    speech.parakeetUltra = it
+                                    if (!it && ultra != ModelStore.State.Ready) ModelStore.ultra.delete(context)
+                                }
+                                if (parakeetUltra) {
+                                    Rule()
+                                    when (ultra) {
+                                        ModelStore.State.Available -> Entry(stringResource(R.string.fast_english_download, ultraSize), value = "",
+                                            action = { ModelStore.ultra.download(context) })
+                                        ModelStore.State.WaitingForWifi -> Entry(stringResource(R.string.fast_english_waiting_wifi, ultraSize),
+                                            value = stringResource(R.string.model_use_mobile_data), action = { ModelStore.ultra.useMobileData(context) }, titleLines = 2)
+                                        is ModelStore.State.Loading -> Entry(stringResource(R.string.fast_english_loading, ultraSize, ultra.percent))
+                                        is ModelStore.State.Retry -> Entry(stringResource(fastEnglishProblem(ultra.problem)),
+                                            value = stringResource(R.string.model_try_again), action = { ModelStore.ultra.download(context) })
+                                        ModelStore.State.Ready -> Entry(stringResource(R.string.fast_english_ready, ultraSize),
+                                            value = stringResource(R.string.fast_english_delete),
+                                            action = {
+                                                ModelStore.ultra.delete(context); speech.parakeetUltra = false
                                             })
                                     }
                                 }
@@ -664,6 +697,28 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 Rule()
                                 Toggle(stringResource(R.string.learn_words), stringResource(R.string.learn_words_detail),
                                     learnWords) { typing.learnWords = it }
+                                Rule()
+                                Toggle(stringResource(R.string.learn_phrases), stringResource(R.string.learn_phrases_detail),
+                                    learnPhrases, noteLines = Int.MAX_VALUE) { typing.learnPhrases = it }
+                                if (learnPhrases || phrasesStored) {
+                                    Rule()
+                                    if (resettingPhrases) {
+                                        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically) {
+                                            Label(stringResource(R.string.learn_phrases_reset_confirm), size = 14, lines = 2,
+                                                mod = Modifier.weight(1f))
+                                            Action(stringResource(R.string.learn_fixes_cancel)) { resettingPhrases = false }
+                                            Action(stringResource(R.string.adaptive_touch_reset_action)) {
+                                                PersonalLanguageStore.clear(context); resettingPhrases = false
+                                            }
+                                        }
+                                    } else {
+                                        Entry(stringResource(R.string.learn_phrases_reset), action = { resettingPhrases = true })
+                                    }
+                                }
+                                Rule()
+                                Toggle(stringResource(R.string.bilingual_english), stringResource(R.string.bilingual_english_detail),
+                                    bilingualEnglish, noteLines = Int.MAX_VALUE) { typing.bilingualEnglish = it }
                                 Rule()
                                 // Labs › Keyboard › Looser fast taps: off, every tap is read with the same spread, nothing is tuned,
                                 // and what it tuned is forgotten.
@@ -864,14 +919,14 @@ private fun reflow(lines: List<String>) = buildString {
 @Composable internal fun Rule() {
     Spacer(Modifier.fillMaxWidth().padding(start = 16.dp).height(1.dp).background(colorResource(R.color.rule)))
 }
-@Composable private fun RowScope.RowTitle(title: String, note: String?, noteLines: Int = 2, titleLines: Int = 1) {
+@Composable private fun RowScope.RowTitle(title: String, note: String?, noteLines: Int = Int.MAX_VALUE, titleLines: Int = Int.MAX_VALUE) {
     Column(Modifier.weight(1f)) {
         Label(title, weight = FontWeight.Medium, lines = titleLines)
         if (note != null) Label(note, size = 13, muted = true, lines = noteLines)
     }
 }
 @Composable internal fun Entry(title: String, note: String? = null, value: String = "›", action: (() -> Unit)? = null,
-                               titleLines: Int = 1, noteLines: Int = 2) {
+                               titleLines: Int = Int.MAX_VALUE, noteLines: Int = Int.MAX_VALUE) {
     val click = if (action != null) Modifier.clickable(role = Role.Button, onClick = action) else Modifier
     Row(Modifier.fillMaxWidth().then(click).heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -879,7 +934,7 @@ private fun reflow(lines: List<String>) = buildString {
         if (action != null && value.isNotEmpty()) Label(value, muted = true, size = if (value == "›") 22 else 15)
     }
 }
-@Composable internal fun Toggle(title: String, note: String?, on: Boolean, enabled: Boolean = true, noteLines: Int = 2,
+@Composable internal fun Toggle(title: String, note: String?, on: Boolean, enabled: Boolean = true, noteLines: Int = Int.MAX_VALUE,
                                 change: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().toggleable(on, enabled = enabled, role = Role.Switch, onValueChange = change)
         .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp),

@@ -33,6 +33,38 @@ internal object ContextWords {
             listOf("fabrica", "fábrica"), listOf("valida", "válida"), listOf("numero", "número"), listOf("inicio", "início"),
             listOf("estimulo", "estímulo"), listOf("peca", "peça"), listOf("copia", "cópia"), listOf("magoa", "mágoa"),
             listOf("negocio", "negócio")),
+        "es" to listOf(
+            // Monosyllabic diacritic pairs
+            listOf("el", "él"), listOf("tu", "tú"), listOf("mi", "mí"), listOf("si", "sí"),
+            listOf("se", "sé"), listOf("te", "té"), listOf("de", "dé"), listOf("mas", "más"), listOf("aun", "aún"),
+            // Demonstratives vs estar
+            listOf("esta", "está"), listOf("estas", "estás"), listOf("este", "esté"), listOf("estes", "estés"),
+            // Interrogatives / exclamatives
+            listOf("que", "qué"), listOf("como", "cómo"), listOf("cuando", "cuándo"), listOf("donde", "dónde"),
+            listOf("quien", "quién"), listOf("quienes", "quiénes"), listOf("cual", "cuál"), listOf("cuales", "cuáles"),
+            listOf("cuanto", "cuánto"), listOf("cuanta", "cuánta"), listOf("cuantos", "cuántos"), listOf("cuantas", "cuántas"),
+            // High-frequency present vs preterite / noun / adjective pairs
+            listOf("hablo", "habló"), listOf("paso", "pasó"), listOf("llego", "llegó"), listOf("llamo", "llamó"),
+            listOf("termino", "término", "terminó"), listOf("cambio", "cambió"), listOf("trabajo", "trabajó"),
+            listOf("estudio", "estudió"), listOf("dejo", "dejó"), listOf("tomo", "tomó"), listOf("espero", "esperó"),
+            listOf("necesito", "necesitó"), listOf("penso", "pensó"), listOf("empezo", "empezó"),
+            listOf("pregunto", "preguntó"), listOf("contesto", "contestó"), listOf("miro", "miró"),
+            listOf("pago", "pagó"), listOf("mando", "mandó"), listOf("envio", "envió"), listOf("bajo", "bajó"),
+            listOf("ayudo", "ayudó"), listOf("gusto", "gustó"), listOf("quedo", "quedó"), listOf("llevo", "llevó"),
+            listOf("uso", "usó"), listOf("creo", "creó"), listOf("compro", "compró"), listOf("busco", "buscó"),
+            listOf("falto", "faltó"), listOf("olvido", "olvidó"), listOf("gano", "ganó"), listOf("toco", "tocó"),
+            listOf("saco", "sacó"), listOf("entro", "entró"), listOf("viajo", "viajó"), listOf("escucho", "escuchó"),
+            listOf("funciono", "funcionó"), listOf("amo", "amó"), listOf("salto", "saltó"),
+            listOf("sabia", "sabía"), listOf("hacia", "hacía"), listOf("rio", "río"),
+            listOf("papa", "papá"), listOf("mama", "mamá"), listOf("bebe", "bebé"), listOf("ingles", "inglés"),
+            listOf("publico", "público", "publicó"), listOf("numero", "número"), listOf("practica", "práctica"),
+            listOf("practico", "práctico"), listOf("ultimo", "último"), listOf("critica", "crítica"),
+            listOf("calculo", "cálculo"), listOf("titulo", "título"), listOf("articulo", "artículo"),
+            listOf("capitulo", "capítulo"), listOf("fabrica", "fábrica"), listOf("anuncio", "anunció"),
+            listOf("modulo", "módulo"), listOf("valido", "válido"), listOf("deposito", "depósito"),
+            listOf("transito", "tránsito"), listOf("habito", "hábito"), listOf("limite", "límite"),
+            listOf("medico", "médico"), listOf("perdida", "pérdida"), listOf("sabana", "sábana"),
+            listOf("sueno", "sueño"), listOf("campana", "campaña")),
     )
     private val groupOf = groups.mapValues { (_, list) -> list.flatMap { group -> group.map { it.lowercase() to group } }.toMap() }
     // The pairs barely spell contractions (the books split "I'd" into "I" and "'d"), so a
@@ -65,7 +97,7 @@ internal object ContextWords {
     /** Whether [typed], a word typed with an accent held for it, stays as typed whatever follows it:
      * in Portuguese, where "é" and "à" are among the commonest words, a held accent is the typist's
      * choice. French and Italian still let the next word revise one ("il à faim" -> "il a faim"). */
-    fun keepsTypedAccent(language: String, typed: String) = language == "pt" && fold(typed) != typed
+    fun keepsTypedAccent(language: String, typed: String) = (language == "pt" || language == "es") && fold(typed) != typed
 
     private fun cost(model: TypingModel, word: String, previous: String?, next: String?, startsSentence: Boolean): Double {
         val expanded = if (model.language == "en") expansions[word.lowercase()] else null

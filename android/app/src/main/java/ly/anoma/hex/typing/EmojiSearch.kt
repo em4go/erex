@@ -47,8 +47,28 @@ internal class EmojiSearch private constructor(private val emoji: List<String>, 
         return scored.take(limit).map { emoji[it.first] }
     }
 
+    /** Returns a copy of this index enriched with additional localized names/keywords (such as Spanish).
+     * Existing catalog order and TalkBack names stay unchanged; extra names and keywords join the searchable terms. */
+    fun withExtraKeywords(lines: Sequence<String>): EmojiSearch {
+        val extras = HashMap<Int, ArrayList<String>>()
+        for (line in lines) {
+            if (line.isEmpty() || line[0] == '#') continue
+            val tab = line.indexOf('\t')
+            if (tab <= 0 || tab == line.lastIndex) continue
+            val i = index[line.substring(0, tab)] ?: continue
+            val terms = line.substring(tab + 1).split(' ', '|').filter { it.isNotEmpty() }
+            if (terms.isNotEmpty()) extras.getOrPut(i) { ArrayList() }.addAll(terms)
+        }
+        if (extras.isEmpty()) return this
+        val mergedKeywords = keywords.mapIndexed { i, base ->
+            extras[i]?.let { (base + it).distinct() } ?: base
+        }
+        return EmojiSearch(emoji, names, mergedKeywords)
+    }
+
     companion object {
         const val ASSET = "emoji/search-en.txt"
+        const val ASSET_ES = "emoji/search-es.txt"
 
         /** The emoji people send most, roughly (iPhone Hex's EmojiSuggester.defaults): before you have used any they
          * lead an empty search, and among equal matches they rank as half your most used. */

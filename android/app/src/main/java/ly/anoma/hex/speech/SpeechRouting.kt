@@ -1,21 +1,29 @@
 package ly.anoma.hex.speech
 
-/** The model a dictation runs on: today's ([Standard]) or Labs › Faster English dictation's ([English]). */
-internal enum class Engine { Standard, English }
+/** The model a dictation runs on: today's ([Standard]), Labs › Faster English dictation's ([English]), or Labs › Parakeet Ultra ([Ultra]). */
+internal enum class Engine { Standard, English, Ultra }
 
-/** Faster English dictation takes English, and only English, decided from the options captured when the dictation
- * started, so changing the language before it finishes doesn't move it. Paste in English (translating Spanish) stays
- * with today's model: the faster one only writes the English it hears. So does Automatic choosing among several
- * languages (Labs › Automatic listens for the language): which one was spoken is known only once today's model heard it. */
-internal fun engineFor(options: SpeechOptions): Engine =
-    if (options.fastEnglish && options.spoken == DictationLanguage.English && !options.translate && options.candidates.size <= 1)
-        Engine.English else Engine.Standard
+/** Decides the engine from the options captured when the dictation started, so changing the language before it finishes
+ * doesn't move it. Paste in English (translating Spanish) always stays with Whisper, which translates natively.
+ * Parakeet Ultra handles all supported languages (all Hex Android languages except Norwegian), including multi-language
+ * Automatic when every candidate is supported. Faster English dictation takes English only with a single language. */
+internal fun engineFor(options: SpeechOptions): Engine {
+    if (options.translate) return Engine.Standard
+    if (options.parakeetUltra) {
+        val allSupported = if (options.candidates.size > 1) options.candidates.all { it.supportedByParakeetUltra }
+            else options.spoken.supportedByParakeetUltra
+        if (allSupported) return Engine.Ultra
+    }
+    if (options.fastEnglish && options.spoken == DictationLanguage.English && options.candidates.size <= 1)
+        return Engine.English
+    return Engine.Standard
+}
 
 /** Why the faster model couldn't run: no verified file (missing, or failing its SHA-256), Android short of memory for
  * it (before loading it, or its load ran out), or a load that failed otherwise. */
 internal enum class Unready { NoFile, LowMemory, LoadFailed }
 
-/** What the faster model did with a dictation. */
+/** What a Parakeet model did with a dictation. */
 internal sealed interface EnglishResult {
     data class Text(val text: String) : EnglishResult
     data class Unavailable(val why: Unready) : EnglishResult
@@ -23,9 +31,9 @@ internal sealed interface EnglishResult {
     data object Failed : EnglishResult
 }
 
-/** The model that wrote a dictation, for Labs › Diagnostics' last dictation: today's, the faster one, or today's after the
- * faster one couldn't run ([Unready] says why) or failed. */
-internal enum class RanOn { Standard, Faster, NoFile, LowMemory, LoadFailed, FasterFailed }
+/** The model that wrote a dictation, for Labs › Diagnostics' last dictation: today's, the faster English one, Parakeet Ultra,
+ * or today's after a Parakeet model couldn't run ([Unready] says why) or failed. */
+internal enum class RanOn { Standard, Faster, Ultra, NoFile, LowMemory, LoadFailed, FasterFailed, UltraFailed }
 
 /** What Labs › Automatic listens for the language chose for a dictation among [candidates] (the keyboard's language first):
  * the one it was written in ([chosen], an index), each candidate's probability among them and the choice's microseconds.
@@ -42,19 +50,21 @@ internal data class Decoded(val text: String?, val ran: RanOn = RanOn.Standard, 
     val lowMemory get() = ran == RanOn.LowMemory
 }
 
-/** Runs the faster model on [pcm] when [engine] says so. When it can't, or it fails, the same audio goes to today's
- * model, so nothing said is lost; only a dictation the person discarded ([abandoned]) is not tried again. */
+/** Runs the chosen Parakeet model on [pcm] when [engine] says so. When it can't, or it fails, the same audio goes to
+ * today's model, so nothing said is lost; only a dictation the person discarded ([abandoned]) is not tried again. */
 internal fun transcribe(engine: Engine, pcm: ShortArray, count: Int, abandoned: () -> Boolean,
                         english: (ShortArray, Int) -> EnglishResult, standard: (ShortArray, Int) -> String?): Decoded {
     if (engine == Engine.Standard) return Decoded(standard(pcm, count))
+    val successRan = if (engine == Engine.Ultra) RanOn.Ultra else RanOn.Faster
+    val failedRan = if (engine == Engine.Ultra) RanOn.UltraFailed else RanOn.FasterFailed
     return when (val result = english(pcm, count)) {
-        is EnglishResult.Text -> Decoded(result.text, RanOn.Faster)
+        is EnglishResult.Text -> Decoded(result.text, successRan)
         is EnglishResult.Unavailable -> Decoded(standard(pcm, count), when (result.why) {
             Unready.NoFile -> RanOn.NoFile
             Unready.LowMemory -> RanOn.LowMemory
             Unready.LoadFailed -> RanOn.LoadFailed
         })
-        EnglishResult.Failed -> if (abandoned()) Decoded(null, RanOn.Faster) else Decoded(standard(pcm, count), RanOn.FasterFailed)
+        EnglishResult.Failed -> if (abandoned()) Decoded(null, successRan) else Decoded(standard(pcm, count), failedRan)
     }
 }
 
