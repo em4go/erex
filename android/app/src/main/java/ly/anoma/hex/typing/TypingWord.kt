@@ -675,7 +675,8 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         val spaceTap = if (wordTaps != null && space != null && grid != null) decoder.score(grid, space.x, space.y) else null
         val reach = if (spaceTap != null) decoder.rowCost(grid!!, space!!.x, space.y) else Double.POSITIVE_INFINITY
         val owned = decoder.personal?.owns(text) == true || text.lowercase(Locale.ROOT) in shorthand ||
-            (model.language == "es" && text.lowercase(Locale.ROOT) in spanishShorthand)
+            (model.language == "es" && text.lowercase(Locale.ROOT) in spanishShorthand) ||
+            userBlocked(text.lowercase(Locale.ROOT))
         val snapshot = if (repair?.allowed == true && result == null && sameLetters && wordTaps != null && !owned) {
             repairMemory?.snapshot(
                 typed = text,

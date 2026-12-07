@@ -59,10 +59,9 @@ internal class RetroactiveRepair {
 
     val fieldEpoch: Long get() = epoch
 
-    /** A new field: nothing from the old one may be repaired. */
+    /** A new field: nothing from the old one may be repaired. Its suppressed pairs stay, as iOS's do. */
     fun resetForField() {
         epoch++
-        suppressed.clear()
     }
 
     /** The keyboard's language changed: its pairs are no longer this language's. */
@@ -163,11 +162,11 @@ internal class RetroactiveRepair {
             val crCand = pairCost(model, nextLower, nextIndex, wordIndex)
             val leftGain = clLit - clCand
             val rightGain = crLit - crCand
-            val totalLM = blend(leftGain + rightGain, decoder.languageWeight, snapshot, lit, word, nextLower, neural)
+            val totalLM = blend(leftGain + rightGain, snapshot, lit, word, nextLower, neural)
             val strongRight = rightGain >= 1.5 || (!hasRightLit && rightGain >= 1.0 && totalLM >= 5.5)
             if (!strongRight || leftGain < -0.25) continue
 
-            val net = totalLM - candidate.deltaTouch
+            val net = decoder.languageWeight * totalLM - candidate.deltaTouch
             val passes = when (candidate.kind) {
                 Kind.Substitution -> totalLM >= 4.5 && net >= 5.5
                 Kind.Transposition -> totalLM >= 4.2 && net >= 2.75 &&
@@ -191,22 +190,20 @@ internal class RetroactiveRepair {
 
     private fun blend(
         hextmGain: Double,
-        lmWeight: Double,
         snapshot: Snapshot,
         lit: String,
         candidate: String,
         next: String,
         neural: NeuralLanguageModel?,
     ): Double {
-        val hextm = lmWeight * hextmGain
-        if (neural == null || neural.language != snapshot.language) return hextm
+        if (neural == null || neural.language != snapshot.language) return hextmGain
         val left = neural.scoreWords(NeuralContext.words(snapshot.before), listOf(lit, candidate))
-        if (left.size < 2 || !left[0].isFinite() || !left[1].isFinite()) return hextm
+        if (left.size < 2 || !left[0].isFinite() || !left[1].isFinite()) return hextmGain
         val rightLit = neural.scoreWords(NeuralContext.words(snapshot.before + " " + lit), listOf(next))
         val rightCand = neural.scoreWords(NeuralContext.words(snapshot.before + " " + candidate), listOf(next))
-        if (rightLit.isEmpty() || rightCand.isEmpty() || !rightLit[0].isFinite() || !rightCand[0].isFinite()) return hextm
+        if (rightLit.isEmpty() || rightCand.isEmpty() || !rightLit[0].isFinite() || !rightCand[0].isFinite()) return hextmGain
         val neuralGain = (left[1] - left[0]).toDouble() + (rightCand[0] - rightLit[0]).toDouble()
-        return NEURAL_WEIGHT * neuralGain + (1.0 - NEURAL_WEIGHT) * hextm
+        return NEURAL_WEIGHT * neuralGain + (1.0 - NEURAL_WEIGHT) * hextmGain
     }
 
     /** Where a span may start: after a space, a line break or an opening mark, never inside a
@@ -263,7 +260,7 @@ internal class RetroactiveRepair {
         val found = HashMap<Int, Pair<Double, Kind>>()
 
         fun keep(word: Int, delta: Double, kind: Kind) {
-            if (word == literalIndex || model.length(word) == 0) return
+            if (!delta.isFinite() || word == literalIndex || model.length(word) == 0) return
             val spelling = model.text(word)
             if (model.neverSuggest.blocks(spelling.lowercase(Locale.ROOT), suggestSwearWords, previous)) return
             val old = found[word]

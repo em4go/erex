@@ -606,7 +606,7 @@ internal class KeyboardEngine(
         val standIn = typing == null
         literalLayout = typing == null && !layout.hasModel
         val active = word
-        if (active?.decoder?.model?.language != language) repair.resetForLanguage()
+        if (active != null && active.decoder.model.language != language) repair.resetForLanguage()
         if (wordField && keepWord && active != null && active.standIn == standIn && active.decoder.model.language == language &&
             active.spatial == feedback.spatial && active.token.isNotEmpty() && wordBeforeCursorMatches(active)) {
             active.addsCapitals = feedback.autoCapitalize
@@ -992,7 +992,7 @@ internal class KeyboardEngine(
                     repair = repairPolicy())
                 if (fix != null && replace(fix.original, fix.replacement + " ")) {
                     cancelChip()
-                    undo = Undo(lang, fix.original, fix.replacement, speed, revised = fix.revised)
+                    undo = Undo(lang, undoOriginal(fix), fix.replacement, speed, revised = fix.revised)
                     if (expectedCaret >= 0) recordExpectedCaret(expectedCaret + fix.replacement.length + 1 - fix.original.length)
                     recordPhrase(w, b.dropLast(fix.original.length.coerceAtMost(b.length)), fix.replacement)
                     teachEnd(b, fix); w.reset()
@@ -1100,7 +1100,7 @@ internal class KeyboardEngine(
                         val caretBase = if (expectedCaret >= 0) expectedCaret else selStart
                         teachEnd(text, fix)
                         w.reset()
-                        undo = Undo(lang, fix.original, fix.replacement, speed, trailing = value, revised = fix.revised)
+                        undo = Undo(lang, undoOriginal(fix), fix.replacement, speed, trailing = value, revised = fix.revised)
                         if (caretBase >= 0) recordExpectedCaret(caretBase + fix.replacement.length + value.length - fix.original.length)
                         showPredictions(advanceBefore(text, fix.original.length, fix.replacement + value))
                         if (feedback.keyboardTools) surface?.toolsChanged()
@@ -1338,6 +1338,13 @@ internal class KeyboardEngine(
         surface?.toolsChanged()
         showStrip(listOf(Suggestion(last.original.substringAfterLast(' '), Suggestion.Kind.Typed)))
     }
+    /** What Backspace restores: a word-before repair puts back only the word before, keeping the next
+     * word's own fix (iOS's RetroactiveWordRepair undo), while any other correction restores the span. */
+    private fun undoOriginal(fix: Correction): String = fix.revised?.let { (wrong, _) ->
+        val next = fix.replacement.substringAfter(' ', "")
+        if (next.isEmpty()) fix.original else "$wrong $next"
+    } ?: fix.original
+
     /** Puts back what an autocorrection replaced, with its space or mark, if it is still right before the cursor. */
     private fun revert(last: Undo): Boolean {
         val b = before()
