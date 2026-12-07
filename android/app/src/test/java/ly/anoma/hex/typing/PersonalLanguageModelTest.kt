@@ -1,0 +1,77 @@
+package ly.anoma.hex.typing
+
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PersonalLanguageModelTest {
+    private val esModel by lazy { TypingModel.file(File("src/main/assets/typing/es.hextm"), "es") }
+
+    @Test fun trigramBeatsBigramAndBacksOffCleanly() {
+        val model = PersonalLanguageModel { 100L * 86_400_000L }
+        repeat(5) { model.record("es", "te", "llamo") }
+        repeat(2) { model.record("es", "te", "preocupes", beforePrevious = "no") }
+
+        // With 2-word context "no te", trigram "preocupes" beats stronger bigram "llamo"
+        assertEquals(listOf("preocupes", "llamo"), model.nextWords("es", "te", limit = 3, beforePrevious = "no"))
+        // With 1-word context "te", bigram "llamo" wins
+        assertEquals("llamo", model.nextWords("es", "te", limit = 3).first())
+
+        // Integrated in TypingWord.predictions
+        val w = TypingWord(SpatialDecoder(esModel), spatial = true).apply { personalLanguage = model }
+        assertEquals("preocupes", w.predictions("no te ").first())
+        assertEquals("llamo", w.predictions("te ").first())
+    }
+
+    @Test fun recencyDecayPrefersRecentPhrases() {
+        var day = 100L
+        val model = PersonalLanguageModel { day * 86_400_000L }
+        // Old phrase used 6 times 60 days ago
+        repeat(6) { model.record("es", "por", "favor") }
+        // Recent phrase used 3 times today
+        day = 160L
+        repeat(3) { model.record("es", "por", "cierto") }
+
+        val next = model.nextWords("es", "por", limit = 2)
+        assertEquals(listOf("cierto", "favor"), next)
+    }
+
+    @Test fun sentenceStartersAndLongPrefixCompletions() {
+        val model = PersonalLanguageModel { 200L * 86_400_000L }
+        repeat(3) { model.record("es", null, "oye", sentenceStart = true) }
+        repeat(2) { model.record("es", "te", "preocupes", beforePrevious = "no") }
+
+        val w = TypingWord(SpatialDecoder(esModel), spatial = true).apply { personalLanguage = model }
+        assertEquals("Oye", w.predictions("").first())
+        assertEquals(listOf("preocupes"), model.completions("es", "preo", previous = "te", limit = 2, beforePrevious = "no"))
+    }
+
+    @Test fun previousTwoWordsStopsAtPunctuationAndNewlines() {
+        assertEquals("qué" to "tal", TypingWord.previousTwoWords("Hola qué tal "))
+        assertEquals("a" to "lo", TypingWord.previousTwoWords("a lo "))
+        assertEquals(null to "qué", TypingWord.previousTwoWords("Bien. Qué "))
+        assertEquals(null to "qué", TypingWord.previousTwoWords("Oye, qué "))
+        assertEquals(null to null, TypingWord.previousTwoWords("Hola\n"))
+        assertEquals(null to "solo", TypingWord.previousTwoWords("solo "))
+    }
+
+    @Test fun deserializesV1AndRoundTripsV2AndForgetsWords() {
+        val v1 = "v1\nU\tes\thola\t4\nB\tes\tbuenos\tdías\t3\n"
+        val migrated = PersonalLanguageModel.deserialize(v1) { 300L * 86_400_000L }
+        assertEquals(listOf("días"), migrated.nextWords("es", "buenos"))
+
+        repeat(2) { migrated.record("es", "lo", "mejor", beforePrevious = "a") }
+        repeat(3) { migrated.record("es", null, "buenas", sentenceStart = true) }
+
+        val encoded = migrated.serialize()
+        assertTrue(encoded.startsWith("v2\n"))
+        val restored = PersonalLanguageModel.deserialize(encoded) { 300L * 86_400_000L }
+        assertEquals(listOf("mejor"), restored.nextWords("es", "lo", beforePrevious = "a"))
+        assertEquals(listOf("buenas"), restored.sentenceStarters("es"))
+
+        restored.forget("es", "mejor")
+        assertFalse("mejor" in restored.nextWords("es", "lo", beforePrevious = "a"))
+    }
+}

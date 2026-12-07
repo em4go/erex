@@ -67,6 +67,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     // whether the word starts a sentence.
     private var before = ""
     private var previousText: String? = null
+    private var beforePreviousText: String? = null
     private var sentenceStart = true
     /** The word a space finished, as it reads and as typed, with its taps and its space tap, while the
      * next word may still revise or join it; [anchor] is the text before the cursor right after its space. */
@@ -117,7 +118,9 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     fun reset(before: String = "") {
         token = ""; taps.clear(); drawn.clear(); points.clear(); loosening.clear(); speeds.clear(); personalized = false; decision = null; literalOnly = false
         this.before = before
-        previousText = previousWord(before).takeIf { it.isNotEmpty() }
+        val (prev2, prev1) = previousTwoWords(before)
+        beforePreviousText = prev2
+        previousText = prev1
         previous = model.context(previousText.orEmpty())
         sentenceStart = startsSentence(before)
         finished = null
@@ -136,14 +139,21 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         if (standIn) return emptyList()
         val text = if (endsBareWord(before)) "$before " else before
         val words = when {
-            startsSentence(text) -> sentenceStarters[model.language]
+            startsSentence(text) -> {
+                val learnedStarters = personalLanguage?.sentenceStarters(model.language, 3).orEmpty()
+                (learnedStarters + sentenceStarters[model.language].orEmpty()).filter {
+                    !model.neverSuggest.blocks(it.lowercase(), suggestSwearWords, -1)
+                }
+            }
             !text.last().isWhitespace() -> return emptyList()
             text.dropLast(1).lastOrNull()?.let { it in midSentenceMarks } == true -> clauseStarters[model.language]
             else -> {
                 val finished = currentToken(text.dropLast(1)) ?: return emptyList()
                 val previous = lookup(finished.lowercase())
+                val (prev2Raw, _) = previousTwoWords(text)
+                val beforePrev = prev2Raw?.let { lookup(it.lowercase()) }
                 val index = model.context(previous)
-                val learnedNext = personalLanguage?.nextWords(model.language, previous, 3).orEmpty()
+                val learnedNext = personalLanguage?.nextWords(model.language, previous, 3, beforePrev).orEmpty()
                 val next = if (index >= 0) model.nextWords(index, suggestSwearWords, fill = false) else emptyList()
                 (learnedNext + next + commonWords[model.language].orEmpty()).filter {
                     it.lowercase() != previous && !model.neverSuggest.blocks(it.lowercase(), suggestSwearWords, index)
@@ -256,8 +266,8 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
             val sec = secondary!!.model
             sec.completions(lower, suggestSwearWords, -1).firstOrNull()?.let { add(matchCase(token, sec.text(it))) }
         }
-        val learnedCompletions = if (!standIn && token.length in 1..3)
-            personalLanguage?.completions(model.language, lower, previousText, 2).orEmpty().map(::shown)
+        val learnedCompletions = if (!standIn && token.length in 1..5)
+            personalLanguage?.completions(model.language, lower, previousText, 2, beforePreviousText).orEmpty().map(::shown)
         else emptyList()
         if (fix == null) learnedCompletions.firstOrNull { s -> pool.none { it.equals(s, ignoreCase = true) } }?.let(::add)
         val short = if (!standIn && token.length <= 3) model.completionsAfter(lower, previous, suggestSwearWords).map { shown(model.text(it)) } else emptyList()
@@ -707,6 +717,24 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         // The word before the cursor, lowercase; an elided one without its apostrophe ("l'" as "l").
         fun previousWord(before: String) = before.trimEnd().takeLastWhile { it.isLetter() || it == '\'' || it == '\u2019' }
             .lowercase(Locale.ROOT).replace('\u2019', '\'').trimEnd('\'')
+
+        /** Up to two preceding words before the cursor (`beforePrevious` to `previous`), stopping at
+         * newlines or punctuation so cross-sentence boundaries never pollute trigram context. */
+        fun previousTwoWords(before: String): Pair<String?, String?> {
+            var end = before.length
+            while (end > 0 && (before[end - 1] == ' ' || before[end - 1] == '\t')) end--
+            if (end == 0) return null to null
+            var start1 = end
+            while (start1 > 0 && (before[start1 - 1].isLetter() || before[start1 - 1] == '\'' || before[start1 - 1] == '\u2019')) start1--
+            val w1 = before.substring(start1, end).lowercase(Locale.ROOT).replace('\u2019', '\'').trimEnd('\'').ifEmpty { return null to null }
+            var gap = start1
+            while (gap > 0 && (before[gap - 1] == ' ' || before[gap - 1] == '\t')) gap--
+            if (gap == start1 || gap == 0) return null to w1
+            var start2 = gap
+            while (start2 > 0 && (before[start2 - 1].isLetter() || before[start2 - 1] == '\'' || before[start2 - 1] == '\u2019')) start2--
+            val w2 = before.substring(start2, gap).lowercase(Locale.ROOT).replace('\u2019', '\'').trimEnd('\'').ifEmpty { null }
+            return w2 to w1
+        }
         // The remainder of an elision must be one of the model's reasonably common words: its unigram
         // cost in eighths of a nat at most this. "uva" (93) and "insalata" (98) fit; the junk report's
         // "om" (99), "ae" (100), "ol" (104) and the rest (114 to 120) do not.

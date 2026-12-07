@@ -1,13 +1,20 @@
 package ly.anoma.hex.typing
 
-/** Labs › Keyboard › Learn your phrases: on-device per-language unigram and bigram counts learned from
- * words you actually commit. Stays strictly local, bounded in size, and never records passwords, URLs,
- * terminals or incognito fields. */
-internal class PersonalLanguageModel {
+import kotlin.math.pow
+
+/** Labs › Keyboard › Learn your phrases: on-device per-language unigram, bigram, trigram, and sentence-starter
+ * model with recency decay (SwiftKey-style), learned from words you actually commit. Stays strictly local,
+ * bounded in size, and never records passwords, URLs, terminals or incognito fields. */
+internal class PersonalLanguageModel(private val clockMs: () -> Long = System::currentTimeMillis) {
+    private data class Entry(var count: Int, var lastDay: Int)
+
     private class Bucket {
-        val unigrams = HashMap<String, Int>()
-        val bigrams = HashMap<String, HashMap<String, Int>>()
+        val unigrams = HashMap<String, Entry>()
+        val starters = HashMap<String, Entry>()
+        val bigrams = HashMap<String, HashMap<String, Entry>>()
+        val trigrams = HashMap<String, HashMap<String, Entry>>()
         var totalBigrams = 0
+        var totalTrigrams = 0
     }
 
     private val buckets = HashMap<String, Bucket>()
@@ -15,56 +22,79 @@ internal class PersonalLanguageModel {
     @Volatile var onSave: ((String) -> Unit)? = null
     private var unsavedUpdates = 0
 
-    @Synchronized fun record(language: String, previous: String?, word: String) {
+    private fun today(): Int = (clockMs() / DAY_MS).toInt().coerceAtLeast(1)
+
+    private fun score(entry: Entry, nowDay: Int): Double {
+        val age = (nowDay - entry.lastDay).coerceAtLeast(0)
+        return entry.count * 0.5.pow(age / HALF_LIFE_DAYS)
+    }
+
+    /** Records a committed [word] in [language], with up to two preceding words ([beforePrevious], [previous])
+     * and whether [word] started a sentence ([sentenceStart]). */
+    @Synchronized fun record(
+        language: String,
+        previous: String?,
+        word: String,
+        beforePrevious: String? = null,
+        sentenceStart: Boolean = false,
+    ) {
         val w = normalize(word) ?: return
+        val day = today()
         val bucket = buckets.getOrPut(language) { Bucket() }
-        val prevCount = bucket.unigrams[w] ?: 0
-        bucket.unigrams[w] = minOf(MAX_COUNT, prevCount + 1)
-        if (bucket.unigrams.size > MAX_UNIGRAMS) pruneUnigrams(bucket)
+
+        bump(bucket.unigrams, w, day)
+        if (bucket.unigrams.size > MAX_UNIGRAMS) pruneMap(bucket.unigrams, MAX_UNIGRAMS, day)
+
+        if (sentenceStart) {
+            bump(bucket.starters, w, day)
+            if (bucket.starters.size > MAX_STARTERS) pruneMap(bucket.starters, MAX_STARTERS, day)
+        }
 
         val prev = previous?.let(::normalize)
         if (prev != null && prev != w) {
             val row = bucket.bigrams.getOrPut(prev) { HashMap() }
-            val existing = row[w] ?: 0
-            if (existing == 0) bucket.totalBigrams++
-            row[w] = minOf(MAX_COUNT, existing + 1)
-            if (row.size > MAX_FOLLOWERS_PER_WORD) pruneRow(bucket, row)
-            if (bucket.totalBigrams > MAX_BIGRAMS) pruneBigrams(bucket)
+            if (bump(row, w, day)) bucket.totalBigrams++
+            if (row.size > MAX_FOLLOWERS_PER_WORD) bucket.totalBigrams -= pruneRow(row, MAX_FOLLOWERS_PER_WORD, day)
+            if (bucket.totalBigrams > MAX_BIGRAMS) bucket.totalBigrams = pruneTable(bucket.bigrams, MAX_BIGRAMS, day)
+
+            val prev2 = beforePrevious?.let(::normalize)
+            if (prev2 != null && prev2 != prev) {
+                val key = "$prev2 $prev"
+                val triRow = bucket.trigrams.getOrPut(key) { HashMap() }
+                if (bump(triRow, w, day)) bucket.totalTrigrams++
+                if (triRow.size > MAX_FOLLOWERS_PER_PAIR) bucket.totalTrigrams -= pruneRow(triRow, MAX_FOLLOWERS_PER_PAIR, day)
+                if (bucket.totalTrigrams > MAX_TRIGRAMS) bucket.totalTrigrams = pruneTable(bucket.trigrams, MAX_TRIGRAMS, day)
+            }
         }
         dirty = true
         unsavedUpdates++
         if (unsavedUpdates >= SAVE_EVERY) save()
     }
 
-    /** Likeliest next words you have used after [previous] in [language] (at least [MIN_BIGRAM_COUNT] times). */
-    @Synchronized fun nextWords(language: String, previous: String?, limit: Int = 3): List<String> {
+    /** Likeliest next words you have used after ([beforePrevious], [previous]) in [language],
+     * combining trigram matches (highest priority) and bigram matches weighted by recency. */
+    @Synchronized fun nextWords(
+        language: String,
+        previous: String?,
+        limit: Int = 3,
+        beforePrevious: String? = null,
+    ): List<String> {
         val prev = previous?.let(::normalize) ?: return emptyList()
-        val row = buckets[language]?.bigrams?.get(prev) ?: return emptyList()
-        return row.entries.asSequence()
-            .filter { it.value >= MIN_BIGRAM_COUNT }
-            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
-            .take(limit)
-            .map { it.key }
-            .toList()
-    }
-
-    /** Personal completions for a 1..3 letter [prefix] in [language], preferring words that followed [previous]. */
-    @Synchronized fun completions(language: String, prefix: String, previous: String?, limit: Int = 2): List<String> {
-        val p = normalize(prefix) ?: return emptyList()
         val bucket = buckets[language] ?: return emptyList()
+        val day = today()
         val scored = HashMap<String, Double>()
-        val prev = previous?.let(::normalize)
-        if (prev != null) {
-            bucket.bigrams[prev]?.forEach { (w, c) ->
-                if (w.length > p.length && w.startsWith(p) && c >= MIN_BIGRAM_COUNT) {
-                    scored[w] = 10.0 + c * 2.0
+
+        val prev2 = beforePrevious?.let(::normalize)
+        if (prev2 != null && prev2 != prev) {
+            bucket.trigrams["$prev2 $prev"]?.forEach { (w, e) ->
+                if (w != prev && e.count >= MIN_TRIGRAM_COUNT) {
+                    scored[w] = TRIGRAM_BONUS + score(e, day) * TRIGRAM_WEIGHT
                 }
             }
         }
-        for ((w, c) in bucket.unigrams) {
-            if (w.length > p.length && w.startsWith(p) && c >= MIN_UNIGRAM_COUNT) {
-                val base = c.toDouble()
-                scored[w] = maxOf(scored[w] ?: 0.0, base)
+        bucket.bigrams[prev]?.forEach { (w, e) ->
+            if (w != prev && e.count >= MIN_BIGRAM_COUNT) {
+                scored[w] = (scored[w] ?: 0.0) + score(e, day) * BIGRAM_WEIGHT
             }
         }
         return scored.entries.asSequence()
@@ -72,6 +102,98 @@ internal class PersonalLanguageModel {
             .take(limit)
             .map { it.key }
             .toList()
+    }
+
+    /** Your most frequent sentence/message starters in [language], weighted by recency. */
+    @Synchronized fun sentenceStarters(language: String, limit: Int = 3): List<String> {
+        val bucket = buckets[language] ?: return emptyList()
+        val day = today()
+        return bucket.starters.entries.asSequence()
+            .filter { it.value.count >= MIN_STARTER_COUNT }
+            .sortedWith(compareByDescending<Map.Entry<String, Entry>> { score(it.value, day) }.thenBy { it.key })
+            .take(limit)
+            .map { it.key }
+            .toList()
+    }
+
+    /** Personal completions for a [prefix] in [language], preferring trigram then bigram then unigram matches. */
+    @Synchronized fun completions(
+        language: String,
+        prefix: String,
+        previous: String?,
+        limit: Int = 2,
+        beforePrevious: String? = null,
+    ): List<String> {
+        val p = normalize(prefix) ?: return emptyList()
+        val bucket = buckets[language] ?: return emptyList()
+        val day = today()
+        val scored = HashMap<String, Double>()
+        val prev = previous?.let(::normalize)
+        val prev2 = beforePrevious?.let(::normalize)
+        if (prev2 != null && prev != null && prev2 != prev) {
+            bucket.trigrams["$prev2 $prev"]?.forEach { (w, e) ->
+                if (w.length > p.length && w.startsWith(p) && e.count >= MIN_TRIGRAM_COUNT) {
+                    scored[w] = 30.0 + score(e, day) * TRIGRAM_WEIGHT
+                }
+            }
+        }
+        if (prev != null) {
+            bucket.bigrams[prev]?.forEach { (w, e) ->
+                if (w.length > p.length && w.startsWith(p) && e.count >= MIN_BIGRAM_COUNT) {
+                    val bi = 10.0 + score(e, day) * BIGRAM_WEIGHT
+                    scored[w] = maxOf(scored[w] ?: 0.0, bi)
+                }
+            }
+        }
+        for ((w, e) in bucket.unigrams) {
+            if (w.length > p.length && w.startsWith(p) && e.count >= MIN_UNIGRAM_COUNT) {
+                scored[w] = maxOf(scored[w] ?: 0.0, score(e, day))
+            }
+        }
+        return scored.entries.asSequence()
+            .sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key })
+            .take(limit)
+            .map { it.key }
+            .toList()
+    }
+
+    /** Removes [word] from every table in [language] (e.g. if the user explicitly forgets a word). */
+    @Synchronized fun forget(language: String, word: String) {
+        val w = normalize(word) ?: return
+        val bucket = buckets[language] ?: return
+        var removed = bucket.unigrams.remove(w) != null
+        if (bucket.starters.remove(w) != null) removed = true
+        if (bucket.bigrams.remove(w) != null) {
+            removed = true
+            bucket.totalBigrams = bucket.bigrams.values.sumOf { it.size }
+        }
+        val biIter = bucket.bigrams.entries.iterator()
+        while (biIter.hasNext()) {
+            val row = biIter.next().value
+            if (row.remove(w) != null) {
+                bucket.totalBigrams--
+                removed = true
+                if (row.isEmpty()) biIter.remove()
+            }
+        }
+        val triIter = bucket.trigrams.entries.iterator()
+        while (triIter.hasNext()) {
+            val entry = triIter.next()
+            val parts = entry.key.split(' ')
+            if (parts.any { it == w }) {
+                bucket.totalTrigrams -= entry.value.size
+                triIter.remove()
+                removed = true
+            } else if (entry.value.remove(w) != null) {
+                bucket.totalTrigrams--
+                removed = true
+                if (entry.value.isEmpty()) triIter.remove()
+            }
+        }
+        if (removed) {
+            dirty = true
+            save()
+        }
     }
 
     @Synchronized fun save() {
@@ -89,55 +211,92 @@ internal class PersonalLanguageModel {
     }
 
     @Synchronized fun serialize(): String = buildString {
-        append("v1\n")
+        append("v2\n")
         for ((lang, bucket) in buckets) {
-            for ((w, c) in bucket.unigrams) {
-                append("U\t").append(lang).append('\t').append(w).append('\t').append(c).append('\n')
+            for ((w, e) in bucket.unigrams) {
+                append("U\t").append(lang).append('\t').append(w).append('\t').append(e.count).append('\t').append(e.lastDay).append('\n')
+            }
+            for ((w, e) in bucket.starters) {
+                append("S\t").append(lang).append('\t').append(w).append('\t').append(e.count).append('\t').append(e.lastDay).append('\n')
             }
             for ((prev, row) in bucket.bigrams) {
-                for ((w, c) in row) {
-                    append("B\t").append(lang).append('\t').append(prev).append('\t').append(w).append('\t').append(c).append('\n')
+                for ((w, e) in row) {
+                    append("B\t").append(lang).append('\t').append(prev).append('\t').append(w).append('\t').append(e.count).append('\t').append(e.lastDay).append('\n')
+                }
+            }
+            for ((pair, row) in bucket.trigrams) {
+                val sp = pair.indexOf(' ')
+                if (sp <= 0) continue
+                val p2 = pair.substring(0, sp)
+                val p1 = pair.substring(sp + 1)
+                for ((w, e) in row) {
+                    append("T\t").append(lang).append('\t').append(p2).append('\t').append(p1).append('\t').append(w).append('\t').append(e.count).append('\t').append(e.lastDay).append('\n')
                 }
             }
         }
     }
 
-    private fun pruneUnigrams(bucket: Bucket) {
-        val drop = bucket.unigrams.entries
-            .sortedBy { it.value }
-            .take(bucket.unigrams.size - (MAX_UNIGRAMS * 3 / 4))
-        for (e in drop) bucket.unigrams.remove(e.key)
-    }
-
-    private fun pruneRow(bucket: Bucket, row: HashMap<String, Int>) {
-        val drop = row.entries.sortedBy { it.value }.take(row.size - (MAX_FOLLOWERS_PER_WORD * 3 / 4))
-        for (e in drop) {
-            if (row.remove(e.key) != null) bucket.totalBigrams--
+    /** Returns true if [key] was newly added to [map]. */
+    private fun bump(map: HashMap<String, Entry>, key: String, day: Int): Boolean {
+        val existing = map[key]
+        if (existing != null) {
+            existing.count = minOf(MAX_COUNT, existing.count + 1)
+            existing.lastDay = maxOf(existing.lastDay, day)
+            return false
         }
+        map[key] = Entry(1, day)
+        return true
     }
 
-    private fun pruneBigrams(bucket: Bucket) {
-        val all = ArrayList<Triple<String, String, Int>>(bucket.totalBigrams)
-        for ((prev, row) in bucket.bigrams) {
-            for ((w, c) in row) all.add(Triple(prev, w, c))
+    private fun pruneMap(map: HashMap<String, Entry>, limit: Int, nowDay: Int) {
+        val drop = map.entries
+            .sortedBy { score(it.value, nowDay) }
+            .take(map.size - (limit * 3 / 4))
+        for (e in drop) map.remove(e.key)
+    }
+
+    private fun pruneRow(row: HashMap<String, Entry>, limit: Int, nowDay: Int): Int {
+        val drop = row.entries
+            .sortedBy { score(it.value, nowDay) }
+            .take(row.size - (limit * 3 / 4))
+        var removed = 0
+        for (e in drop) if (row.remove(e.key) != null) removed++
+        return removed
+    }
+
+    private fun pruneTable(table: HashMap<String, HashMap<String, Entry>>, limit: Int, nowDay: Int): Int {
+        val all = ArrayList<Triple<String, String, Double>>()
+        for ((k, row) in table) {
+            for ((w, e) in row) all.add(Triple(k, w, score(e, nowDay)))
         }
         all.sortBy { it.third }
-        val toRemove = all.size - (MAX_BIGRAMS * 3 / 4)
+        val toRemove = (all.size - (limit * 3 / 4)).coerceAtLeast(0)
         for (i in 0 until toRemove) {
-            val (prev, w, _) = all[i]
-            val row = bucket.bigrams[prev] ?: continue
-            if (row.remove(w) != null) bucket.totalBigrams--
-            if (row.isEmpty()) bucket.bigrams.remove(prev)
+            val (k, w, _) = all[i]
+            val row = table[k] ?: continue
+            row.remove(w)
+            if (row.isEmpty()) table.remove(k)
         }
+        return table.values.sumOf { it.size }
     }
 
     companion object {
-        private const val MAX_UNIGRAMS = 800
-        private const val MAX_BIGRAMS = 1600
+        private const val DAY_MS = 86_400_000L
+        private const val HALF_LIFE_DAYS = 21.0
+        private const val MAX_UNIGRAMS = 1_200
+        private const val MAX_STARTERS = 200
+        private const val MAX_BIGRAMS = 2_400
+        private const val MAX_TRIGRAMS = 2_400
         private const val MAX_FOLLOWERS_PER_WORD = 24
+        private const val MAX_FOLLOWERS_PER_PAIR = 12
         private const val MAX_COUNT = 10_000
         private const val MIN_UNIGRAM_COUNT = 3
+        private const val MIN_STARTER_COUNT = 3
         private const val MIN_BIGRAM_COUNT = 2
+        private const val MIN_TRIGRAM_COUNT = 2
+        private const val TRIGRAM_BONUS = 20.0
+        private const val TRIGRAM_WEIGHT = 4.5
+        private const val BIGRAM_WEIGHT = 2.0
         private const val SAVE_EVERY = 12
 
         private fun normalize(word: String): String? {
@@ -148,24 +307,50 @@ internal class PersonalLanguageModel {
             return clean
         }
 
-        fun deserialize(data: String?): PersonalLanguageModel {
-            val model = PersonalLanguageModel()
-            if (data.isNullOrEmpty() || !data.startsWith("v1\n")) return model
+        /** Deserializes both `v2` (trigrams + starters + recency days) and legacy `v1` data cleanly. */
+        fun deserialize(data: String?, clockMs: () -> Long = System::currentTimeMillis): PersonalLanguageModel {
+            val model = PersonalLanguageModel(clockMs)
+            if (data.isNullOrEmpty()) return model
+            val isV2 = data.startsWith("v2\n")
+            val isV1 = data.startsWith("v1\n")
+            if (!isV1 && !isV2) return model
+            val defaultDay = (clockMs() / DAY_MS).toInt().coerceAtLeast(1)
             for (line in data.lineSequence().drop(1)) {
                 if (line.isEmpty()) continue
                 val parts = line.split('\t')
-                when {
-                    parts.size == 4 && parts[0] == "U" -> {
-                        val lang = parts[1]; val w = parts[2]; val c = parts[3].toIntOrNull() ?: continue
-                        if (c > 0) model.buckets.getOrPut(lang) { Bucket() }.unigrams[w] = minOf(MAX_COUNT, c)
+                when (parts[0]) {
+                    "U" -> if (parts.size >= 4) {
+                        val lang = parts[1]; val w = parts[2]
+                        val c = parts[3].toIntOrNull() ?: continue
+                        val d = parts.getOrNull(4)?.toIntOrNull() ?: defaultDay
+                        if (c > 0) model.buckets.getOrPut(lang) { Bucket() }.unigrams[w] = Entry(minOf(MAX_COUNT, c), d)
                     }
-                    parts.size == 5 && parts[0] == "B" -> {
-                        val lang = parts[1]; val p = parts[2]; val w = parts[3]; val c = parts[4].toIntOrNull() ?: continue
+                    "S" -> if (parts.size >= 4) {
+                        val lang = parts[1]; val w = parts[2]
+                        val c = parts[3].toIntOrNull() ?: continue
+                        val d = parts.getOrNull(4)?.toIntOrNull() ?: defaultDay
+                        if (c > 0) model.buckets.getOrPut(lang) { Bucket() }.starters[w] = Entry(minOf(MAX_COUNT, c), d)
+                    }
+                    "B" -> if (parts.size >= 5) {
+                        val lang = parts[1]; val p = parts[2]; val w = parts[3]
+                        val c = parts[4].toIntOrNull() ?: continue
+                        val d = parts.getOrNull(5)?.toIntOrNull() ?: defaultDay
                         if (c > 0) {
                             val bucket = model.buckets.getOrPut(lang) { Bucket() }
                             val row = bucket.bigrams.getOrPut(p) { HashMap() }
                             if (w !in row) bucket.totalBigrams++
-                            row[w] = minOf(MAX_COUNT, c)
+                            row[w] = Entry(minOf(MAX_COUNT, c), d)
+                        }
+                    }
+                    "T" -> if (parts.size >= 6) {
+                        val lang = parts[1]; val p2 = parts[2]; val p1 = parts[3]; val w = parts[4]
+                        val c = parts[5].toIntOrNull() ?: continue
+                        val d = parts.getOrNull(6)?.toIntOrNull() ?: defaultDay
+                        if (c > 0) {
+                            val bucket = model.buckets.getOrPut(lang) { Bucket() }
+                            val row = bucket.trigrams.getOrPut("$p2 $p1") { HashMap() }
+                            if (w !in row) bucket.totalTrigrams++
+                            row[w] = Entry(minOf(MAX_COUNT, c), d)
                         }
                     }
                 }

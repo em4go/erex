@@ -505,14 +505,18 @@ internal class KeyboardEngine(
         val p = phrases ?: return
         if (w == null || w.standIn || !feedback.learnPhrases || !correctingField || !learnsTyping || secure || exactField || keyEventEditor) return
         val lang = w.decoder.model.language
-        var prev = TypingWord.previousWord(contextBefore).takeIf { it.isNotEmpty() }
+        var starts = TypingWord.startsSentence(contextBefore)
+        var (prev2, prev1) = if (starts) (null to null) else TypingWord.previousTwoWords(contextBefore)
         for (part in committed.split(' ')) {
             val clean = part.trim()
             if (clean.isEmpty()) continue
-            if (!w.decoder.model.neverSuggest.blocks(clean.lowercase(), false, -1)) {
-                p.record(lang, prev, clean)
+            val lower = clean.lowercase()
+            if (!w.decoder.model.neverSuggest.blocks(lower, false, -1)) {
+                p.record(lang, prev1, clean, beforePrevious = prev2, sentenceStart = starts)
             }
-            prev = clean.lowercase()
+            prev2 = prev1
+            prev1 = lower
+            starts = false
         }
     }
     // What a space, mark or Return tells Adaptive touch about the word it ends, [before] the text still ending in it: the
@@ -1333,6 +1337,7 @@ internal class KeyboardEngine(
         val inserted = if (space) " $text" else text
         clearSpaces(); resetTyping()
         if (!commitToTarget(inserted)) return
+        recordPhrase(w, b, text)
         swiped = Swiped(text, alternatives); takenBack = null
         swipeAnchor = advanceBefore(b, 0, inserted)
         showStrip(alternatives.map { Suggestion(it, Suggestion.Kind.Word) })
