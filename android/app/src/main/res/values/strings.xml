@@ -278,7 +278,9 @@
     <string name="learn_phrases_reset">Reset learned phrases</string>
     <string name="learn_phrases_reset_confirm">Forget all learned words and pairs?</string>
     <string name="bilingual_english">Bilingual English</string>
-    <string name="bilingual_english_detail">Recognizes English words alongside another layout when tapping or swiping, keeping English words uncorrected with English suggestions</string>
+    <string name="bilingual_english_detail">Recognizes English words alongside another layout when tapping, keeping English words uncorrected with English suggestions</string>
+    <string name="bilingual_swipe">Bilingual swipe</string>
+    <string name="bilingual_swipe_detail">Also consider English words when swiping. Leave off if Spanish swipes get confused with English words</string>
     <string name="spanish_opening_marks">Automatic ¿ and ¡</string>
     <string name="spanish_opening_marks_detail">In Spanish, typing ? or ! adds the opening ¿ or ¡ at the start of the clause and accents interrogative words (que → qué, como → cómo, etc.). Backspace undoes it</string>
     <string name="fast_taps">Looser fast taps</string>

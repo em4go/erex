@@ -201,6 +201,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val phrasesStored = remember(revision) { PersonalLanguageStore.stored(context) }
     var resettingPhrases by remember { mutableStateOf(false) }
     val bilingualEnglish = remember(revision) { typing.bilingualEnglish }
+    val bilingualSwipe = remember(revision) { typing.bilingualSwipe }
     val spanishOpeningMarks = remember(revision) { typing.spanishOpeningMarks }
     val adaptiveTouch = remember(revision) { typing.adaptiveTouch }
     val fastTaps = remember(revision) { typing.fastTaps }
@@ -726,6 +727,11 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 Rule()
                                 Toggle(stringResource(R.string.bilingual_english), stringResource(R.string.bilingual_english_detail),
                                     bilingualEnglish, noteLines = Int.MAX_VALUE) { typing.bilingualEnglish = it }
+                                if (bilingualEnglish) {
+                                    Rule()
+                                    Toggle(stringResource(R.string.bilingual_swipe), stringResource(R.string.bilingual_swipe_detail),
+                                        bilingualSwipe, noteLines = Int.MAX_VALUE) { typing.bilingualSwipe = it }
+                                }
                                 Rule()
                                 Toggle(stringResource(R.string.spanish_opening_marks), stringResource(R.string.spanish_opening_marks_detail),
                                     spanishOpeningMarks, noteLines = Int.MAX_VALUE) { typing.spanishOpeningMarks = it }

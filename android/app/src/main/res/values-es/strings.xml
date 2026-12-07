@@ -250,7 +250,9 @@
     <string name="learn_phrases_reset">Restablecer frases aprendidas</string>
     <string name="learn_phrases_reset_confirm">¿Olvidar todas las palabras y pares aprendidos?</string>
     <string name="bilingual_english">Inglés bilingüe</string>
-    <string name="bilingual_english_detail">Reconoce palabras en inglés junto a otra distribución al teclear o deslizar, sin autocorregirlas y ofreciendo sugerencias en inglés</string>
+    <string name="bilingual_english_detail">Reconoce palabras en inglés junto a otra distribución al teclear, sin autocorregirlas y ofreciendo sugerencias en inglés</string>
+    <string name="bilingual_swipe">Deslizamiento bilingüe</string>
+    <string name="bilingual_swipe_detail">También tiene en cuenta palabras en inglés al deslizar. Déjalo desactivado si el deslizamiento en español se confunde con inglés</string>
     <string name="spanish_opening_marks">Apertura automática de ¿ y ¡</string>
     <string name="spanish_opening_marks_detail">En español, al escribir ? o ! añade automáticamente ¿ o ¡ al inicio de la frase y acentúa interrogativos (que → qué, como → cómo…). Borrar lo deshace</string>
     <string name="fast_taps">Pulsaciones rápidas más tolerantes</string>

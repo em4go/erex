@@ -163,6 +163,12 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var bilingualEnglish: Boolean
         get() = prefs.getBoolean(BILINGUAL_ENGLISH, false)
         set(value) { prefs.edit().putBoolean(BILINGUAL_ENGLISH, value).apply() }
+    /** Labs › Keyboard › Bilingual English › Bilingual swipe: with Bilingual English on, swipe typing also scores
+     * English candidates alongside the active layout. Off by default because bilingual swipe can confuse short/similar
+     * Spanish traces. */
+    var bilingualSwipe: Boolean
+        get() = prefs.getBoolean(BILINGUAL_SWIPE, false)
+        set(value) { prefs.edit().putBoolean(BILINGUAL_SWIPE, value).apply() }
     /** Labs › Keyboard › Automatic ¿ and ¡: typing ? or ! in Spanish inserts the opening ¿/¡ at the start of the
      * clause and accents interrogative words (que → qué, como → cómo, etc.) retroactively. Off by default. */
     var spanishOpeningMarks: Boolean
@@ -315,6 +321,7 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val LEARN_WORDS = "learnWords"
         const val LEARN_PHRASES = "learnPhrases"
         const val BILINGUAL_ENGLISH = "bilingualEnglish"
+        const val BILINGUAL_SWIPE = "bilingualSwipe"
         const val SPANISH_OPENING_MARKS = "spanishOpeningMarks"
         const val ADAPTIVE_TOUCH = "adaptiveTouch"
         const val FAST_TAPS = "fastTaps"

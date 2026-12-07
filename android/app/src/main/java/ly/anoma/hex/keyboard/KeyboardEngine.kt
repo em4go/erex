@@ -1379,8 +1379,9 @@ internal class KeyboardEngine(
         // A word delete took back stays remembered for this swipe; anything else ends the Undo dictation offer.
         if (dictated != null) offerUndo(null)
         continuation.clear(); cancelChip(); forgetSwipe(); adaptive?.forget()
+        val swipeSecondary = if (feedback.bilingualEnglish && feedback.bilingualSwipe) w.secondary else null
         val reader = w.decoder.swipe.also {
-            it.prepare(feedback.suggestSwearWords, w.secondary) { candidate ->
+            it.prepare(feedback.suggestSwearWords, swipeSecondary) { candidate ->
                 userBlocked(w.decoder.model.language, candidate)
             }
         }
