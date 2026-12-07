@@ -53,10 +53,19 @@ internal class ModelStore private constructor(private val name: String, private 
         val english = ModelStore("parakeet-tdt_ctc-110m", 135373280L, "7dd44c74a331d788a4e5f8b16913b3feb29ced22cf5613aad0e0f6cd30516296",
             "https://huggingface.co/handy-computer/parakeet-tdt_ctc-110m-gguf/resolve/1c3f0d5378fdd358905cc410a93ed9e64f52d170/parakeet-tdt_ctc-110m-Q8_0.gguf",
             "gguf", wifiFirst = true)
-        /** Labs › Parakeet Ultra: Moondream's post-trained Parakeet TDT 0.6B v3, quantized to Q4_K_M by handy-computer. */
-        val ultra = ModelStore("parakeet-ultra-q4_k_m", 486280096L, "c69b7a5f9071a7afd8a1818ef7ae542c386c4b01ed0cac380c19a99947646bf9",
-            "https://huggingface.co/handy-computer/parakeet-ultra-gguf/resolve/a1539be1b849ea7463b88343e5277b373d0c4ea9/parakeet-ultra-Q4_K_M.gguf",
+        /** Labs › multilingual dictation (was Parakeet Ultra; its setting key and identifiers keep the old name so saved
+         * settings load): Cohere Transcribe 2.0 Nano, 14 languages with automatic detection, quantized to Q8_0. */
+        val ultra = ModelStore("cohere-transcribe-2.0-nano-q8_0", 527797280L, "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
+            "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q8_0.gguf",
             "gguf", wifiFirst = true)
+
+        /** The multilingual lab's previous download (Parakeet Ultra, 486 MB) that this build's Cohere Nano replaced:
+         * deleted on a Hex screen, so an install that had it doesn't keep it unused. */
+        internal fun deleteLegacyMultilingual(context: Context) {
+            context.applicationContext.noBackupFilesDir
+                .listFiles { file -> file.name.startsWith("parakeet-ultra-q4_k_m-") }
+                ?.forEach { it.delete() }
+        }
     }
 
     enum class Problem { Connection, Server, Space }

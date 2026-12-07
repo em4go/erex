@@ -10,8 +10,9 @@
 
 #include "transcribe.h"
 
-// Faster English dictation (Labs): NVIDIA's Parakeet TDT-CTC 110M through transcribe.cpp, on the CPU only, from the
-// file ModelStore verified. The library is loaded only while that switch is on.
+// Faster English dictation and multilingual dictation (Labs): NVIDIA's Parakeet TDT-CTC 110M and Cohere
+// Transcribe 2.0 Nano through transcribe.cpp, on the CPU only, from the file ModelStore verified. The library is
+// loaded only while one of those switches is on.
 
 // The dictation the person discarded (✕, or Home's Cancel), by MicCapture's job number, as in hexspeech.cpp.
 // transcribe.cpp asks before each stretch of speech it decodes, so a discarded dictation ends there.
@@ -71,7 +72,7 @@ Java_ly_anoma_hex_speech_Parakeet_abort(JNIEnv *, jobject, jlong job) { abandone
 
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_ly_anoma_hex_speech_Parakeet_decode(JNIEnv *env, jobject, jlong handle, jshortArray samples, jint count,
-                                          jobjectArray vocabulary, jlong job) {
+                                          jobjectArray vocabulary, jstring language, jboolean timestamps, jlong job) {
     try {
     auto session = reinterpret_cast<transcribe_session *>(handle);
     if (!session || !samples || count < 1 || count > env->GetArrayLength(samples)) return nullptr;
@@ -98,11 +99,14 @@ Java_ly_anoma_hex_speech_Parakeet_decode(JNIEnv *env, jobject, jlong handle, jsh
     for (const auto &term : terms) words.push_back(term.c_str());
     transcribe_run_params params;
     transcribe_run_params_init(&params);
+    // Cohere takes the dictation language as a hint; Parakeet 110M has no language input, so its calls pass none.
+    const char *lang = language ? env->GetStringUTFChars(language, nullptr) : nullptr;
+    params.language = lang;
     params.vocabulary = words.empty() ? nullptr : words.data();
     params.n_vocabulary = static_cast<int32_t>(words.size());
-    // Each word's start and end, for SentenceEnds (Kotlin): the text is the same with or without them, and they cost
-    // no measurable time.
-    params.timestamps = TRANSCRIBE_TIMESTAMPS_WORD;
+    // Each word's start and end, for SentenceEnds (Kotlin): the text is the same with or without them. Cohere's
+    // timestamp pass costs half the decode again and nothing reads it there, so only English asks for it.
+    params.timestamps = timestamps ? TRANSCRIBE_TIMESTAMPS_WORD : TRANSCRIBE_TIMESTAMPS_NONE;
     struct AbortGuard {
         transcribe_session *s;
         ~AbortGuard() { transcribe_set_abort_callback(s, nullptr, nullptr); }
@@ -112,6 +116,7 @@ Java_ly_anoma_hex_speech_Parakeet_decode(JNIEnv *env, jobject, jlong handle, jsh
     const auto started = std::chrono::steady_clock::now();
 #endif
     const transcribe_status status = transcribe_run(session, pcm.data(), count, &params);
+    if (lang) env->ReleaseStringUTFChars(language, lang);
 #ifndef NDEBUG
     // As hexspeech.cpp's line: the engine and outcome only, never audio or words.
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();

@@ -165,9 +165,9 @@
     <string name="fast_english_no_space">Not enough storage</string>
     <!-- Dictation › Speech model, while Faster English dictation is on and downloaded. -->
     <string name="fast_english_in_use">English uses faster dictation (Labs).</string>
-    <string name="parakeet_ultra">Parakeet Ultra (Q4)</string>
-    <string name="parakeet_ultra_detail">Multilingual speech model (Moondream Parakeet Ultra Q4_K_M) after a one-time %1$d MB download. Covers all languages except Norwegian; translation stays on Whisper.</string>
-    <string name="parakeet_ultra_in_use">Supported languages use Parakeet Ultra (Labs).</string>
+    <string name="parakeet_ultra">Cohere Nano (Q8)</string>
+    <string name="parakeet_ultra_detail">Multilingual speech model (Cohere Transcribe 2 Nano Q8_0) after a one-time %1$d MB download. Covers all languages except Norwegian and Russian; translation stays on Whisper.</string>
+    <string name="parakeet_ultra_in_use">Supported languages use Cohere Nano (Labs).</string>
     <!-- On mobile data or a metered Wi-Fi, as model_waiting_wifi: the download waits for Wi-Fi unless the person taps
          model_use_mobile_data, whether a tap or Labs › Pick the English model for this phone asked for it. -->
     <string name="fast_english_waiting_wifi">%1$d MB. Starts by itself on Wi-Fi.</string>

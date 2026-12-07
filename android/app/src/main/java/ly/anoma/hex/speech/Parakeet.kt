@@ -1,7 +1,8 @@
 package ly.anoma.hex.speech
 
-/** Faster English dictation (Labs): NVIDIA's Parakeet TDT-CTC 110M through transcribe.cpp, in libhexenglish.so, which
- * is loaded the first time this is used, so never while that switch is off. */
+/** Faster English dictation and multilingual dictation (Labs): NVIDIA's Parakeet TDT-CTC 110M and Cohere Transcribe
+ * 2.0 Nano through transcribe.cpp, in libhexenglish.so, which is loaded the first time this is used, so never while
+ * both switches are off. */
 internal object Parakeet {
     init { CpuFeatures.loadSpeechLibrary("hexenglish") }
     /** A session, or 0 when it failed ([outOfMemory] says whether memory was why). */
@@ -9,7 +10,10 @@ internal object Parakeet {
     external fun outOfMemory(): Boolean
     external fun free(handle: Long)
     /** UTF-8: the text, then one "start\tend\tword" line per word (ms), or null when it failed or [abort] stopped it.
-     * [vocabulary] is the person's own words, in order. */
-    external fun decode(handle: Long, pcm: ShortArray, count: Int, vocabulary: Array<String>?, job: Long): ByteArray?
+     * [vocabulary] is the person's own words, in order; [language] the dictation language, for the model that takes a
+     * hint (Cohere), and null for the one that doesn't (Parakeet 110M) or when Automatic chooses among several.
+     * [timestamps] asks for the word lines, which only SentenceEnds reads; Cohere's pass costs half the decode again. */
+    external fun decode(handle: Long, pcm: ShortArray, count: Int, vocabulary: Array<String>?, language: String?,
+                        timestamps: Boolean, job: Long): ByteArray?
     external fun abort(job: Long)
 }

@@ -150,9 +150,9 @@
     <string name="fast_english_no_connection">Bağlantı yok</string>
     <string name="fast_english_no_space">Yeterli depolama alanı yok</string>
     <string name="fast_english_in_use">İngilizce daha hızlı dikte kullanıyor (Labs).</string>
-    <string name="parakeet_ultra">Parakeet Ultra (Q4)</string>
-    <string name="parakeet_ultra_detail">Tek seferlik %1$d MB indirmeden sonra çok dilli konuşma modeli (Moondream Parakeet Ultra Q4_K_M). Norveççe dışındaki tüm dilleri kapsar; çeviri Whisper\'da kalır.</string>
-    <string name="parakeet_ultra_in_use">Desteklenen diller Parakeet Ultra kullanıyor (Labs).</string>
+    <string name="parakeet_ultra">Cohere Nano (Q8)</string>
+    <string name="parakeet_ultra_detail">Tek seferlik %1$d MB indirmeden sonra çok dilli konuşma modeli (Cohere Transcribe 2 Nano Q8_0). Norveççe ve Rusça dışındaki tüm dilleri kapsar; çeviri Whisper\'da kalır.</string>
+    <string name="parakeet_ultra_in_use">Desteklenen diller Cohere Nano kullanıyor (Labs).</string>
     <string name="fast_english_waiting_wifi">%1$d MB. Wi-Fi\'a bağlanınca kendiliğinden başlar.</string>
     <string name="fast_english_chosen">İngilizce, bu telefon için seçilen daha hızlı dikteyi kullanıyor.</string>
     <string name="fast_english_chosen_waiting">Bu telefon için daha hızlı İngilizce dikte seçildi: %1$d MB, Wi-Fi\'a bağlanınca kendiliğinden başlar.</string>

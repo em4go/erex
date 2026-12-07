@@ -84,16 +84,19 @@ class FastEnglishRoutingTest {
         SpeechOptions(Style.Polished, spoken, clean = false, translate = translate, vocabulary = vocabulary, fastEnglish = fastEnglish,
             parakeetUltra = parakeetUltra, candidates = candidates)
 
-    @Test fun parakeetUltraRoutesSupportedLanguagesAndFallsBackForNorwegianAndTranslation() {
-        for (language in DictationLanguage.entries - DictationLanguage.Norwegian)
+    @Test fun parakeetUltraRoutesSupportedLanguagesAndFallsBackForNorwegianRussianAndTranslation() {
+        for (language in DictationLanguage.entries - DictationLanguage.Norwegian - DictationLanguage.Russian)
             assertEquals(language.name, Engine.Ultra, engineFor(options(spoken = language, fastEnglish = false, parakeetUltra = true)))
         assertEquals(Engine.Standard, engineFor(options(spoken = DictationLanguage.Norwegian, fastEnglish = false, parakeetUltra = true)))
+        assertEquals(Engine.Standard, engineFor(options(spoken = DictationLanguage.Russian, fastEnglish = false, parakeetUltra = true)))
         assertEquals(Engine.Standard, engineFor(options(spoken = DictationLanguage.Spanish, fastEnglish = false, parakeetUltra = true, translate = true)))
-        // Multi-language Automatic: uses Ultra when all candidates are supported, Standard if Norwegian is included.
+        // Multi-language Automatic: uses Ultra when all candidates are supported, Standard if Norwegian or Russian is included.
         assertEquals(Engine.Ultra, engineFor(options(fastEnglish = false, parakeetUltra = true,
             candidates = listOf(DictationLanguage.English, DictationLanguage.Spanish))))
         assertEquals(Engine.Standard, engineFor(options(fastEnglish = false, parakeetUltra = true,
             candidates = listOf(DictationLanguage.English, DictationLanguage.Norwegian))))
+        assertEquals(Engine.Standard, engineFor(options(fastEnglish = false, parakeetUltra = true,
+            candidates = listOf(DictationLanguage.English, DictationLanguage.Russian))))
     }
 
     @Test fun parakeetUltraTranscribeSuccessAndFallback() {
@@ -103,7 +106,7 @@ class FastEnglishRoutingTest {
         assertEquals(Decoded("standard text", RanOn.UltraFailed), failed.run(Engine.Ultra, ShortArray(16_000)))
         val missing = Models(EnglishResult.Unavailable(Unready.NoFile))
         assertEquals(Decoded("standard text", RanOn.NoFile), missing.run(Engine.Ultra, ShortArray(16_000)))
-        assertEquals(486, ModelStore.ultra.megabytes)
+        assertEquals(528, ModelStore.ultra.megabytes)
     }
 
     @Test fun cpuFeaturesDetectsArmV82I8mmFromAuxv() {

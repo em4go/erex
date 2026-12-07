@@ -1,0 +1,13 @@
+Multilingual dictation (Labs) downloads, only when you turn it on and tap Download:
+
+Cohere Transcribe 2.0 Nano, by Cohere.
+https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano
+Licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0
+Full licence: apache-2.0.txt. Provided as is, without warranties, as that licence sets out.
+
+Changes: converted to GGUF and quantized to 8 bits (Q8_0) by the transcribe.cpp authors:
+https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf
+(revision e964315c3683c5c767418452ccce0819f455ac11, file cohere-transcribe-2.0-nano-Q8_0.gguf,
+SHA-256 2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89).
+Hex uses that file unmodified and does not include it in the app.

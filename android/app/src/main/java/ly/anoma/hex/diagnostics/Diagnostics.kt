@@ -81,7 +81,7 @@ internal object Diagnostics {
             Mode(KEPT_SIX, 6, 6, SpeechModel.poolMask).takeIf { fastCores(capacities) >= 6 },
             // Labs › Faster English dictation's model, once it is downloaded, whether or not its switch is on.
             Mode(FASTER_MODE, threads, 0, english = true).takeIf { ModelStore.english.installed(c) != null },
-            // Labs › Parakeet Ultra, once it is downloaded, whether or not its switch is on.
+            // Labs › multilingual dictation (Cohere Nano), once downloaded, whether or not its switch is on.
             Mode(ULTRA_MODE, threads, 0, ultra = true).takeIf { ModelStore.ultra.installed(c) != null })
     }
 
@@ -450,7 +450,7 @@ internal fun cgroupSummary(text: String) = text.lines().map { it.trim() }.filter
 
 /** The speed test's mode with Faster English dictation's model. */
 internal const val FASTER_MODE = "faster English dictation"
-internal const val ULTRA_MODE = "Parakeet Ultra"
+internal const val ULTRA_MODE = "Cohere Nano"
 
 /** The speed test's rows, the same words in every build from 2412 on. */
 internal const val NEW_THREADS = "new threads every graph"
@@ -477,8 +477,8 @@ internal fun fasterEnglishLine(on: Boolean, downloaded: Boolean, engine: Engine)
         "the dictation language now uses ${if (engine == Engine.English && downloaded) "faster" else "standard"} dictation"
 
 internal fun parakeetUltraLine(on: Boolean, downloaded: Boolean, engine: Engine) =
-    "Parakeet Ultra: ${if (on) "on" else "off"}, ${if (downloaded) "downloaded" else "not downloaded"}; " +
-        "the dictation language now uses ${if (engine == Engine.Ultra && downloaded) "Parakeet Ultra" else "standard"} dictation"
+    "Cohere Nano: ${if (on) "on" else "off"}, ${if (downloaded) "downloaded" else "not downloaded"}; " +
+        "the dictation language now uses ${if (engine == Engine.Ultra && downloaded) "Cohere Nano" else "standard"} dictation"
 
 /** Labs › Pick the English model for this phone in the report: whether it is on, what it decided and when, the median it
  * decides on against the threshold, how far along the English dictations in a row are, and how many dictations didn't
@@ -577,12 +577,12 @@ private fun schedLine(parts: Map<String, String>) = parts.entries.joinToString("
 internal fun ranOn(ran: RanOn) = when (ran) {
     RanOn.Standard -> "standard dictation"
     RanOn.Faster -> "faster English dictation"
-    RanOn.Ultra -> "Parakeet Ultra"
+    RanOn.Ultra -> "Cohere Nano"
     RanOn.NoFile -> "standard dictation, as faster English dictation's download is missing or failed its check"
     RanOn.LowMemory -> "standard dictation, as the phone was low on memory for faster English dictation"
     RanOn.LoadFailed -> "standard dictation, as faster English dictation's model didn't load"
     RanOn.FasterFailed -> "standard dictation, after faster English dictation failed (its try is in the decode's time)"
-    RanOn.UltraFailed -> "standard dictation, after Parakeet Ultra failed (its try is in the decode's time)"
+    RanOn.UltraFailed -> "standard dictation, after Cohere Nano failed (its try is in the decode's time)"
 }
 
 /** The last real dictation's durations (MicCapture's [DictationTimes]), or that there was none since Hex started. */

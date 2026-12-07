@@ -38,8 +38,9 @@ internal enum class DictationLanguage(val code: String, val label: String, val l
     // keys but no typing model yet, so its letters type as tapped.
     Polish("pl", "Polski", null), Russian("ru", "Русский", Spoken.Russian);
 
-    /** Parakeet Ultra (TDT 0.6B v3) covers 25 European languages, which includes every Hex Android language except Norwegian. */
-    val supportedByParakeetUltra get() = this != Norwegian
+    /** Cohere Transcribe 2.0 Nano covers 14 languages: every Hex Android language but Norwegian and Russian. (The lab's
+     * identifiers keep the old "Parakeet Ultra" names so saved settings load.) */
+    val supportedByParakeetUltra get() = this != Norwegian && this != Russian
 
     companion object {
         fun matching(code: String?): DictationLanguage? = when (code) {
@@ -110,7 +111,7 @@ internal data class SpeechOptions(val style: Style, val spoken: DictationLanguag
                                    /** Custom terms plus any learned fixed word with a capital: formatting forces
                                     * exactly these spellings, never the plain learned words. */
                                    val vocabulary: List<String> = emptyList(), val fastEnglish: Boolean = false,
-                                   /** Labs › Parakeet Ultra: multilingual 0.6B Q4_K_M model for supported languages. */
+                                   /** Labs › multilingual dictation: Cohere Transcribe 2.0 Nano for supported languages. */
                                    val parakeetUltra: Boolean = false,
                                    /** Labs › Learn from my fixes' active fixes, applied to the raw transcript. */
                                    val fixes: List<DictationFix> = emptyList(),
@@ -221,7 +222,7 @@ internal class SpeechPreferences(private val context: Context) {
     var fastEnglish: Boolean
         get() = prefs.getBoolean("fastEnglish", false)
         set(value) { prefs.edit().putBoolean("fastEnglish", value).apply() }
-    // Labs › Parakeet Ultra, off by default: supported languages use the downloaded Parakeet Ultra Q4_K_M model.
+    // Labs › multilingual dictation, off by default: supported languages use the downloaded Cohere Nano model.
     var parakeetUltra: Boolean
         get() = prefs.getBoolean("parakeetUltra", false)
         set(value) { prefs.edit().putBoolean("parakeetUltra", value).apply() }

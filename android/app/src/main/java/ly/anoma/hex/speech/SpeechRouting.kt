@@ -1,12 +1,14 @@
 package ly.anoma.hex.speech
 
-/** The model a dictation runs on: today's ([Standard]), Labs › Faster English dictation's ([English]), or Labs › Parakeet Ultra ([Ultra]). */
+/** The model a dictation runs on: today's ([Standard]), Labs › Faster English dictation's ([English]), or Labs ›
+ * multilingual dictation's Cohere Nano ([Ultra], named after the Parakeet Ultra it replaced). */
 internal enum class Engine { Standard, English, Ultra }
 
 /** Decides the engine from the options captured when the dictation started, so changing the language before it finishes
  * doesn't move it. Paste in English (translating Spanish) always stays with Whisper, which translates natively.
- * Parakeet Ultra handles all supported languages (all Hex Android languages except Norwegian), including multi-language
- * Automatic when every candidate is supported. Faster English dictation takes English only with a single language. */
+ * Cohere Nano handles all languages it covers (every Hex Android language but Norwegian and Russian), including
+ * multi-language Automatic when every candidate is supported. Faster English dictation takes English only with a single
+ * language. */
 internal fun engineFor(options: SpeechOptions): Engine {
     if (options.translate) return Engine.Standard
     if (options.parakeetUltra) {
@@ -31,8 +33,8 @@ internal sealed interface EnglishResult {
     data object Failed : EnglishResult
 }
 
-/** The model that wrote a dictation, for Labs › Diagnostics' last dictation: today's, the faster English one, Parakeet Ultra,
- * or today's after a Parakeet model couldn't run ([Unready] says why) or failed. */
+/** The model that wrote a dictation, for Labs › Diagnostics' last dictation: today's, the faster English one, Cohere Nano,
+ * or today's after a transcribe.cpp model couldn't run ([Unready] says why) or failed. */
 internal enum class RanOn { Standard, Faster, Ultra, NoFile, LowMemory, LoadFailed, FasterFailed, UltraFailed }
 
 /** What Labs › Automatic listens for the language chose for a dictation among [candidates] (the keyboard's language first):

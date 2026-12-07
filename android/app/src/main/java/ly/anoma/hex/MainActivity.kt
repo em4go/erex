@@ -177,6 +177,8 @@ class MainActivity : ComponentActivity() {
         super.onResume(); refresh(); Updates.appOpened(this)
         // Labs › Pick the English model for this phone acts here, on a Hex screen, never from the keyboard.
         ModelChoiceStore(this).opened()
+        // The multilingual lab's old Parakeet Ultra download, replaced by Cohere Nano in this build.
+        ModelStore.deleteLegacyMultilingual(this)
     }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)

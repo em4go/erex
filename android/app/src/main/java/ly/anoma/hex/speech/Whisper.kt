@@ -65,7 +65,7 @@ internal object SpeechModel {
     private var handle = 0L
     /** The loaded model: the downloaded file's path, "" for the bundled one, null for none. */
     private var loaded: String? = null
-    /** Active Parakeet session (either Faster English 110M or Parakeet Ultra 0.6B), while it is the model loaded. */
+    /** Active transcribe.cpp session (Faster English's Parakeet 110M or multilingual Cohere Nano), while it is loaded. */
     private var parakeet = 0L
     /** Which Parakeet model is currently loaded in [parakeet], or null when none is loaded. */
     private var parakeetKind: Engine? = null
@@ -74,8 +74,8 @@ internal object SpeechModel {
     /** Android's available memory below which a Parakeet dictation keeps today's model, when that is the one loaded,
      * rather than load another: loading is what gets the keyboard's process killed. */
     private const val SHORT_OF_MEMORY = 300_000_000L
-    /** Higher available memory threshold for Parakeet Ultra Q4_K_M (~486 MB weights). */
-    private const val SHORT_OF_MEMORY_ULTRA = 700_000_000L
+    /** Higher available memory threshold for the multilingual model (Cohere Transcribe 2.0 Nano Q8_0, 528 MB). */
+    private const val SHORT_OF_MEMORY_ULTRA = 800_000_000L
 
     /** Debug builds only: core ratings that stand in for the kernel's, so an emulator (which rates none) can take the
      * pinned branch once. MainActivity sets it from `--es cpu_capacity 300,300,1024,1024` before anything reads them. */
@@ -148,7 +148,8 @@ internal object SpeechModel {
         val decoded = transcribe(engine, pcm, count, { abandoned == job },
             english = { audio, n ->
                 openParakeet(app, engine) ?: if (engine == Engine.Ultra)
-                    decodeUltra(audio, n, options.spoken, options.recognitionHints, job)
+                    decodeUltra(audio, n, options.spoken, options.recognitionHints,
+                        options.spoken.code.takeIf { options.candidates.size <= 1 }, job)
                 else decodeEnglish(app, audio, n, options.recognitionHints, job)
             },
             standard = { audio, n -> decodeStandard(app, audio, n, options.languages.joinToString(",") { it.code }, options.translate,
@@ -175,7 +176,7 @@ internal object SpeechModel {
 
     private fun decodeEnglish(app: Context, pcm: ShortArray, count: Int, vocabulary: List<String>, job: Long): EnglishResult {
         decodeStarts()
-        return Parakeet.decode(parakeet, pcm, count, vocabulary.takeIf { it.isNotEmpty() }?.toTypedArray(), job)
+        return Parakeet.decode(parakeet, pcm, count, vocabulary.takeIf { it.isNotEmpty() }?.toTypedArray(), null, true, job)
             ?.decodeToString()?.let { decoded ->
                 // A formatting step never costs a dictation: if it fails, the model's text goes out as it came.
                 try {
@@ -195,11 +196,13 @@ internal object SpeechModel {
             ?.let(EnglishResult::Text) ?: EnglishResult.Failed
     }
 
-    /** Decodes with Parakeet Ultra (0.6B multilingual). Unlike 110M, 0.6B already punctuates sentence ends properly,
-     * so English-only SentenceEnds is skipped; SpokenNumbers runs only for English dictations. */
-    private fun decodeUltra(pcm: ShortArray, count: Int, spoken: DictationLanguage, vocabulary: List<String>, job: Long): EnglishResult {
+    /** Decodes with the multilingual model, Cohere Transcribe 2.0 Nano. It already punctuates sentence ends properly,
+     * so English-only SentenceEnds is skipped; SpokenNumbers runs only for English dictations. Its language hint is the
+     * dictation language; Automatic choosing among several leaves the language to the model's own detection. */
+    private fun decodeUltra(pcm: ShortArray, count: Int, spoken: DictationLanguage, vocabulary: List<String>,
+                            language: String?, job: Long): EnglishResult {
         decodeStarts()
-        return Parakeet.decode(parakeet, pcm, count, vocabulary.takeIf { it.isNotEmpty() }?.toTypedArray(), job)
+        return Parakeet.decode(parakeet, pcm, count, vocabulary.takeIf { it.isNotEmpty() }?.toTypedArray(), language, false, job)
             ?.decodeToString()?.substringBefore('\n')?.let { text ->
                 if (spoken != DictationLanguage.English) text else try {
                     SpokenNumbers.digits(text, vocabulary)
@@ -273,12 +276,12 @@ internal object SpeechModel {
         keep()
         return (result as? EnglishResult.Text)?.let { Measured(true, wall, processor, LongArray(0), it.text) }
     }
-    /** Labs › Diagnostics' speed test with Parakeet Ultra, once downloaded. */
+    /** Labs › Diagnostics' speed test with the multilingual model (Cohere Nano), once downloaded. */
     @Synchronized fun measureUltra(app: Context, pcm: ShortArray, job: Long): Measured? {
         if (ModelStore.ultra.installed(app) == null || openParakeet(app, Engine.Ultra) != null) return null
         val cpu = android.os.Process.getElapsedCpuTime()
         val started = System.nanoTime()
-        val result = decodeUltra(pcm, pcm.size, DictationLanguage.English, emptyList(), job)
+        val result = decodeUltra(pcm, pcm.size, DictationLanguage.English, emptyList(), DictationLanguage.English.code, job)
         val wall = (System.nanoTime() - started) / 1_000_000
         val processor = android.os.Process.getElapsedCpuTime() - cpu
         keep()
@@ -322,7 +325,7 @@ internal object SpeechModel {
 
     private fun unload() { if (handle != 0L) Whisper.free(handle); handle = 0L; loaded = null }
 
-    /** Opens the requested Parakeet model ([Engine.English] or [Engine.Ultra]), freeing any other loaded model;
+    /** Opens the requested transcribe.cpp model ([Engine.English] or [Engine.Ultra]), freeing any other loaded;
      * null when ready, else why it can't run. Its file is hashed once per process ([ModelStore.verified]). */
     private fun openParakeet(app: Context, kind: Engine): EnglishResult.Unavailable? {
         if (parakeet != 0L && parakeetKind == kind) return null
