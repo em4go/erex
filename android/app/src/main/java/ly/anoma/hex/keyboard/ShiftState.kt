@@ -6,7 +6,35 @@ package ly.anoma.hex.keyboard
  * while locked unlocks. A long press is one shift, as on Gboard. */
 internal class ShiftState {
     enum class Mode { Off, On, Locked }
-    companion object { const val DOUBLE_TAP_MS = 300L }
+    companion object {
+        const val DOUBLE_TAP_MS = 300L
+
+        /** Cycles case of selected [text]: lowercase -> Title Case -> UPPERCASE -> lowercase.
+         * Returns null when [text] contains no letters. */
+        fun cycleCase(text: String, locale: java.util.Locale = java.util.Locale.ROOT): String? {
+            if (text.none { it.isLetter() }) return null
+            val lower = text.lowercase(locale)
+            val upper = text.uppercase(locale)
+            val titled = buildString(lower.length) {
+                var capNext = true
+                for (c in lower) {
+                    if (c.isLetter()) {
+                        append(if (capNext) c.titlecase(locale) else c.toString())
+                        capNext = false
+                    } else {
+                        append(c)
+                        capNext = true
+                    }
+                }
+            }
+            return when (text) {
+                lower -> if (titled != text) titled else upper
+                upper -> lower
+                titled -> upper
+                else -> titled
+            }
+        }
+    }
     var mode = Mode.Off
         private set
     var held = false

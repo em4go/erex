@@ -421,9 +421,37 @@ internal class KeyboardEngine(
         lastEmojiAvailable = emoji
         if (changed && feedback.keyboardTools) surface?.toolsChanged()
     }
-    /** Shift went down: it acts at once, so a held shift and a letter type a capital. */
+    /** Shift went down: when text is selected, cycles its case (lower -> Title -> UPPER -> lower);
+     * otherwise acts at once so a held shift and a letter type a capital. */
     fun shiftDown() {
         if (symbols) return
+        if (target.connected && !secure && !keyEventEditor && hasSelection()) {
+            val selected = target.selected()
+            if (!selected.isNullOrEmpty() && selected.length <= 500) {
+                val locale = word?.decoder?.model?.language?.let { java.util.Locale.forLanguageTag(it) }
+                    ?: java.util.Locale.ROOT
+                val next = ShiftState.cycleCase(selected, locale)
+                if (next != null && next != selected) {
+                    val start = if (selStart >= 0 && selEnd >= 0) minOf(selStart, selEnd) else -1
+                    edited(); clearSpaces(); resetTyping()
+                    target.beginBatch()
+                    val committed = target.commit(next)
+                    val selectedAgain = if (committed && start >= 0) target.setSelection(start, start + next.length) else false
+                    target.endBatch()
+                    if (committed) {
+                        if (selectedAgain) {
+                            selStart = start
+                            selEnd = start + next.length
+                        }
+                        expectedCaret = -1
+                        shift.reset()
+                        showPlane()
+                        inputDone()
+                        return
+                    }
+                }
+            }
+        }
         shift.down(clock()); showPlane()
     }
     /** Shift lifted: releases a held shift or tap, never toggling symbol pages. */
