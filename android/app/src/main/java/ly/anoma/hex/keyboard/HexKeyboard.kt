@@ -277,6 +277,46 @@ class HexKeyboard : InputMethodService() {
         if (ok) engine.pasted()
     }
 
+    /** Sticker format supported by the active app, or null when the field rejects images or is a password field. */
+    internal fun stickerFormat(): StickerFormat? {
+        if (engine.secure) return null
+        val info = currentInputEditorInfo ?: return null
+        return EmojiKitchen.chooseStickerFormat(EditorInfoCompat.getContentMimeTypes(info))
+    }
+
+    /** Downloads/converts an Emoji Kitchen sticker and sends it as a native sticker (WhatsApp WebP sticker,
+     * Telegram WebP, or PNG fallback). If [deleteBefore] emojis were just typed in the picker, removes them first. */
+    internal fun commitKitchenSticker(combo: KitchenCombo, deleteBefore: List<String>) {
+        val format = stickerFormat() ?: return
+        EmojiKitchen.prepareStickerFile(this, combo, format) { file ->
+            if (file == null) return@prepareStickerFile
+            main.post {
+                if (engine.secure) return@post
+                val ic = currentInputConnection ?: return@post
+                val info = currentInputEditorInfo ?: return@post
+                val suffix = deleteBefore.joinToString("")
+                if (suffix.isNotEmpty()) {
+                    val before = ic.getTextBeforeCursor(suffix.length + 4, 0)?.toString()
+                    if (before != null && before.endsWith(suffix)) {
+                        ic.deleteSurroundingText(suffix.length, 0)
+                    }
+                }
+                val ok = runCatching {
+                    val uri = FileProvider.getUriForFile(this, "$packageName.words", file)
+                    fun send(mime: String): Boolean {
+                        val desc = ClipDescription(getString(R.string.keyboard_emoji_kitchen), arrayOf(mime))
+                        val content = InputContentInfoCompat(uri, desc, null)
+                        return InputConnectionCompat.commitContent(
+                            ic, info, content, InputConnectionCompat.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null
+                        )
+                    }
+                    send(format.mime) || (format == StickerFormat.WHATSAPP_STICKER && send(StickerFormat.WEBP.mime))
+                }.getOrDefault(false)
+                if (ok) engine.pasted()
+            }
+        }
+    }
+
     override fun onCreate() {
         setTheme(R.style.HexIme)
         super.onCreate()

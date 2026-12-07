@@ -112,6 +112,7 @@
     <string name="keyboard_clipboard_empty">Copied text and images show here (up to 100 items)</string>
     <string name="keyboard_clipboard_image">Copied image</string>
     <string name="keyboard_clipboard_image_unsupported">This field does not accept images</string>
+    <string name="keyboard_emoji_kitchen">Emoji Kitchen sticker</string>
     <string name="keyboard_kaomoji">Kaomoji</string>
     <string name="keyboard_kaomoji_recent">Recent</string>
     <string name="keyboard_kaomoji_happy">Happy</string>

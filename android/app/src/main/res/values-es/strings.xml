@@ -197,6 +197,8 @@
     <string name="hold_delay_millis">%d ms</string>
     <string name="emoji_search">Búsqueda de emojis</string>
     <string name="emoji_search_detail">Añade una barra de búsqueda al panel de emojis: escribe una palabra en inglés, como “laugh”, para encontrar uno</string>
+    <string name="emoji_kitchen">Emoji Kitchen</string>
+    <string name="emoji_kitchen_detail">Combina emojis en stickers desde el panel de emojis y los envía en WhatsApp, Telegram y apps compatibles (descarga stickers bajo demanda de Google)</string>
     <string name="imported_words">Palabras de SwiftKey</string>
     <string name="imported_words_detail">Sugiere las palabras que SwiftKey aprendió de ti, desde su exportación. Se queda en este teléfono.</string>
     <string name="imported_words_import">Importar palabras…</string>

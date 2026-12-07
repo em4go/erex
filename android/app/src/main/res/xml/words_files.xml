@@ -2,5 +2,6 @@
 <!-- Only the exported words file's folder is ever shared (Settings › Custom vocabulary › Words file › Share…). -->
 <paths>
     <cache-path name="words" path="words-out/" />
+    <cache-path name="kitchen" path="emoji-kitchen/" />
     <files-path name="clipboard" path="clipboard-images/" />
 </paths>

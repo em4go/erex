@@ -120,6 +120,8 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     private var talkingKey: KeyCap? = null
     // The emoji panel: AndroidX's picker where the strip and the letter rows are, then ABC, space and delete.
     private var picker: EmojiPickerView? = null
+    private var kitchenBar: EmojiKitchenBar? = null
+    private val kitchenTyped = ArrayList<String>(2)
     private var kaomojiPanel: KaomojiPanel? = null
     private var kaomojiOpen = false
     private var emojiPanelHeight = 0
@@ -785,19 +787,39 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         searchGrow = grow; searchStrip = extra
         kaomojiOpen = false; kaomojiPanel?.visibility = GONE
         kaomojiKey.label?.text = ":-)"; kaomojiKey.contentDescription = context.getString(R.string.keyboard_kaomoji)
-        // Labs › Keyboard › Emoji search: its bar takes the top of the panel, the grid the rest.
+        // Labs › Keyboard › Emoji search: its bar takes the top of the panel, Emoji Kitchen below it, the grid the rest.
         val bar = if (ime.feedback.emojiSearch) px(EmojiSearchBar.HEIGHT) else 0
         val bars = searchBar ?: if (bar > 0) EmojiSearchBar(context, quiet, caps.key) { beginSearch() }.also { searchBar = it; addView(it, 0, LayoutParams(LayoutParams.MATCH_PARENT, bar)) } else null
         bars?.visibility = if (bar > 0) VISIBLE else GONE
-        val gridHeight = height - bar
+        val kitchen = if (ime.feedback.emojiKitchen && ime.stickerFormat() != null) px(EmojiKitchenBar.HEIGHT) else 0
+        val kBar = kitchenBar ?: if (kitchen > 0) EmojiKitchenBar(context) { combo ->
+            tap(context, ime.feedback.haptics, Tap.Press, ime.feedback.vibrationPercent)
+            val toDelete = kitchenTyped.toList()
+            kitchenTyped.clear()
+            ime.commitKitchenSticker(combo, toDelete)
+        }.also {
+            kitchenBar = it
+            val idx = if (searchBar != null) 1 else 0
+            addView(it, idx, LayoutParams(LayoutParams.MATCH_PARENT, kitchen))
+        } else null
+        kBar?.visibility = if (kitchen > 0) VISIBLE else GONE
+        kitchenTyped.clear()
+        if (kitchen > 0) kBar?.reset()
+        val gridHeight = height - bar - kitchen
         val p = picker?.also { it.setRecentEmojiProvider(recents); it.post { it.toTop() } } ?: EmojiPickerView(ContextThemeWrapper(context, R.style.HexEmoji)).also { p ->
             p.setRecentEmojiProvider(recents)
             p.setOnEmojiPickedListener { item ->
                 // Gboard's tap as an emoji is chosen; the picker's own view plays the click.
                 tap(context, ime.feedback.haptics, Tap.Press, ime.feedback.vibrationPercent)
                 ime.engine.type(item.emoji)
+                if (ime.feedback.emojiKitchen && ime.stickerFormat() != null) {
+                    if (kitchenTyped.size >= 2) kitchenTyped.removeAt(0)
+                    kitchenTyped.add(item.emoji)
+                    kitchenBar?.onEmojiTapped(item.emoji)
+                }
             }
-            picker = p; addView(p, if (searchBar != null) 1 else 0, LayoutParams(LayoutParams.MATCH_PARENT, gridHeight))
+            val pickerIdx = (if (searchBar != null) 1 else 0) + (if (kitchenBar != null) 1 else 0)
+            picker = p; addView(p, pickerIdx, LayoutParams(LayoutParams.MATCH_PARENT, gridHeight))
         }
         if (pickerSized != gridHeight) {
             // Square cells about Gboard's size: nine across in portrait, more when turned. The picker sizes its rows
@@ -817,9 +839,9 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         if (!emojiOpen) return
         if (searching) endSearch()
         cancelGestures()
-        picker?.visibility = GONE; kaomojiPanel?.visibility = GONE; emojiBottom.visibility = GONE; searchBar?.visibility = GONE
+        picker?.visibility = GONE; kitchenBar?.visibility = GONE; kaomojiPanel?.visibility = GONE; emojiBottom.visibility = GONE; searchBar?.visibility = GONE
         rows.visibility = VISIBLE; bottom.visibility = VISIBLE
-        emojiOpen = false; kaomojiOpen = false
+        emojiOpen = false; kaomojiOpen = false; kitchenTyped.clear()
     }
 
     private fun toggleKaomoji() {
@@ -836,13 +858,14 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                 panel.layoutParams.height = emojiPanelHeight; panel.requestLayout()
             }
             panel.refresh()
-            picker?.visibility = GONE; searchBar?.visibility = GONE
+            picker?.visibility = GONE; kitchenBar?.visibility = GONE; searchBar?.visibility = GONE
             panel.visibility = VISIBLE
             kaomojiKey.label?.text = "☺"; kaomojiKey.contentDescription = context.getString(R.string.keyboard_emoji)
         } else {
             kaomojiPanel?.visibility = GONE
             picker?.visibility = VISIBLE
             searchBar?.visibility = if (ime.feedback.emojiSearch) VISIBLE else GONE
+            kitchenBar?.visibility = if (ime.feedback.emojiKitchen && ime.stickerFormat() != null) VISIBLE else GONE
             kaomojiKey.label?.text = ":-)"; kaomojiKey.contentDescription = context.getString(R.string.keyboard_kaomoji)
         }
     }
@@ -861,7 +884,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         view.size(maxOf(searchGrow, px(KeyboardMetrics.EMOJI_CELL)), searchStrip)
         ime.engine.searchEmoji(EmojiQuery(changed = { refreshSearch() }, done = ::endSearch))
         ime.emojiSearchOpen(true)
-        picker?.visibility = GONE; emojiBottom.visibility = GONE; searchBar?.visibility = GONE
+        picker?.visibility = GONE; kitchenBar?.visibility = GONE; emojiBottom.visibility = GONE; searchBar?.visibility = GONE
         view.visibility = VISIBLE; rows.visibility = VISIBLE; bottom.visibility = if (current?.pad == null) VISIBLE else GONE
         refreshSearch()
         ime.emojiSearchIndex.load { post { refreshSearch() } }
@@ -877,6 +900,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         // The panel's Recently used row again, with what the search picked.
         picker?.setRecentEmojiProvider(recents)
         picker?.visibility = VISIBLE; emojiBottom.visibility = VISIBLE; searchBar?.visibility = VISIBLE
+        kitchenBar?.visibility = if (ime.feedback.emojiKitchen && ime.stickerFormat() != null) VISIBLE else GONE
     }
 
     /** The results for the query as typed: your recent emoji first while it is empty, else the index's best matches,

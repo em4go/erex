@@ -87,6 +87,7 @@
     <string name="keyboard_clipboard_empty">El texto y las imágenes que copies aparecen aquí (hasta 100 elementos)</string>
     <string name="keyboard_clipboard_image">Imagen copiada</string>
     <string name="keyboard_clipboard_image_unsupported">Este campo no acepta imágenes</string>
+    <string name="keyboard_emoji_kitchen">Sticker de Emoji Kitchen</string>
     <string name="keyboard_kaomoji">Kaomoji</string>
     <string name="keyboard_kaomoji_recent">Recientes</string>
     <string name="keyboard_kaomoji_happy">Feliz</string>
