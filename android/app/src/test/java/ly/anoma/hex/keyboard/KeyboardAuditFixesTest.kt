@@ -276,6 +276,34 @@ class KeyboardAuditFixesTest {
         assertEquals("Read form the", h.editor.text.toString())
     }
 
+    @Test fun aSwipeIsRereadWhenTheNextWordDecides() {
+        val h = Harness("Read ")
+        assertNotNull(h.engine.beginSwipe())
+        h.engine.endSwipe(listOf("form", "from", "forum"))
+        assertEquals("Read form", h.editor.text.toString())
+        h.tap("the"); h.engine.space()
+        assertEquals("Read from the ", h.editor.text.toString())
+    }
+
+    @Test fun backspaceKeepsTheNextWordsFixAfterASwipeRepair() {
+        val h = Harness("Read ")
+        assertNotNull(h.engine.beginSwipe())
+        h.engine.endSwipe(listOf("form", "from", "forum"))
+        h.tap("teh"); h.engine.space()
+        assertEquals("Read from the ", h.editor.text.toString())
+        h.engine.delete()
+        assertEquals("Read form the", h.editor.text.toString())
+    }
+
+    @Test fun aSwipeStaysAsTypedWithTheLabOff() {
+        val h = Harness("Read ")
+        h.prefs.retroactiveRepair = false
+        assertNotNull(h.engine.beginSwipe())
+        h.engine.endSwipe(listOf("form", "from", "forum"))
+        h.tap("the"); h.engine.space()
+        assertEquals("Read form the ", h.editor.text.toString())
+    }
+
     @Test fun repairsASpanishAccentFromTheNextWord() {
         val h = Harness(lang = Spoken.Spanish)
         h.prefs.retroactiveRepair = true

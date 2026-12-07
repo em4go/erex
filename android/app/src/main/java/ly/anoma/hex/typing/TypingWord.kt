@@ -589,6 +589,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
                 if (!blocked(joined.original, commit(joined.replacement))) result = joined
             }
         }
+        var swipeRepairApplied = false
         if (result == null) {
             val fix = replacement()?.takeUnless { blocked(token, commit(it)) }
             val now = fix ?: token
@@ -601,16 +602,38 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
                     blocked(word.text + " " + token, commit("${it.word} $now"))
                 }
             else null
-            if (fix != null || revised != null)
+            val swipeRevised = if (word == null) repair?.swipe?.let { s ->
+                val rest = before.dropLast((s.word.length + 1).coerceAtMost(before.length))
+                if (rest == s.before)
+                    repairMemory?.reviseSwipe(s, now, repair, decoder, neuralLanguage, suggestSwearWords)
+                else null
+            } else null
+            swipeRepairApplied = swipeRevised != null
+            if (fix != null || revised != null || swipeRevised != null) {
+                val from = when {
+                    swipeRevised != null -> swipeRevised.from
+                    revised != null -> word!!.text
+                    else -> null
+                }
+                val to = when {
+                    swipeRevised != null -> swipeRevised.to
+                    revised != null -> revised.word
+                    else -> null
+                }
                 result = Correction(
-                    (if (revised != null) word!!.text + " " else "") + token,
-                    (revised?.let { "${it.word} " } ?: "") + now,
-                    revised = if (revised?.fromSnapshot == true) word!!.text to revised.word else null,
+                    (if (from != null) "$from " else "") + token,
+                    (if (to != null) "$to " else "") + now,
+                    revised = when {
+                        swipeRevised != null -> swipeRevised.from to swipeRevised.to
+                        revised?.fromSnapshot == true -> word!!.text to revised.word
+                        else -> null
+                    },
                 )
+            }
         }
         result = result?.let { Correction(it.original, commit(it.replacement), it.revised) }
             ?.takeUnless { blocked(it.original, it.replacement) }
-        if (ending == ' ') remember(result, space, grid, repair)
+        if (ending == ' ' && !swipeRepairApplied) remember(result, space, grid, repair)
         return result
     }
 

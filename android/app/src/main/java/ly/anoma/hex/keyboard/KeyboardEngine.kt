@@ -159,6 +159,8 @@ internal class KeyboardEngine(
     private var undo: Undo? = null
     /** The word before, repaired once the next one showed it was misread (iOS RetroactiveWordRepair). */
     private val repair = RetroactiveRepair()
+    /** A swipe just typed, waiting for the next word to tell whether another reading was the one. */
+    private var swipeRepair: RetroactiveRepair.SwipeSnapshot? = null
     private var openingMarkUndo: Pair<String, String>? = null
     // Labs › Keyboard › Learn new words: the spelling an undone autocorrection put back, the text before it then
     // ([before]) and right after it ([anchor]). It is learned only once that same word ends unchanged (space or a
@@ -278,6 +280,7 @@ internal class KeyboardEngine(
         tracker.finish()
         edited()
         repair.resetForField()
+        swipeRepair = null
         editor = attribute
         val field = FieldTyping.of(attribute.inputType, attribute.imeOptions)
         secure = field.secure
@@ -727,15 +730,20 @@ internal class KeyboardEngine(
     } ?: true)
     /** What the word-before repair may read now: a prose field that corrects, nothing selected, and the
      * text after the cursor as t-1 left it. Labs › Keyboard › Fix the word before you decides whether it runs. */
-    private fun repairPolicy() = RetroactiveRepair.Policy(
-        allowed = feedback.retroactiveRepair && feedback.autocorrect && correctingField &&
-            !secure && !exactField && !keyEventEditor,
-        selection = hasSelection(),
-        after = afterOnce(),
-        field = repair.fieldEpoch,
-        now = clock(),
-        blocked = { language, wrong, right -> feedback.blocked(language, wrong, right) },
-    )
+    private fun repairPolicy(): RetroactiveRepair.Policy {
+        val swipe = swipeRepair
+        swipeRepair = null
+        return RetroactiveRepair.Policy(
+            allowed = feedback.retroactiveRepair && feedback.autocorrect && correctingField &&
+                !secure && !exactField && !keyEventEditor,
+            selection = hasSelection(),
+            after = afterOnce(),
+            field = repair.fieldEpoch,
+            now = clock(),
+            blocked = { language, wrong, right -> feedback.blocked(language, wrong, right) },
+            swipe = swipe,
+        )
+    }
     private fun inputDone() {
         val was = shift.uppercase
         shift.typed()
@@ -846,6 +854,7 @@ internal class KeyboardEngine(
      * goes in with its space before that text rather than a tap that does nothing. */
     fun pickSuggestion(text: String) {
         val w = word ?: return
+        swipeRepair = null
         if (pickSwiped(text)) return
         edited()
         if (secure || (symbols && w.token.isEmpty())) return
@@ -971,6 +980,7 @@ internal class KeyboardEngine(
         }
         // Space never changes a swiped word: it is a reading, not a typo (iPhone Hex).
         val afterSwipe = sameAnchor(swipeAnchor, b)
+        if (afterSwipe) swipeRepair = null
         clearSpaces()
         val w = word
         if (w != null && !symbols && !exactField && canEndWord() && !afterSwipe) {
@@ -1073,6 +1083,7 @@ internal class KeyboardEngine(
         }
         // Anything that starts another word puts a held space in first; marks go against the word.
         val afterSwipe = sameAnchor(swipeAnchor, b)
+        if (afterSwipe) swipeRepair = null
         val text = if (value.any { it in SpaceRules.JOINERS || it.isWhitespace() }) b else takeHeldSpace(b)
         clearSpaces()
         val w = word
@@ -1423,6 +1434,7 @@ internal class KeyboardEngine(
         val w = word ?: return null
         // A word delete took back stays remembered for this swipe; anything else ends the Undo dictation offer.
         if (dictated != null) offerUndo(null)
+        swipeRepair = null
         continuation.clear(); cancelChip(); forgetSwipe(); adaptive?.forget()
         val b = before()
         val swipeText = if (SwipeText.needsSpace(b)) "$b " else b
@@ -1467,6 +1479,17 @@ internal class KeyboardEngine(
         recordPhrase(w, b, text)
         swiped = Swiped(text, alternatives); takenBack = null
         swipeAnchor = advanceBefore(b, 0, inserted)
+        val prefix = if (space) "$b " else b
+        swipeRepair = RetroactiveRepair.SwipeSnapshot(
+            word = text,
+            alternatives = alternatives,
+            before = prefix,
+            previous = TypingWord.previousWord(prefix).takeIf { it.isNotEmpty() },
+            after = target.after(1),
+            at = clock(),
+            field = repair.fieldEpoch,
+            language = w.decoder.model.language,
+        )
         showStrip(alternatives.map { Suggestion(it, Suggestion.Kind.Word) })
         inputDone()
     }
@@ -1517,6 +1540,7 @@ internal class KeyboardEngine(
     /** The strip tapped right after a swipe: another reading takes the swiped word's place, or a word delete took
      * back goes in again. False when [text] isn't one of them. */
     private fun pickSwiped(text: String): Boolean {
+        swipeRepair = null
         val back = takenBack
         if (back != null && back.first == text) {
             val b = before()
@@ -1538,6 +1562,7 @@ internal class KeyboardEngine(
     /** Right after a swipe, delete takes back its whole word, as Gboard's does: the space before it stays, the strip
      * offers the word again, and the next swipe there types its next reading. */
     private fun deleteSwiped(): Boolean {
+        swipeRepair = null
         val s = swiped ?: return false
         val b = before()
         if (!SwipeText.takesBack(b, swipeAnchor, s.word, feedback.swipeDeleteLetters) || !replace(s.word, "")) return false

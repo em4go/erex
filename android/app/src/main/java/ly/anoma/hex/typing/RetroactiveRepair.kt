@@ -33,6 +33,18 @@ internal class RetroactiveRepair {
         val language: String,
     )
 
+    /** What a committed swipe left: the word it typed and the strip's other readings. */
+    data class SwipeSnapshot(
+        val word: String,
+        val alternatives: List<String>,
+        val before: String,
+        val previous: String?,
+        val after: String?,
+        val at: Long,
+        val field: Long,
+        val language: String,
+    )
+
     /** What only the host knows when t ends. */
     data class Policy(
         val allowed: Boolean,
@@ -42,6 +54,8 @@ internal class RetroactiveRepair {
         val now: Long,
         /** A pair the user has turned down twice before, as iOS's rejected pairs. */
         val blocked: (language: String, wrong: String, right: String) -> Boolean = { _, _, _ -> false },
+        /** The word a swipe just typed, for the next word to repair. */
+        val swipe: SwipeSnapshot? = null,
     )
 
     data class Revision(val from: String, val to: String)
@@ -166,7 +180,7 @@ internal class RetroactiveRepair {
             val crCand = pairCost(model, nextLower, nextIndex, wordIndex)
             val leftGain = clLit - clCand
             val rightGain = crLit - crCand
-            val blended = blend(leftGain + rightGain, leftGain, rightGain, snapshot, lit, word, nextLower, neural)
+            val blended = blend(leftGain + rightGain, leftGain, rightGain, snapshot.before, snapshot.language, lit, word, nextLower, neural)
             // The pair model must know the pair; the neural model may answer for it instead.
             if (!hasRightPair && !blended.neural) continue
             if (previous != null && hasLeftLit && !model.hasPair(previous, word) && !blended.neural) continue
@@ -193,6 +207,75 @@ internal class RetroactiveRepair {
         return Revision(snapshot.text, cased)
     }
 
+    /**
+     * The word a swipe should have been, once the next word shows it. Like [revise] but the
+     * alternatives are the strip's own readings, so there is no spatial delta to weigh: only
+     * the words before and after (and the neural model) decide.
+     */
+    fun reviseSwipe(
+        snapshot: SwipeSnapshot,
+        next: String,
+        policy: Policy,
+        decoder: SpatialDecoder,
+        neural: NeuralLanguageModel?,
+        suggestSwearWords: Boolean,
+    ): Revision? {
+        if (!policy.allowed || policy.selection) return null
+        if (policy.field != snapshot.field) return null
+        if ((policy.after ?: "") != (snapshot.after ?: "")) return null
+        val elapsed = policy.now - snapshot.at
+        if (elapsed < 0 || elapsed > MAX_AGE_MS) return null
+        if (snapshot.word.isEmpty() || ' ' in snapshot.word) return null
+        if (!safeLeft(snapshot.before)) return null
+
+        val nextLower = next.lowercase(Locale.ROOT).substringBefore(' ')
+        if (nextLower.isEmpty() || nextLower.any { !it.isLetter() && it != '\'' && it != '\u2019' }) return null
+        val model = decoder.model
+        val lit = snapshot.word.lowercase(Locale.ROOT)
+        if (isSuppressed(snapshot.language, lit)) return null
+
+        val previous = snapshot.previous
+        val previousIndex = previous?.let(model::index) ?: -1
+        val litIndex = model.index(lit)
+        val nextIndex = model.index(nextLower)
+        val hasLeftLit = previous != null && model.hasPair(previous, lit)
+        val hasRightLit = model.hasPair(lit, nextLower)
+        val clLit = pairCost(model, lit, litIndex, previousIndex)
+        val crLit = pairCost(model, nextLower, nextIndex, litIndex)
+
+        var best: String? = null
+        var bestScore = Double.NEGATIVE_INFINITY
+        for (reading in snapshot.alternatives) {
+            if (reading.isEmpty() || ' ' in reading || reading.equals(snapshot.word, ignoreCase = true)) continue
+            val word = reading.lowercase(Locale.ROOT)
+            val wordIndex = model.index(word)
+            if (wordIndex < 0) continue
+            if (model.neverSuggest.blocks(wordIndex, suggestSwearWords, model.neverSuggest.restrictedContext(previousIndex))) continue
+            if (nextIndex >= 0 && model.neverSuggest.blocksFollowing(nextIndex, suggestSwearWords, wordIndex)) continue
+
+            val hasRightPair = model.hasPair(word, nextLower)
+            val leftGain = clLit - pairCost(model, word, wordIndex, previousIndex)
+            val rightGain = crLit - pairCost(model, nextLower, nextIndex, wordIndex)
+            val blended = blend(leftGain + rightGain, leftGain, rightGain, snapshot.before, lit, word, nextLower, snapshot.language, neural)
+            if (!hasRightPair && !blended.neural) continue
+            if (previous != null && hasLeftLit && !model.hasPair(previous, word) && !blended.neural) continue
+            val strongRight = blended.right >= 1.5 || (!hasRightLit && blended.right >= 1.0 && blended.total >= 5.5)
+            if (!strongRight || blended.left < -0.25) continue
+
+            val net = decoder.languageWeight * blended.total
+            if (blended.total >= 4.5 && net >= 5.5 && net > bestScore) {
+                best = reading
+                bestScore = net
+            }
+        }
+        val chosen = best ?: return null
+        val cased = matchCase(snapshot.word, chosen)
+        if (cased.equals(snapshot.word, ignoreCase = true)) return null
+        if (isSuppressed(snapshot.language, lit, cased)) return null
+        if (policy.blocked(snapshot.language, snapshot.word, cased)) return null
+        return Revision(snapshot.word, cased)
+    }
+
     private fun pairCost(model: TypingModel, word: String, index: Int, previousIndex: Int): Double =
         if (index >= 0) model.languageCost(previousIndex, index) else (model.validCost(word) ?: OOV_COST)
 
@@ -200,19 +283,20 @@ internal class RetroactiveRepair {
         totalHextm: Double,
         leftHextm: Double,
         rightHextm: Double,
-        snapshot: Snapshot,
+        before: String,
+        language: String,
         lit: String,
         candidate: String,
         next: String,
         neural: NeuralLanguageModel?,
     ): Blend {
-        if (neural == null || neural.language != snapshot.language)
+        if (neural == null || neural.language != language)
             return Blend(totalHextm, leftHextm, rightHextm, neural = false)
-        val left = neural.scoreWords(NeuralContext.words(snapshot.before), listOf(lit, candidate))
+        val left = neural.scoreWords(NeuralContext.words(before), listOf(lit, candidate))
         if (left.size < 2 || !left[0].isFinite() || !left[1].isFinite())
             return Blend(totalHextm, leftHextm, rightHextm, neural = false)
-        val rightLit = neural.scoreWords(NeuralContext.words(snapshot.before + " " + lit), listOf(next))
-        val rightCand = neural.scoreWords(NeuralContext.words(snapshot.before + " " + candidate), listOf(next))
+        val rightLit = neural.scoreWords(NeuralContext.words(before + " " + lit), listOf(next))
+        val rightCand = neural.scoreWords(NeuralContext.words(before + " " + candidate), listOf(next))
         if (rightLit.isEmpty() || rightCand.isEmpty() || !rightLit[0].isFinite() || !rightCand[0].isFinite())
             return Blend(totalHextm, leftHextm, rightHextm, neural = false)
         val leftGain = (left[1] - left[0]).toDouble()
