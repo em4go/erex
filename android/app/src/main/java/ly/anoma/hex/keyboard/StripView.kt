@@ -66,6 +66,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     private val measurePaint = TextPaint()
     private val dividers = List(2) { View(context) }
     private var offered = arrayOfNulls<String>(3)
+    private var offeredKinds = arrayOfNulls<Suggestion.Kind>(3)
     private val menuKey = TextView(context)
     // The tools in the hint's place while the strip has nothing else to show (Labs › Keyboard ›
     // Keyboard tools): emoji, paste, Hex's Keyboard settings and undo of the last autocorrection.
@@ -171,6 +172,20 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             slotViews[i].apply {
                 isFocusable = true
                 setOnClickListener { host.flushRollover(); offered[i]?.let(ime.engine::pickSuggestion) }
+                setOnLongClickListener {
+                    val word = offered[i] ?: return@setOnLongClickListener false
+                    val kind = offeredKinds[i]
+                    if (kind != Suggestion.Kind.Word && kind != Suggestion.Kind.Fix) return@setOnLongClickListener false
+                    host.flushRollover()
+                    tap(context, ime.feedback.haptics, Tap.Press, ime.feedback.vibrationPercent)
+                    notice(StripNotice(
+                        context.getString(R.string.keyboard_block_suggestion_confirm, word),
+                        context.getString(R.string.keyboard_note_dismiss),
+                        tap = { notice(null); ime.engine.blockSuggestion(word) },
+                        dismiss = { notice(null) },
+                    ))
+                    true
+                }
                 addView(words[i], LayoutParams(LayoutParams.WRAP_CONTENT, dp(30), Gravity.CENTER))
             }
             slotRow.addView(slotViews[i], LinearLayout.LayoutParams(0, -1, 1f))
@@ -339,6 +354,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         // New suggestions (a letter typed, a word picked, another field) bring them back from the tools key's swap.
         if (!next.contentEquals(offered)) toolsPinned = false
         offered = next
+        for (i in 0..2) offeredKinds[i] = shown[i]?.kind
         var chip = -1
         for (i in 0..2) {
             val slot = shown[i]

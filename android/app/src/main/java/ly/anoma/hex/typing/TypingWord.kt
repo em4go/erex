@@ -111,6 +111,8 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     /** Labs › Keyboard › Bilingual English: secondary English decoder active alongside a non-English layout so
      * English words stay uncorrected and get English fixes/completions. */
     var secondary: SpatialDecoder? = null
+    /** Words the user long-pressed in the suggestion strip to never suggest again. */
+    var userBlocked: (String) -> Boolean = { false }
     /** How fast the word's taps came on average (0…1), while Looser fast taps is on; 0 without taps. */
     val speed get() = if (speeds.isEmpty()) 0.0 else speeds.average()
     /** Starts a word after `before`. The word a space just finished stays revisable only when
@@ -142,7 +144,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
             startsSentence(text) -> {
                 val learnedStarters = personalLanguage?.sentenceStarters(model.language, 3).orEmpty()
                 (learnedStarters + sentenceStarters[model.language].orEmpty()).filter {
-                    !model.neverSuggest.blocks(it.lowercase(), suggestSwearWords, -1)
+                    !model.neverSuggest.blocks(it.lowercase(), suggestSwearWords, -1) && !userBlocked(it.lowercase())
                 }
             }
             !text.last().isWhitespace() -> return emptyList()
@@ -156,7 +158,8 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
                 val learnedNext = personalLanguage?.nextWords(model.language, previous, 3, beforePrev).orEmpty()
                 val next = if (index >= 0) model.nextWords(index, suggestSwearWords, fill = false) else emptyList()
                 (learnedNext + next + commonWords[model.language].orEmpty()).filter {
-                    it.lowercase() != previous && !model.neverSuggest.blocks(it.lowercase(), suggestSwearWords, index)
+                    it.lowercase() != previous && !model.neverSuggest.blocks(it.lowercase(), suggestSwearWords, index) &&
+                        !userBlocked(it.lowercase())
                 }
             }
         }.orEmpty()
@@ -354,9 +357,12 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         }
         return if (kept == replace) personal else SpatialDecoder.Decision(kept, personal.readings)
     }
-    // Your own words are always yours to offer, as iOS offers UILexicon terms.
-    private fun blocked(spelling: String) = model.neverSuggest.blocks(lookup(spelling.lowercase()), suggestSwearWords, previous) &&
-        decoder.personal?.owns(spelling) != true
+    // Your own words are always yours to offer, unless explicitly blocked by long-pressing a suggestion.
+    private fun blocked(spelling: String): Boolean {
+        val low = lookup(spelling.lowercase())
+        if (userBlocked(low)) return true
+        return model.neverSuggest.blocks(low, suggestSwearWords, previous) && decoder.personal?.owns(spelling) != true
+    }
     /** The key a touch near a key's edge presses (iOS FullKeyboardEngine.key(at:), #2091): the key it
      * landed on ([hit]), or a neighbouring letter whose touch area is within [REACH] of it and which
      * is enough likelier to come next in the word, by the word list ("th" then a touch on the e/d
@@ -478,7 +484,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         // A name, day or place typed in lowercase takes its capital ("mary" -> "Mary", "paros" -> "Paris"),
         // a German noun takes its capital ("haus" -> "Haus"), English "i'm"/"i'll" take "I", and a word with
         // a spelling of its own takes it ("github" -> "GitHub", "Chatgpt" -> "ChatGPT").
-        val primaryFix = decision().replace
+        val primaryFix = decision().replace?.takeUnless(::blocked)
         if (primaryFix == null && sec != null && !primaryKnown) {
             val secFix = secondaryDecision(sec)?.replace
             if (secFix != null && !blocked(secFix)) return cased(secFix)
@@ -492,7 +498,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
                 modelCased(w, prev, allowDeterminer = allowDet) ?: w
             }.joinToString(" ")
         }
-        return capitalised(fix) ?: fix
+        return (capitalised(fix) ?: fix).takeUnless(::blocked)
     }
 
     /** A swiped reading ([SwipeReader]'s: the model's lowercase spelling, a contraction such as "I'm", or your own

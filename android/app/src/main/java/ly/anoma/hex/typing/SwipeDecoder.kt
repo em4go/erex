@@ -620,12 +620,14 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
     val model get() = spatial.model
     private val decoder = SwipeDecoder(spatial.model)
     @Volatile private var secondary: SwipeReader? = null
+    @Volatile private var blockedWord: ((String) -> Boolean)? = null
     private var builtFrom: PersonalWords? = null
     private var built = false
 
     /** Swear words as Suggest swear words says, and the extra words again when your own words changed. */
-    fun prepare(swears: Boolean, secondaryDecoder: SpatialDecoder? = null) {
+    fun prepare(swears: Boolean, secondaryDecoder: SpatialDecoder? = null, blocked: ((String) -> Boolean)? = null) {
         decoder.swears = swears
+        blockedWord = blocked
         secondary = secondaryDecoder?.takeIf { it.model.language != model.language }?.swipe?.also { it.prepare(swears) }
         val personal = spatial.personal
         if (built && personal === builtFrom) return
@@ -671,9 +673,11 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
             if (i < 0 && sec != null && sec.model.index(text) >= 0) return false
             return i < 0 || model.unigramCost(i) > COMMON_NAME_COST
         }
-        return candidates.withIndex().sortedWith(compareBy<IndexedValue<SwipeDecoder.Candidate>> {
-            it.value.cost + if (rareName(it.value.text)) NAME_COST else 0.0
-        }.thenBy { it.index }).map { it.value.text }
+        return candidates.withIndex()
+            .filter { blockedWord?.invoke(it.value.text.lowercase()) != true }
+            .sortedWith(compareBy<IndexedValue<SwipeDecoder.Candidate>> {
+                it.value.cost + if (rareName(it.value.text)) NAME_COST else 0.0
+            }.thenBy { it.index }).map { it.value.text }
     }
 
     companion object {

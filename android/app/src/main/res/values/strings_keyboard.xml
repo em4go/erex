@@ -108,6 +108,7 @@
     <string name="keyboard_menu_accents">More characters</string>
     <string name="keyboard_menu_clipboard">Clipboard</string>
     <string name="keyboard_paste_copied">Paste “%1$s”</string>
+    <string name="keyboard_block_suggestion_confirm">Stop suggesting “%1$s”?</string>
     <string name="keyboard_menu_volume">Volume</string>
     <string name="keyboard_clipboard_empty">Copied text and images show here (up to 100 items)</string>
     <string name="keyboard_clipboard_image">Copied image</string>

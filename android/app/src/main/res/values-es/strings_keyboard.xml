@@ -83,6 +83,7 @@
     <string name="keyboard_menu_accents">Más caracteres</string>
     <string name="keyboard_menu_clipboard">Portapapeles</string>
     <string name="keyboard_paste_copied">Pegar “%1$s”</string>
+    <string name="keyboard_block_suggestion_confirm">¿Dejar de sugerir «%1$s»?</string>
     <string name="keyboard_menu_volume">Volumen</string>
     <string name="keyboard_clipboard_empty">El texto y las imágenes que copies aparecen aquí (hasta 100 elementos)</string>
     <string name="keyboard_clipboard_image">Imagen copiada</string>

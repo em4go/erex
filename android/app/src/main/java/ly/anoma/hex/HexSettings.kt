@@ -52,6 +52,7 @@ import ly.anoma.hex.speech.*
 import ly.anoma.hex.typing.AdaptiveTouchModel
 import ly.anoma.hex.typing.AdaptiveTouchStore
 import ly.anoma.hex.typing.PersonalLanguageStore
+import ly.anoma.hex.typing.UserBlockedWords
 import ly.anoma.hex.typing.TypingPreferences
 import ly.anoma.hex.updates.Updates
 import ly.anoma.hex.words.ImportedWordsRows
@@ -589,6 +590,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                             Action(stringResource(R.string.learn_fixes_cancel)) { forgetting = false }
                                             Action(stringResource(R.string.learn_fixes_delete_action)) {
                                                 fixStore.clear(); AdaptiveTouchStore.clear(context); typing.forgetFastTapsGain()
+                                                PersonalLanguageStore.clear(context); UserBlockedWords.clear(context)
                                                 forgetting = false
                                             }
                                         }

@@ -102,6 +102,9 @@ internal class KeyboardEngine(
     private val learnWord: ((String, String) -> Unit)? = null,
     /** Labs › Keyboard › Learn your phrases: local per-language unigram/bigram counts while the lab is on. */
     private val personalLanguage: () -> PersonalLanguageModel? = { null },
+    /** User-blocked suggestions (long-pressed in the suggestion strip to never suggest again). */
+    private val userBlocked: (String, String) -> Boolean = { _, _ -> false },
+    private val onBlockWord: (String, String) -> Unit = { _, _ -> },
 ) {
     private companion object {
         /** The fix and the decoder's readings wait for this pause in typing: working them out costs a
@@ -577,6 +580,7 @@ internal class KeyboardEngine(
                         it.adaptive = adaptive
                         it.fastTaps = fast
                         it.personalLanguage = phrases
+                        it.userBlocked = { candidate -> userBlocked(language, candidate) }
                         it.secondary = secondaryDecoder(language, standIn)
                     }
             } catch (_: java.io.IOException) { null } // The editor can still type if its assets cannot be read.
@@ -816,6 +820,16 @@ internal class KeyboardEngine(
             showPredictions(after)
             inputDone()
         }
+    }
+
+    /** Long-pressing a suggestion in the strip blocks it for the active language, forgets it from the
+     * personal phrase model, and refreshes the strip immediately. */
+    fun blockSuggestion(suggestion: String) {
+        val w = word ?: return
+        val lang = w.decoder.model.language
+        onBlockWord(lang, suggestion)
+        phrases?.forget(lang, suggestion)
+        if (w.token.isNotEmpty()) showSuggestions(w) else showPredictions(before())
     }
 
     private fun sameSpelling(a: String, b: String) = a.replace('\u2019', '\'') == b.replace('\u2019', '\'')
@@ -1337,7 +1351,11 @@ internal class KeyboardEngine(
         // A word delete took back stays remembered for this swipe; anything else ends the Undo dictation offer.
         if (dictated != null) offerUndo(null)
         continuation.clear(); cancelChip(); forgetSwipe(); adaptive?.forget()
-        val reader = w.decoder.swipe.also { it.prepare(feedback.suggestSwearWords, w.secondary) }
+        val reader = w.decoder.swipe.also {
+            it.prepare(feedback.suggestSwearWords, w.secondary) { candidate ->
+                userBlocked(w.decoder.model.language, candidate)
+            }
+        }
         swiping = true
         showStrip(emptyList())
         val b = before()

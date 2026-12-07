@@ -55,6 +55,21 @@ internal object ContextWords {
             listOf("falto", "faltó"), listOf("olvido", "olvidó"), listOf("gano", "ganó"), listOf("toco", "tocó"),
             listOf("saco", "sacó"), listOf("entro", "entró"), listOf("viajo", "viajó"), listOf("escucho", "escuchó"),
             listOf("funciono", "funcionó"), listOf("amo", "amó"), listOf("salto", "saltó"),
+            listOf("acabo", "acabó"), listOf("paro", "paró"), listOf("cerro", "cerró"), listOf("canso", "cansó"),
+            listOf("apago", "apagó"), listOf("cargo", "cargó"), listOf("guardo", "guardó"), listOf("quito", "quitó"),
+            listOf("echo", "echó"), listOf("tiro", "tiró"), listOf("corto", "cortó"), listOf("monto", "montó"),
+            listOf("ceno", "cenó"), listOf("desayuno", "desayunó"), listOf("cocino", "cocinó"), listOf("limpio", "limpió"),
+            listOf("canto", "cantó"), listOf("bailo", "bailó"), listOf("lloro", "lloró"), listOf("grito", "gritó"),
+            listOf("aviso", "avisó"), listOf("reviso", "revisó"), listOf("regreso", "regresó"), listOf("saludo", "saludó"),
+            listOf("acepto", "aceptó"), listOf("intento", "intentó"), listOf("invito", "invitó"), listOf("visito", "visitó"),
+            listOf("comento", "comentó"), listOf("presento", "presentó"), listOf("levanto", "levantó"), listOf("sento", "sentó"),
+            listOf("explico", "explicó"), listOf("confirmo", "confirmó"), listOf("informo", "informó"), listOf("firmo", "firmó"),
+            listOf("arreglo", "arregló"), listOf("bloqueo", "bloqueó"), listOf("fallo", "falló"), listOf("callo", "calló"),
+            listOf("aprovecho", "aprovechó"), listOf("logro", "logró"), listOf("duro", "duró"), listOf("mejoro", "mejoró"),
+            listOf("gasto", "gastó"), listOf("trato", "trató"), listOf("cuido", "cuidó"), listOf("dudo", "dudó"),
+            listOf("noto", "notó"), listOf("asusto", "asustó"), listOf("quejo", "quejó"), listOf("enojo", "enojó"),
+            listOf("quemo", "quemó"), listOf("mojo", "mojó"), listOf("lleno", "llenó"), listOf("robo", "robó"),
+            listOf("equivoco", "equivocó"), listOf("entero", "enteró"), listOf("retraso", "retrasó"), listOf("escapo", "escapó"),
             listOf("sabia", "sabía"), listOf("hacia", "hacía"), listOf("rio", "río"),
             listOf("papa", "papá"), listOf("mama", "mamá"), listOf("bebe", "bebé"), listOf("ingles", "inglés"),
             listOf("publico", "público", "publicó"), listOf("numero", "número"), listOf("practica", "práctica"),
@@ -89,6 +104,27 @@ internal object ContextWords {
     // that never follows one is evidence against the contraction ("till hell freezes").
     private const val MISSING_FOLLOWER = 5.0
     private val richFollowers = setOf("will", "would", "had", "us")
+    // Spanish grammatical cues for 1st-person present (-o) vs 3rd-person preterite (-ó) and sabía/hacía:
+    // compact bigram tables miss many valid Spanish verb+adverb pairs ("ayer llego", "ella llamo", "se termino").
+    private const val ES_CUE_BONUS = 3.8
+    private val esPastOrThirdCues = setOf(
+        "ayer", "anteayer", "anoche", "él", "ella", "usted", "alguien", "nadie", "quién", "quien", "se",
+    )
+    private val esFirstPersonOrPresentCues = setOf("yo", "ahora", "siempre", "todavía", "todavia")
+    private val esNounDeterminers = setOf(
+        "el", "un", "este", "ese", "aquel", "mi", "tu", "su", "otro", "buen", "mal", "primer", "último", "ultimo", "cada", "algún", "algun", "ningún", "ningun",
+    )
+    private val esVerbOnlyPreteriteCues = setOf("ya")
+    // Words in -o/-ó pairs that are also common masculine nouns ("el paso", "un cambio", "mi trabajo", "el pago").
+    private val esNounAmbiguousO = setOf(
+        "paso", "cambio", "trabajo", "estudio", "pago", "envio", "gusto", "uso", "olvido", "salto", "paro", "cerro",
+        "canto", "desayuno", "aviso", "regreso", "saludo", "intento", "trato", "gasto", "arreglo", "bloqueo", "fallo",
+        "callo", "robo", "retraso", "publico", "termino", "anuncio",
+    )
+    private val esImperfectVerbCues = setOf("yo", "no", "él", "ella", "usted", "ya", "se", "me", "te", "le", "nos", "qué", "que", "nadie", "alguien", "nunca", "siempre", "todavía", "todavia", "tampoco")
+    private val esHaciaPrepositionNext = setOf(
+        "el", "la", "los", "las", "un", "una", "arriba", "abajo", "delante", "atrás", "atras", "aquí", "aqui", "allí", "alli", "allá", "alla", "mí", "mi", "ti",
+    )
     private fun fold(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).filter { it !in '\u0300'..'\u036f' }
 
     /** Whether [language] has words its context decides. */
@@ -112,7 +148,39 @@ internal object ContextWords {
             }
             best = minOf(best, cost)
         }
-        return if (expanded != null && startsSentence) best - SENTENCE_START else best
+        val base = if (expanded != null && startsSentence) best - SENTENCE_START else best
+        return if (model.language == "es") base + spanishGrammarAdjustment(word.lowercase(), previous, next) else base
+    }
+
+    /** Grammatical prior (in nats; negative = more likely) for Spanish present (-o) vs preterite (-ó)
+     * and imperfect verb forms (`sabía`/`hacía`) based on unambiguous subject/temporal/determiner cues. */
+    private fun spanishGrammarAdjustment(lower: String, previous: String?, next: String?): Double {
+        if (previous == null) return 0.0
+        val prev = previous.lowercase()
+        // "sabía" / "hacía" after subject/negation/clitic cues ("no sabia" -> "no sabía", "yo hacia" -> "yo hacía")
+        if ((lower == "sabía" || lower == "hacía") && prev in esImperfectVerbCues) return -ES_CUE_BONUS
+        if (lower == "hacia" && next != null && next.lowercase() in esHaciaPrepositionNext) return -ES_CUE_BONUS
+        val group = groupOf["es"]?.get(lower) ?: return 0.0
+        val hasPreterite = group.any { it.endsWith('ó') }
+        val hasPresent = group.any { it.endsWith('o') }
+        if (!hasPreterite || !hasPresent) return 0.0
+        val isPreterite = lower.endsWith('ó')
+        val isPresent = lower.endsWith('o')
+        val isNoun = lower in esNounAmbiguousO
+        return when {
+            // Determiner + noun ("el paso", "un cambio", "mi trabajo") must stay unaccented noun, never preterite -ó.
+            isPresent && isNoun && prev in esNounDeterminers -> -ES_CUE_BONUS
+            isPreterite && (fold(lower) in esNounAmbiguousO) && prev in esNounDeterminers -> ES_CUE_BONUS
+            // 1st-person / present cues ("yo paso", "ahora llego", "siempre trabajo") prefer -o.
+            isPresent && prev in esFirstPersonOrPresentCues -> -ES_CUE_BONUS
+            isPreterite && prev in esFirstPersonOrPresentCues -> ES_CUE_BONUS
+            // 3rd-person / past cues ("ayer paso", "anoche llamo", "él llego", "se termino", "nadie contesto") prefer -ó.
+            isPreterite && prev in esPastOrThirdCues -> -ES_CUE_BONUS
+            isPresent && prev in esPastOrThirdCues -> ES_CUE_BONUS
+            // "ya" + non-noun verb ("ya termino", "ya empezo", "ya llego") prefers completed past -ó.
+            isPreterite && prev in esVerbOnlyPreteriteCues && next == null && fold(lower) !in esNounAmbiguousO -> -2.0
+            else -> 0.0
+        }
     }
 
     /** The word of `word`'s group the words around it make clearly likelier, cased as `word`, or

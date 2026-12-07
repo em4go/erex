@@ -70,6 +70,7 @@ import ly.anoma.hex.typing.PersonalWords
 import ly.anoma.hex.typing.SpatialDecoder
 import ly.anoma.hex.typing.TypingModel
 import ly.anoma.hex.typing.TypingPreferences
+import ly.anoma.hex.typing.UserBlockedWords
 import ly.anoma.hex.updates.Updates
 
 /** The input method: the editor's lifecycle, the views and dictation. Typing lives in [KeyboardEngine]. */
@@ -151,7 +152,9 @@ class HexKeyboard : InputMethodService() {
             fastTaps = { if (feedback.fastTaps) FastTaps(feedback.fastTapsGain) { feedback.fastTapsGain = it } else null },
             swipeUnavailable = ::swipeUnavailable,
             learnWord = ::learnWord,
-            personalLanguage = { if (feedback.learnPhrases) PersonalLanguageStore.get(this) else null })
+            personalLanguage = { if (feedback.learnPhrases) PersonalLanguageStore.get(this) else null },
+            userBlocked = { lang, word -> UserBlockedWords.isBlocked(lang, word) },
+            onBlockWord = { lang, word -> UserBlockedWords.block(this, lang, word) })
     }
     /** Labs › Keyboard › Emoji search's index, read the first time a search opens. */
     internal val emojiSearchIndex by lazy { EmojiSearchIndex(assets, words) }
@@ -320,6 +323,7 @@ class HexKeyboard : InputMethodService() {
     override fun onCreate() {
         setTheme(R.style.HexIme)
         super.onCreate()
+        UserBlockedWords.load(this)
         EmojiSupport.ensureInit(this)
         getSharedPreferences("typing", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(typingChanged)
         contentResolver.registerContentObserver(UserDictionary.Words.CONTENT_URI, true, dictionaryChanged)
