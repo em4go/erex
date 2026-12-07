@@ -79,7 +79,13 @@ internal object ContextWords {
             listOf("modulo", "módulo"), listOf("valido", "válido"), listOf("deposito", "depósito"),
             listOf("transito", "tránsito"), listOf("habito", "hábito"), listOf("limite", "límite"),
             listOf("medico", "médico"), listOf("perdida", "pérdida"), listOf("sabana", "sábana"),
-            listOf("sueno", "sueño"), listOf("campana", "campaña")),
+            listOf("sueno", "sueño"), listOf("campana", "campaña"),
+            // Homophones the pairs can tell apart; accents of the same letters are also found by
+            // RetroactiveRepair's accent candidates.
+            listOf("hola", "ola"), listOf("vaya", "valla", "baya"), listOf("haya", "halla"),
+            listOf("echo", "echó", "hecho"), listOf("tubo", "tuvo"), listOf("baca", "vaca"),
+            listOf("grabar", "gravar"), listOf("raya", "ralla"), listOf("callo", "calló", "cayo", "cayó"),
+            listOf("porque", "porqué"), listOf("adonde", "adónde")),
     )
     private val groupOf = groups.mapValues { (_, list) -> list.flatMap { group -> group.map { it.lowercase() to group } }.toMap() }
     // The pairs barely spell contractions (the books split "I'd" into "I" and "'d"), so a

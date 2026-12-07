@@ -276,6 +276,14 @@ class KeyboardAuditFixesTest {
         assertEquals("Read form the", h.editor.text.toString())
     }
 
+    @Test fun repairsASpanishAccentTheNextWordAsksFor() {
+        val h = Harness(lang = Spoken.Spanish)
+        h.tap("yo"); h.engine.space()
+        h.tap("sabia"); h.engine.space()
+        h.tap("que"); h.engine.space()
+        assertEquals("Yo sabía que ", h.editor.text.toString())
+    }
+
     @Test fun aSwipeIsRereadWhenTheNextWordDecides() {
         val h = Harness("Read ")
         assertNotNull(h.engine.beginSwipe())

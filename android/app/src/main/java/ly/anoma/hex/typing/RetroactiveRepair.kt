@@ -14,7 +14,7 @@ import java.util.Locale
  * the field epoch, exactly as the Swift type keeps its `State`.
  */
 internal class RetroactiveRepair {
-    enum class Kind { Substitution, Transposition, Omission }
+    enum class Kind { Substitution, Transposition, Omission, Accent }
 
     data class Candidate(val word: String, val deltaTouch: Double, val kind: Kind)
 
@@ -70,6 +70,13 @@ internal class RetroactiveRepair {
         const val MAX_CANDIDATES = 6
         const val NEURAL_WEIGHT = 0.65
         const val OOV_COST = 22.0
+        const val ACCENT_COST = 1.5
+        const val MAX_ACCENTS = 12
+        /** Base letters and the marks the typing models may have for them; a mark the model lacks is skipped. */
+        val ACCENTS = mapOf(
+            'a' to "áàâäãå", 'e' to "éèêë", 'i' to "íìîï", 'o' to "óòôöõ", 'u' to "úùûü",
+            'n' to "ñ", 'c' to "ç", 'y' to "ýÿ", 's' to "ś", 'z' to "źż", 'l' to "ł",
+        )
     }
 
     private val suppressed = ArrayDeque<Suppressed>()
@@ -184,7 +191,11 @@ internal class RetroactiveRepair {
             // The pair model must know the pair; the neural model may answer for it instead.
             if (!hasRightPair && !blended.neural) continue
             if (previous != null && hasLeftLit && !model.hasPair(previous, word) && !blended.neural) continue
-            val strongRight = blended.right >= 1.5 || (!hasRightLit && blended.right >= 1.0 && blended.total >= 5.5)
+            // An accent is a tiny edit the taps cannot show; the left context may be the
+            // whole evidence ("yo sabia" -> "sabía"), where a spelling runner-up needs the right word.
+            val strongRight = if (candidate.kind == Kind.Accent)
+                blended.right >= 1.0 || blended.left >= 3.0
+            else blended.right >= 1.5 || (!hasRightLit && blended.right >= 1.0 && blended.total >= 5.5)
             if (!strongRight || blended.left < -0.25) continue
 
             val net = decoder.languageWeight * blended.total - candidate.deltaTouch
@@ -193,6 +204,7 @@ internal class RetroactiveRepair {
                 Kind.Transposition -> blended.total >= 4.2 && net >= 2.75 &&
                     (!hasRightLit || previous != null || blended.right >= 1.9)
                 Kind.Omission -> blended.total >= 9.0 && net >= 6.5
+                Kind.Accent -> blended.total >= 4.5 && net >= 5.5
             }
             if (passes && net > bestScore) {
                 best = candidate
@@ -445,6 +457,21 @@ internal class RetroactiveRepair {
                     if (suffix && model.length(lo2) == n + 1) keep(lo2, 6.5, Kind.Omission)
                 }
             }
+        }
+
+        // An accent the taps cannot show: the same letters with one tilde or diaeresis,
+        // when the model has that word. "sabia" -> "sabía", "mama" -> "mamá".
+        var accents = 0
+        for (at in typed.indices) {
+            val accented = ACCENTS[typed[at]] ?: continue
+            for (mark in accented) {
+                if (model.code(mark) == 0) continue
+                val variant = typed.replaceRange(at, at + 1, mark.toString())
+                val index = model.index(variant)
+                if (index >= 0) keep(index, ACCENT_COST, Kind.Accent)
+                if (++accents >= MAX_ACCENTS) break
+            }
+            if (accents >= MAX_ACCENTS) break
         }
 
         return found.entries

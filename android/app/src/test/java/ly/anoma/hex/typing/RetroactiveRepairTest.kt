@@ -14,9 +14,9 @@ class RetroactiveRepairTest {
     private val esDecoder by lazy { SpatialDecoder(esModel) }
     private val repair by lazy { RetroactiveRepair() }
 
-    private fun taps(word: String): List<SpatialDecoder.Tap> = word.map { letter ->
-        val costs = DoubleArray(model.alphabet + 1) { Double.POSITIVE_INFINITY }
-        val code = model.code(letter)
+    private fun taps(word: String, from: TypingModel = model): List<SpatialDecoder.Tap> = word.map { letter ->
+        val costs = DoubleArray(from.alphabet + 1) { Double.POSITIVE_INFINITY }
+        val code = from.code(letter)
         costs[code] = 0.0
         SpatialDecoder.Tap(costs, intArrayOf(code), belowLetters = false, missedSpaceCost = 99.0)
     }
@@ -60,6 +60,24 @@ class RetroactiveRepairTest {
         val s = snapshot("form", before = "read ", previous = "read")!!
         repair.undone("en", "form", "from")
         assertNull(repair.revise(s, "the", policy(), decoder, null, false))
+    }
+
+    @Test fun addsAnAccentTheNextWordAsksFor() {
+        val s = repair.snapshot(
+            typed = "sabia", taps = taps("sabia", esModel), decoder = esDecoder, before = "yo ", previous = "yo",
+            startsSentence = false, after = "", at = 1_000, suggestSwearWords = false,
+        )!!
+        assertTrue(s.candidates.any { it.word == "sabía" && it.kind == RetroactiveRepair.Kind.Accent })
+        assertEquals("sabía", repair.revise(s, "que", policy(), esDecoder, null, false)?.to)
+    }
+
+    @Test fun addsAnAccentOutsideTheCuratedList() {
+        val s = repair.snapshot(
+            typed = "cancion", taps = taps("cancion", esModel), decoder = esDecoder, before = "mi ", previous = "mi",
+            startsSentence = false, after = "", at = 1_000, suggestSwearWords = false,
+        )!!
+        assertTrue(s.candidates.any { it.word == "canción" && it.kind == RetroactiveRepair.Kind.Accent })
+        assertEquals("canción", repair.revise(s, "que", policy(), esDecoder, null, false)?.to)
     }
 
     @Test fun theSpanishNeuralModelCanCarryAPairTheModelLacks() {
