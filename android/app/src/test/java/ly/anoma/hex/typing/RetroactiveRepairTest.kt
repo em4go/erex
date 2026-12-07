@@ -10,6 +10,8 @@ import org.junit.Test
 class RetroactiveRepairTest {
     private val model by lazy { TypingModel.file(File("src/main/assets/typing/en.hextm"), "en") }
     private val decoder by lazy { SpatialDecoder(model) }
+    private val esModel by lazy { TypingModel.file(File("src/main/assets/typing/es.hextm"), "es") }
+    private val esDecoder by lazy { SpatialDecoder(esModel) }
     private val repair by lazy { RetroactiveRepair() }
 
     private fun taps(word: String): List<SpatialDecoder.Tap> = word.map { letter ->
@@ -58,6 +60,35 @@ class RetroactiveRepairTest {
         val s = snapshot("form", before = "read ", previous = "read")!!
         repair.undone("en", "form", "from")
         assertNull(repair.revise(s, "the", policy(), decoder, null, false))
+    }
+
+    @Test fun theSpanishNeuralModelCanCarryAPairTheModelLacks() {
+        // "mi mama cumple" has no pair for either form after "cumple"; the LSTM is what knows
+        // "mamá cumple" is the reading. Without it, the pair gate leaves the literal alone.
+        val accented = "mama".mapIndexed { i, letter ->
+            val costs = DoubleArray(esModel.alphabet + 1) { Double.POSITIVE_INFINITY }
+            costs[esModel.code(letter)] = 0.0
+            if (i == 3) costs[esModel.code('á')] = 0.5
+            SpatialDecoder.Tap(costs, costs.indices.filter { costs[it].isFinite() }.toIntArray(), false, 99.0)
+        }
+        val s = repair.snapshot(
+            typed = "mama", taps = accented, decoder = esDecoder, before = "mi ", previous = "mi",
+            startsSentence = false, after = "", at = 1_000, suggestSwearWords = false,
+        )!!
+        assertTrue(s.candidates.any { it.word == "mamá" })
+        assertNull(repair.revise(s, "cumple", policy(), esDecoder, neural = null, suggestSwearWords = false))
+
+        val neural = object : NeuralLanguageModel {
+            override val language = "es"
+            override fun predict(contextWords: List<String>, prefix: String, limit: Int): List<String> = emptyList()
+            override fun scoreWords(contextWords: List<String>, candidates: List<String>): FloatArray = when {
+                candidates == listOf("mama", "mamá") -> floatArrayOf(0f, 4f)
+                candidates == listOf("cumple") && contextWords.lastOrNull() == "mama" -> floatArrayOf(0f)
+                candidates == listOf("cumple") && contextWords.lastOrNull() == "mamá" -> floatArrayOf(4f)
+                else -> FloatArray(candidates.size) { Float.NaN }
+            }
+        }
+        assertEquals("mamá", repair.revise(s, "cumple", policy(), esDecoder, neural, false)?.to)
     }
 
     @Test fun theNeuralModelIsReadWhenTheLanguageHasOne() {

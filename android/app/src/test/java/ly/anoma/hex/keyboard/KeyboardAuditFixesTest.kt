@@ -275,6 +275,15 @@ class KeyboardAuditFixesTest {
         assertEquals("Read form the", h.editor.text.toString())
     }
 
+    @Test fun repairsASpanishAccentFromTheNextWord() {
+        val h = Harness(lang = Spoken.Spanish)
+        h.prefs.retroactiveRepair = true
+        h.tap("mi"); h.engine.space()
+        h.tap("mama"); h.engine.space()
+        h.tap("esta"); h.engine.space()
+        assertEquals("Mi mamá está ", h.editor.text.toString())
+    }
+
     @Test fun laggedSelectionEchoesAndHostPrefixMutationsDoNotWipeActiveWord() {
         val h = Harness("Wait -- ")
         // Start at caret 8 ("Wait -- "), type "teh" rapidly -> pending carets 9, 10, 11.
