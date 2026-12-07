@@ -495,7 +495,18 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         if (!addsCapitals) return if (own) reading else reading.lowercase(Locale.ROOT)
         if (own) return if (reading.drop(1).none { it.isUpperCase() } && ordinary(reading)) reading.lowercase(Locale.ROOT) else reading
         val lower = reading.lowercase(Locale.ROOT)
-        return modelCased(lower, previous, allowDeterminer = true) ?: lower
+        modelCased(lower, previous, allowDeterminer = true)?.let { return it }
+        val sec = secondary?.model
+        if (sec != null && model.index(lower) < 0) {
+            if (sec.language == "en" && lower.startsWith("i'")) return "I" + lower.drop(1)
+            sec.spellings?.of(lower)?.let { return it }
+            val share = sec.capitals?.percent(lower) ?: -1
+            if (share >= 95 && lower.length >= 2) {
+                val first = lower.first().uppercase(Locale.ROOT)
+                if (first.length == 1) return first + lower.drop(1)
+            }
+        }
+        return lower
     }
 
     // Canonical mid-sentence model casing across display, tap autocorrect, multi-word splits and swipes.

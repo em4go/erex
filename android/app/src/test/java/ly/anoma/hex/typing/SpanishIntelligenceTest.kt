@@ -136,4 +136,44 @@ class SpanishIntelligenceTest {
         assertEquals("también", w.type(grid, "tambien").replacement())
         assertNotNull(w.type(grid, "meeti").strip().firstOrNull { it.text == "meeting" })
     }
+
+    @Test fun bilingualEnglishSwipeAlongsideSpanish() {
+        val grid = esGrid()
+        val esDecoder = SpatialDecoder(esModel)
+        val enDecoder = SpatialDecoder(enModel)
+        val reader = esDecoder.swipe.apply { prepare(swears = false, secondaryDecoder = enDecoder) }
+
+        fun swipe(word: String, previous: String? = null): List<String> {
+            val pts = ArrayList<Pair<Double, Double>>()
+            val keys = word.map { grid.centres[it]!! }
+            for (i in 0 until keys.size - 1) {
+                val p0 = keys[i]
+                val p1 = keys[i + 1]
+                for (step in 0..4) {
+                    val t = step / 5.0
+                    pts.add((p0.x + (p1.x - p0.x) * t) to (p0.y + (p1.y - p0.y) * t))
+                }
+            }
+            pts.add(keys.last().x to keys.last().y)
+            val xs = DoubleArray(pts.size) { pts[it].first }
+            val ys = DoubleArray(pts.size) { pts[it].second }
+            return reader.ranked(reader.decode(xs, ys, null, pts.size, grid, previous, 5).candidates)
+        }
+
+        // Spanish swipes remain #1
+        assertEquals("hola", swipe("hola").first())
+        assertEquals("gracias", swipe("gracias").first())
+        assertEquals("porque", swipe("porque").first())
+
+        // English swipes decode cleanly on the Spanish layout
+        assertEquals("tomorrow", swipe("tomorrow").first())
+        assertEquals("meeting", swipe("meeting").first())
+        assertEquals("weekend", swipe("weekend").first())
+        assertEquals("awesome", swipe("awesome").first())
+
+        // Proper casing for swiped English words
+        val w = TypingWord(esDecoder, spatial = true).apply { secondary = enDecoder }
+        assertEquals("I'm", w.swiped("i'm", null))
+        assertEquals("Friday", w.swiped("friday", null))
+    }
 }

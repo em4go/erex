@@ -1300,7 +1300,7 @@ internal class KeyboardEngine(
         // A word delete took back stays remembered for this swipe; anything else ends the Undo dictation offer.
         if (dictated != null) offerUndo(null)
         continuation.clear(); cancelChip(); forgetSwipe(); adaptive?.forget()
-        val reader = w.decoder.swipe.also { it.prepare(feedback.suggestSwearWords) }
+        val reader = w.decoder.swipe.also { it.prepare(feedback.suggestSwearWords, w.secondary) }
         swiping = true
         showStrip(emptyList())
         val b = before()

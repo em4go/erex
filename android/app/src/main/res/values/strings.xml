@@ -278,7 +278,7 @@
     <string name="learn_phrases_reset">Reset learned phrases</string>
     <string name="learn_phrases_reset_confirm">Forget all learned words and pairs?</string>
     <string name="bilingual_english">Bilingual English</string>
-    <string name="bilingual_english_detail">Recognizes English words alongside another layout so English words stay uncorrected and get English completions</string>
+    <string name="bilingual_english_detail">Recognizes English words alongside another layout when tapping or swiping, keeping English words uncorrected with English suggestions</string>
     <string name="fast_taps">Looser fast taps</string>
     <string name="fast_taps_detail">Reads quick taps with more room around each key. Tunes itself from the autocorrections you undo and the fixes you pick, on this phone.</string>
     <string name="letter_spaces">Letters over the space bar as spaces</string>

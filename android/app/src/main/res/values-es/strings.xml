@@ -250,7 +250,7 @@
     <string name="learn_phrases_reset">Restablecer frases aprendidas</string>
     <string name="learn_phrases_reset_confirm">¿Olvidar todas las palabras y pares aprendidos?</string>
     <string name="bilingual_english">Inglés bilingüe</string>
-    <string name="bilingual_english_detail">Reconoce palabras en inglés junto a otra distribución para que no se autocorrijan y reciban sugerencias en inglés</string>
+    <string name="bilingual_english_detail">Reconoce palabras en inglés junto a otra distribución al teclear o deslizar, sin autocorregirlas y ofreciendo sugerencias en inglés</string>
     <string name="fast_taps">Pulsaciones rápidas más tolerantes</string>
     <string name="fast_taps_detail">Interpreta las pulsaciones rápidas con más margen alrededor de cada tecla. Se ajusta solo con las autocorrecciones que deshaces y las correcciones que eliges, en este teléfono.</string>
     <string name="letter_spaces">Letras sobre la barra espaciadora como espacios</string>

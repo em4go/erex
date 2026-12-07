@@ -619,12 +619,14 @@ internal class SwipeDecoder(val model: TypingModel, val parameters: Parameters =
 internal class SwipeReader(private val spatial: SpatialDecoder) {
     val model get() = spatial.model
     private val decoder = SwipeDecoder(spatial.model)
+    @Volatile private var secondary: SwipeReader? = null
     private var builtFrom: PersonalWords? = null
     private var built = false
 
     /** Swear words as Suggest swear words says, and the extra words again when your own words changed. */
-    fun prepare(swears: Boolean) {
+    fun prepare(swears: Boolean, secondaryDecoder: SpatialDecoder? = null) {
         decoder.swears = swears
+        secondary = secondaryDecoder?.takeIf { it.model.language != model.language }?.swipe?.also { it.prepare(swears) }
         val personal = spatial.personal
         if (built && personal === builtFrom) return
         built = true; builtFrom = personal
@@ -633,20 +635,40 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
         decoder.extra = if (words.isEmpty()) null else SwipeDecoder.ExtraWords(model, words)
     }
 
-    fun decode(xs: DoubleArray, ys: DoubleArray, times: DoubleArray?, count: Int, grid: KeyGrid, previous: String?, limit: Int) =
-        decoder.read(xs, ys, times, count, grid, previous, limit)
+    fun decode(xs: DoubleArray, ys: DoubleArray, times: DoubleArray?, count: Int, grid: KeyGrid, previous: String?, limit: Int): SwipeDecoder.Reading {
+        val primary = decoder.read(xs, ys, times, count, grid, previous, limit)
+        val sec = secondary ?: return primary
+        val extra = sec.decode(xs, ys, times, count, grid, previous, limit)
+        if (extra.candidates.isEmpty()) return primary
+        // Slight bias toward the primary layout so ambiguous short words stay Spanish; lowered when the previous
+        // word is already exclusively in the secondary language (multi-word English phrases).
+        val prevInSecondaryOnly = previous != null && model.index(previous) < 0 && sec.model.index(previous) >= 0
+        val penalty = if (prevInSecondaryOnly) BILINGUAL_CONTINUATION_PENALTY else BILINGUAL_PENALTY
+        val best = LinkedHashMap<String, SwipeDecoder.Candidate>(primary.candidates.size + extra.candidates.size)
+        for (c in primary.candidates) best[c.text.lowercase()] = c
+        for (c in extra.candidates) {
+            val penalized = SwipeDecoder.Candidate(c.text, c.cost + penalty)
+            val key = c.text.lowercase()
+            val cur = best[key]
+            if (cur == null || penalized.cost < cur.cost) best[key] = penalized
+        }
+        val merged = best.values.sortedBy { it.cost }.take(limit)
+        return SwipeDecoder.Reading(merged, primary.scored + extra.scored)
+    }
 
     /** The readings best first once a rare name or abbreviation costs [NAME_COST] more (iPhone's `SwipeTyping.ranked`):
      * the model's lowercase list holds names ("kent", "ut") a loose swipe of a common word could read as, and they
      * would go in capitalised mid-sentence. Common ones ("john", "york") and your own words cost nothing more, and nor
      * does any in English, whose model holds SCOWL's names at their own counts (benchmark/typing/README.md › Swipe typing). */
     fun ranked(candidates: List<SwipeDecoder.Candidate>): List<String> {
+        val sec = secondary
         fun rareName(text: String): Boolean {
             // German's capitals list marks its nouns, not names, and English's names are words at their own counts.
             if (model.language == "de" || model.language == "en") return false
             if (text != text.lowercase() || text.length < 2 || (model.capitals?.percent(text) ?: -1) < 95) return false
             if (spatial.personal?.owns(text) == true) return false
             val i = model.index(text)
+            if (i < 0 && sec != null && sec.model.index(text) >= 0) return false
             return i < 0 || model.unigramCost(i) > COMMON_NAME_COST
         }
         return candidates.withIndex().sortedWith(compareBy<IndexedValue<SwipeDecoder.Candidate>> {
@@ -658,6 +680,10 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
         const val NAME_COST = 4.0
         /** About the model's 2,500th word. */
         const val COMMON_NAME_COST = 10.0
+        /** Cost bias (nats) in favour of the active layout when Labs › Bilingual English is on. */
+        const val BILINGUAL_PENALTY = 1.8
+        /** Lower bias when the previous word is already exclusively in the secondary language. */
+        const val BILINGUAL_CONTINUATION_PENALTY = 0.4
         /** English contractions the tap decoder fixes or offers (iPhone's `AutocorrectEngine.englishContractions`). */
         val contractions: List<String> = (englishFixes.values.filter { '\'' in it } + TypingWord.suggestOnly.values).distinct().sorted()
     }
