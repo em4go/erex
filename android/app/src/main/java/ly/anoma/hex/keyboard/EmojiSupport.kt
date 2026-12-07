@@ -34,6 +34,7 @@ internal object EmojiSupport {
                     // can be newer (e.g. Emoji 17.0) than the system font.
                     config.setReplaceAll(false)
                     config.setUseAfterUpdatableSystemFonts(true)
+                    config.setMetadataLoadStrategy(EmojiCompat.LOAD_STRATEGY_MANUAL)
                     EmojiCompat.reset(config)
                 }
                 if (EmojiCompat.isConfigured()) {
