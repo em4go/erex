@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Español (es). Todavía no revisado por una persona nativa. -->
+    <string name="labs_troubleshooting">Solución de problemas</string>
+    <string name="diagnostics">Diagnóstico</string>
+    <string name="diagnostics_detail">Un informe sobre cómo funciona Hex en este teléfono</string>
+    <string name="diagnostics_contents">El informe incluye el modelo de este teléfono, la versión de Android, la memoria, el procesador y la compatibilidad con la vibración, y la versión de Hex, sus ajustes, los tiempos de las pruebas y lo que duró tu último dictado. No incluye nada de lo que hayas escrito o dicho, y no se envía nada.</string>
+    <string name="diagnostics_check">Comprobar este teléfono</string>
+    <string name="diagnostics_none">Toca Comprobar este teléfono o una prueba para crear el informe.</string>
+    <string name="diagnostics_copy">Copiar informe</string>
+    <string name="diagnostics_speed">Prueba de velocidad</string>
+    <string name="diagnostics_speed_detail">Transcribe un clip en inglés de 11 segundos incluido en la app, dos veces de cada forma en que Hex puede ejecutarlo. Puede tardar unos minutos.</string>
+    <string name="diagnostics_run_app">Ejecutar en la app</string>
+    <string name="diagnostics_run_keyboard">Ejecutar en el teclado</string>
+    <string name="diagnostics_run_keyboard_detail">Luego abre un campo de texto en otra app</string>
+    <string name="diagnostics_waiting">Abre un campo de texto en otra app para iniciarla</string>
+    <string name="diagnostics_running">Ejecutando %1$d de %2$d</string>
+    <string name="diagnostics_done">Hecho. Los tiempos están en el informe.</string>
+    <string name="diagnostics_failed">El modelo de voz no se cargó</string>
+    <string name="diagnostics_haptics">Vibración</string>
+    <string name="diagnostics_haptics_detail">Escribe unas letras en otra app, como Mensajes, y vuelve aquí.</string>
+    <string name="diagnostics_tick">Prueba el vibrador</string>
+    <string name="diagnostics_tick_detail">Lo que reproduce una pulsación de tecla, con los interruptores de Hex</string>
+    <string name="diagnostics_android_tap">Toca como lo hace Android en los teclados</string>
+    <string name="diagnostics_android_tap_detail">El toque de teclado de Android, que controlan sus ajustes</string>
+    <string name="diagnostics_tap_press">Pulsación de tecla</string>
+    <string name="diagnostics_tap_release">Soltar una tecla mantenida</string>
+    <string name="diagnostics_tap_start">Inicio del dictado</string>
+    <string name="diagnostics_tap_end">Fin del dictado</string>
+    <string name="diagnostics_tap_word">Palabra al mantener Borrar</string>
+    <string name="diagnostics_tap_heavy_click">clic fuerte</string>
+    <string name="diagnostics_tap_click">clic</string>
+    <string name="diagnostics_tap_tick">tic</string>
+    <string name="diagnostics_tap_predefined" formatted="false">%1$s: %2$s de Android</string>
+    <string name="diagnostics_tap_pulse" formatted="false">%1$s: un pulso de %2$d ms %3$s, porque este teléfono no ofrece el %4$s de Android</string>
+    <string name="diagnostics_tap_default_strength">con la intensidad predeterminada del teléfono</string>
+    <string name="diagnostics_tap_strength" formatted="false">con una intensidad del %1$d%%</string>
+    <string name="diagnostics_pulse">Pulso más fuerte</string>
+    <string name="diagnostics_pulse_detail">Un pulso largo y a máxima intensidad, digan lo que digan los interruptores</string>
+    <string name="diagnostics_strip_running">Ejecutando la prueba de velocidad de Hex…</string>
+    <string name="diagnostics_strip_done">Prueba de velocidad terminada. Toca para verla</string>
+    <string name="diagnostics_dismiss">Descartar</string>
+</resources>
