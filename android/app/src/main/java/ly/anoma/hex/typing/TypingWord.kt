@@ -480,6 +480,14 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
             spanishFixes[lower]?.takeUnless(::blocked)?.let { return if (allCaps) {
                 if (token.length >= 3) it.uppercase(Locale.ROOT) else null
             } else cased(it) }
+            if ((model.index(lower) < 0 && !model.known(lower)) || lower == "osea") {
+                spanishSplits[lower]?.takeUnless(::blocked)?.let { return if (allCaps) {
+                    if (token.length >= 3) it.uppercase(Locale.ROOT) else null
+                } else cased(it) }
+            }
+            SpanishEnclitics.fix(lower, model)?.takeUnless(::blocked)?.let { return if (allCaps) {
+                if (token.length >= 3) it.uppercase(Locale.ROOT) else null
+            } else cased(it) }
         }
         // Labs › Keyboard › Bilingual English: when a word is not in the primary model's core vocabulary,
         // recognize English words (leave them uncorrected, keep their casing) and apply English fixes.
@@ -503,6 +511,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         // a German noun takes its capital ("haus" -> "Haus"), English "i'm"/"i'll" take "I", and a word with
         // a spelling of its own takes it ("github" -> "GitHub", "Chatgpt" -> "ChatGPT").
         val primaryFix = decision().replace?.takeUnless(::blocked)
+            ?: if (model.language == "es" && !primaryKnown && !model.known(lower)) spanishSmartSplit(lower)?.takeUnless(::blocked) else null
         if (primaryFix == null && sec != null && !primaryKnown) {
             val secFix = secondaryDecision(sec)?.replace
             if (secFix != null && !blocked(secFix)) return cased(secFix)
@@ -517,6 +526,50 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
             }.joinToString(" ")
         }
         return (capitalised(fix) ?: fix).takeUnless(::blocked)
+    }
+
+    /** Bigram- and neural-validated missing-space splitter for Spanish when [SpatialDecoder] finds no single word. */
+    private fun spanishSmartSplit(lower: String): String? {
+        if (lower.length < 5 || lower.any { !it.isLetter() }) return null
+        var best: String? = null
+        var bestScore = Double.POSITIVE_INFINITY
+
+        fun evaluate(raw1: String, raw2: String, penalty: Double, maxFreq: Int, maxPair: Double) {
+            val c1 = if (model.index(raw1) >= 0) raw1 else (spanishFixes[raw1] ?: raw1)
+            val c2 = if (model.index(raw2) >= 0) raw2 else (spanishFixes[raw2] ?: raw2)
+            val w1 = model.index(c1)
+            val w2 = model.index(c2)
+            if (w1 < 0 || w2 < 0) return
+            if (model.frequencyCost(w1) > maxFreq || model.frequencyCost(w2) > maxFreq) return
+            if (model.neverSuggest.blocks(w1, suggestSwearWords, previous) ||
+                model.neverSuggest.blocksFollowing(w2, suggestSwearWords, w1)) return
+            val pair = model.pairCost(w1, w2)
+            val limit = if (c1.length <= 2 || c2.length <= 2) minOf(maxPair, 8.5) else maxPair
+            val neuralOk = pair < 0.0 && penalty == 0.0 && c1.length >= 3 && c2.length >= 3 &&
+                neuralLanguage?.takeIf { it.language == "es" }?.predict(NeuralContext.words(c1), "", 3)?.contains(c2) == true
+            val effectivePair = when {
+                pair >= 0.0 && pair <= limit -> pair
+                neuralOk -> 8.0
+                else -> return
+            }
+            val score = effectivePair + 0.5 * (model.unigramCost(w1) + model.unigramCost(w2)) + penalty
+            if (score < bestScore) {
+                bestScore = score
+                best = "$c1 $c2"
+            }
+        }
+
+        for (i in 2..(lower.length - 2)) {
+            evaluate(lower.substring(0, i), lower.substring(i), penalty = 0.0, maxFreq = 96, maxPair = 10.5)
+        }
+        if (best == null && lower.length >= 6) {
+            for (i in 2..(lower.length - 3)) {
+                if (lower[i] in "cvbnm") {
+                    evaluate(lower.substring(0, i), lower.substring(i + 1), penalty = 2.0, maxFreq = 80, maxPair = 9.0)
+                }
+            }
+        }
+        return best
     }
 
     /** A swiped reading ([SwipeReader]'s: the model's lowercase spelling, a contraction such as "I'm", or your own
@@ -593,6 +646,22 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         if (result == null) {
             val fix = replacement()?.takeUnless { blocked(token, commit(it)) }
             val now = fix ?: token
+            // Retroactive merge of accidentally split Spanish words (e.g. "tam bien" -> "también").
+            val joinedSpan = if (fix == null && model.language == "es" && word != null &&
+                repair?.allowed == true && !repair.selection &&
+                before.endsWith("${word.text} ")) {
+                val rest = before.dropLast(word.text.length + 1)
+                val clause = rest.substringAfterLast('\n').substringAfterLast('.').substringAfterLast('!').substringAfterLast('?')
+                val inQuestion = '¿' in clause
+                val beforePrev = previousWord(rest).takeIf { it.isNotEmpty() }
+                repairMemory?.reviseJoin(model, word.text, now, beforePrev, inQuestion, suggestSwearWords)?.let { joined ->
+                    val casedJoined = matchCase(word.text, joined)
+                    if (!blocked("${word.text} $token", commit(casedJoined))) casedJoined else null
+                }
+            } else null
+            if (joinedSpan != null) {
+                result = Correction("${word!!.text} $token", joinedSpan, revised = ("${word.text} $token" to joinedSpan))
+            } else {
             // A word typed or corrected with an apostrophe is left as it is, whether that apostrophe
             // is straight or the smart ’ (Labs › Keyboard › Smart quotes), and so is a Portuguese word
             // typed with an accent held for it.
@@ -629,6 +698,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
                         else -> null
                     },
                 )
+            }
             }
         }
         result = result?.let { Correction(it.original, commit(it.replacement), it.revised) }

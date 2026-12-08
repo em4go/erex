@@ -235,14 +235,19 @@ internal class SpatialDecoder(val model: TypingModel) {
             else -> 22.0
         }
         // One of your own words scores as a moderately common one (about the 10,000th).
+        val prevAgreement = if (model.language == "es" && previous >= 0) model.text(previous) else null
         if (yours >= 0) lm = minOf(lm, USER_WORD_COST)
+        if (prevAgreement != null) lm += SpanishAgreement.costDelta(prevAgreement, typed, model)
         var cost = lmWeight * lm
         for (i in taps.indices) cost += taps[i].cost[model.code(typed[i])]
         if (!cost.isFinite()) return none
         val readings = ArrayList<Reading>()
         // iOS applies the language score only to the five best spatial readings.
-        for ((w, spatial) in search(taps, 0, taps.size, 1, swears, previous).sortedWith(spatialOrder).take(5)) if (w != literal)
-            readings.add(Reading(model.text(w), spatial + lmWeight * model.languageCost(previous, w), model.frequencyCost(w)))
+        for ((w, spatial) in search(taps, 0, taps.size, 1, swears, previous).sortedWith(spatialOrder).take(5)) if (w != literal) {
+            val candText = model.text(w)
+            val agree = if (prevAgreement != null) SpanishAgreement.costDelta(prevAgreement, candText, model) else 0.0
+            readings.add(Reading(candText, spatial + lmWeight * (model.languageCost(previous, w) + agree), model.frequencyCost(w)))
+        }
         if (personal != null) for ((w, spatial) in search(taps, 0, taps.size, 1, swears, previous, personal).sortedWith(spatialOrder).take(3))
             if (w != yours) readings.add(Reading(personal.text(w), spatial + lmWeight * USER_WORD_COST, (USER_WORD_COST * 8).toInt()))
         if (taps.size >= 3) {
@@ -353,7 +358,9 @@ internal class SpatialDecoder(val model: TypingModel) {
             knownLiteral -> 15.0
             else -> 22.0
         }
+        val prevAgreement = if (model.language == "es" && previous >= 0) model.text(previous) else null
         if (yours >= 0) lm = minOf(lm, USER_WORD_COST)
+        if (prevAgreement != null) lm += SpanishAgreement.costDelta(prevAgreement, typed, model)
         var cost = lmWeight * lm
         for (i in taps.indices) cost += taps[i].cost[model.code(typed[i])]
         if (!cost.isFinite()) return false
@@ -362,7 +369,8 @@ internal class SpatialDecoder(val model: TypingModel) {
         val lower = reading.lowercase()
         val word = model.index(lower)
         var readingLm = if (word >= 0 && !model.neverSuggest.blocks(word, swears, model.neverSuggest.restrictedContext(previous)))
-            model.languageCost(previous, word) else Double.POSITIVE_INFINITY
+            model.languageCost(previous, word) + (if (prevAgreement != null) SpanishAgreement.costDelta(prevAgreement, lower, model) else 0.0)
+        else Double.POSITIVE_INFINITY
         if ((personal?.index(lower) ?: -1) >= 0) readingLm = minOf(readingLm, USER_WORD_COST)
         if (!readingLm.isFinite()) return false
         val margin = if (!knownLiteral || foldAccents(lower) == foldAccents(typed) || listed != null) 2.0 else 7.0

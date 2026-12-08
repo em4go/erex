@@ -77,6 +77,13 @@ internal class RetroactiveRepair {
             'a' to "áàâäãå", 'e' to "éèêë", 'i' to "íìîï", 'o' to "óòôöõ", 'u' to "úùûü",
             'n' to "ñ", 'c' to "ç", 'y' to "ýÿ", 's' to "ś", 'z' to "źż", 'l' to "ł",
         )
+        // Spanish question-embedding verbs before "por que" (keep as two words for indirect questions).
+        val SPANISH_QUESTION_VERBS = setOf(
+            "se", "sé", "saber", "sabes", "sabe", "sabemos", "saben",
+            "di", "dime", "decime", "decir", "pregunta", "pregunto", "preguntar", "preguntó", "pregunté",
+            "explica", "explico", "explicar", "explicó", "entiende", "entiendo", "entender",
+            "imagina", "imagino", "imaginar", "averigua", "averiguar", "ver", "mira",
+        )
     }
 
     private val suppressed = ArrayDeque<Suppressed>()
@@ -286,6 +293,55 @@ internal class RetroactiveRepair {
         if (isSuppressed(snapshot.language, lit, cased)) return null
         if (policy.blocked(snapshot.language, snapshot.word, cased)) return null
         return Revision(snapshot.word, cased)
+    }
+
+    /**
+     * Retroactively joins two Spanish words split by an accidental space (e.g. `tam bien -> también`,
+     * `en tonces -> entonces`, `aun que -> aunque`, `por que -> porque` outside questions).
+     * Never joins valid common bigrams or words the user previously undid.
+     */
+    fun reviseJoin(
+        model: TypingModel,
+        previous: String,
+        current: String,
+        beforePrevious: String? = null,
+        inQuestion: Boolean = false,
+        suggestSwearWords: Boolean = false,
+    ): String? {
+        if (model.language != "es") return null
+        if (previous.length < 2 || current.length < 2) return null
+        if (previous.any { !it.isLetter() } || current.any { !it.isLetter() }) return null
+        val p = previous.lowercase(Locale.ROOT)
+        val c = current.lowercase(Locale.ROOT)
+        if (p in spanishShorthand || c in spanishShorthand) return null
+        if (isSuppressed("es", "$p $c")) return null
+
+        // Special case: "por que" -> "porque" only when not in a direct/indirect question.
+        if (p == "por" && c == "que") {
+            val prevVerb = beforePrevious?.lowercase(Locale.ROOT) in SPANISH_QUESTION_VERBS
+            return if (inQuestion || prevVerb) null else "porque"
+        }
+
+        val combined = p + c
+        val resolved = if (combined == "aunque") "aunque"
+        else spanishFixes[combined] ?: SpanishEnclitics.fix(combined, model) ?: combined
+
+        val idx = model.index(resolved)
+        if (idx < 0 || model.frequencyCost(idx) > 88) return null
+        if (model.neverSuggest.blocks(idx, suggestSwearWords, -1)) return null
+
+        // Explicit safe split-typo exceptions (e.g. "aun que").
+        if (combined == "aunque") return resolved
+
+        // Require that at least one half is not a common standalone word and the bigram isn't valid.
+        if (model.hasPair(p, c)) return null
+        val pIdx = model.index(p)
+        val cIdx = model.index(c)
+        val bothCommon = pIdx >= 0 && cIdx >= 0 &&
+            model.frequencyCost(pIdx) <= 72 && model.frequencyCost(cIdx) <= 72
+        if (bothCommon) return null
+
+        return resolved
     }
 
     private fun pairCost(model: TypingModel, word: String, index: Int, previousIndex: Int): Double =

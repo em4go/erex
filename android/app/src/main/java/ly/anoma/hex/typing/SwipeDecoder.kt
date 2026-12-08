@@ -261,12 +261,15 @@ internal class SwipeDecoder(val model: TypingModel, val parameters: Parameters =
         val order = pool.indices.sortedWith(compareBy { quick[it] })
 
         val previousWord = previous?.let { model.index(it.lowercase()) } ?: -1
+        val prevAgreement = if (model.language == "es") previous else null
         val scored = ArrayList<Pair<Int, Double>>()
         for (q in order.take(max(limit, p.shortlist))) {
             val c = pool[q]
             val word = words[c]
             if (word >= 0 && model.neverSuggest.blocksFollowing(word, swears, previousWord)) continue
-            scored.add(word to spatial(c, aligned = true) + p.lmWeight * lmCost(word, previousWord, extras))
+            val wordText = if (word >= 0) model.text(word) else extras!!.texts[-1 - word]
+            val agreement = if (prevAgreement != null) SpanishAgreement.costDelta(prevAgreement, wordText, model) else 0.0
+            scored.add(word to spatial(c, aligned = true) + p.lmWeight * (lmCost(word, previousWord, extras) + agreement))
         }
         scored.sortBy { it.second }
         val candidates = scored.take(limit).map { (word, cost) -> Candidate(if (word >= 0) model.text(word) else extras!!.texts[-1 - word], cost) }
