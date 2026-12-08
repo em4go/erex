@@ -284,6 +284,8 @@
     <string name="speech_requests_detail">Cuando el micrófono de otro teclado, como el de SwiftKey, o una app le pide entrada de voz a Android, Hex escucha y devuelve el texto. La primera vez, Android pregunta qué app usar: elige Hex y Siempre.</string>
     <string name="voice_bar_from_menu">Barra de voz en el menú de Hex</string>
     <string name="voice_bar_from_menu_detail">Añade Solo voz al menú de Hex, que repliega las teclas en una pequeña barra de dictado en el mismo campo</string>
+    <string name="voice_bar_first">Abrir como barra de voz</string>
+    <string name="voice_bar_first_detail">Con Barra de voz en el menú de Hex activada, el teclado se abre como la pequeña barra de dictado. Mostrar teclado devuelve las teclas hasta que se cierre el teclado. Los campos de contraseña siempre muestran sus teclas.</string>
     <string name="hex_key_left">Tecla Hex a la izquierda</string>
     <string name="hex_key_left_detail">Mueve al extremo izquierdo de la barra de sugerencias la tecla Hex que mantienes pulsada para hablar</string>
     <string name="volume_in_menu">Volumen en el menú de Hex</string>
