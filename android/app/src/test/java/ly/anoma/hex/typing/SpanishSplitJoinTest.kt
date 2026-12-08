@@ -58,6 +58,9 @@ class SpanishSplitJoinTest {
     @Test fun joinsPorQueOutsideQuestionsButKeepsInQuestions() {
         val repair = RetroactiveRepair()
         assertEquals("porque", repair.reviseJoin(esModel, "por", "que", beforePrevious = "lloro", inQuestion = false))
+        assertNull(repair.reviseJoin(esModel, "por", "que", beforePrevious = null, inQuestion = false))
+        assertNull(repair.reviseJoin(esModel, "por", "que", beforePrevious = "pero", inQuestion = false))
+        assertNull(repair.reviseJoin(esModel, "por", "que", beforePrevious = "y", inQuestion = false))
         assertNull(repair.reviseJoin(esModel, "por", "que", beforePrevious = null, inQuestion = true))
         assertNull(repair.reviseJoin(esModel, "por", "que", beforePrevious = "dime", inQuestion = false))
         // Protects real bigrams

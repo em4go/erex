@@ -84,6 +84,10 @@ internal class RetroactiveRepair {
             "explica", "explico", "explicar", "explicó", "entiende", "entiendo", "entender",
             "imagina", "imagino", "imaginar", "averigua", "averiguar", "ver", "mira",
         )
+        // Discourse/conjunction starters before an unpunctuated question ("y por que...", "pero por que...").
+        val SPANISH_POR_QUE_STARTERS = setOf(
+            "y", "o", "pero", "pues", "entonces", "oye", "hola", "bueno", "vale",
+        )
     }
 
     private val suppressed = ArrayDeque<Suppressed>()
@@ -316,10 +320,12 @@ internal class RetroactiveRepair {
         if (p in spanishShorthand || c in spanishShorthand) return null
         if (isSuppressed("es", "$p $c")) return null
 
-        // Special case: "por que" -> "porque" only when not in a direct/indirect question.
+        // Special case: "por que" -> "porque" only mid-sentence outside direct/indirect/unopened questions.
         if (p == "por" && c == "que") {
-            val prevVerb = beforePrevious?.lowercase(Locale.ROOT) in SPANISH_QUESTION_VERBS
-            return if (inQuestion || prevVerb) null else "porque"
+            val prevLower = beforePrevious?.lowercase(Locale.ROOT)
+            val keepSplit = prevLower == null || inQuestion ||
+                prevLower in SPANISH_QUESTION_VERBS || prevLower in SPANISH_POR_QUE_STARTERS
+            return if (keepSplit) null else "porque"
         }
 
         val combined = p + c

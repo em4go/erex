@@ -34,6 +34,8 @@ class SpanishQuestionMarksTest {
 
     @Test fun placesMarkAfterVocativeCommaAndRespectsSentenceStart() {
         assertEquals("Oye, ¿cómo estás?", apply("Oye, como estás", '?'))
+        assertEquals("Oye, ¿por qué no vienes?", apply("Oye, por que no vienes", '?'))
+        assertEquals("Oye, ¿por qué no vienes?", apply("Oye, porque no vienes", '?'))
         assertEquals("Hola, ¿vienes mañana?", apply("Hola, vienes mañana", '?'))
         assertEquals("Por cierto, ¿dónde quedamos?", apply("Por cierto, donde quedamos", '?'))
         assertEquals("Todo bien. ¿Y tú?", apply("Todo bien. Y tú", '?'))
