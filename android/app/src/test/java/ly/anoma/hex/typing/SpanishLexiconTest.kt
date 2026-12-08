@@ -29,7 +29,7 @@ class SpanishLexiconTest {
             assertTrue("$name is not a listed word", model.validLiteral(name))
             assertEquals("$name should be held at 94", 94, model.capitals?.percent(name))
         }
-        assertEquals(200_000, model.size)
+        assertEquals(150_000, model.size)
     }
 
     @Test fun retiredAccentsLeaveTheModelAndStayListed() {
