@@ -143,7 +143,7 @@ internal object SpanishQuestionMarks {
         return i
     }
 
-    private fun accentInterrogative(clause: String, mark: Char): String {
+    internal fun accentInterrogative(clause: String, mark: Char): String {
         val w1Range = wordRange(clause, 0) ?: return clause
         val w1 = clause.substring(w1Range)
         val w1Lower = w1.lowercase(Locale.ROOT)

@@ -22,7 +22,7 @@ internal class Capitals(private val data: ByteBuffer) {
 }
 
 /** The model's words that have a spelling of their own (`<lang>.spellings`, beside the model, written by
- * `benchmark/typing/build-typing-model.py`): one `word<TAB>Spelling` line per lowercase word, sorted
+ * `benchmark/typing/build-typing-model.py` for English and `build-spellings.py` for Spanish): one `word<TAB>Spelling` line per lowercase word, sorted
  * as `.capitals` is and searched in place the same way ("chatgpt" -> "ChatGPT", "figma" -> "Figma"). */
 internal class Spellings(private val data: ByteBuffer) {
     /** `word`'s spelling, `word` lowercase, or null when the list doesn't have it. */

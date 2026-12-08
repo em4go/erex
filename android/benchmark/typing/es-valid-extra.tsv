@@ -1,0 +1,63 @@
+# word<TAB>cost in eighths of a nat for es.valid (Phase A: typed and kept, not yet model words).
+# Enclitics, everyday verb forms and diminutives. Names are added by build-valid-words.py from
+# the Leipzig counts; this file holds none. Written for Hex; not copied from any corpus,
+# dictionary or other keyboard. Spain forms (sentaos, callaos...) rather than voseo, which this
+# keyboard does not prioritise.
+vámonos	90
+mándaselo	95
+devuélvemelo	100
+llévatelo	100
+tráemelo	100
+sírvetelo	105
+apúntalo	95
+recuérdamelo	100
+démosle	95
+indíquemelo	105
+ciérrale	105
+mantenedla	110
+exagerarlo	105
+exiliarme	110
+revolverla	110
+tómatelo	100
+sentaos	95
+callaos	100
+levantaos	100
+acostaos	105
+vestíos	105
+poneos	100
+sacaos	105
+quedaos	100
+marchaos	105
+lavaos	105
+peinaos	105
+soluciono	95
+solucionas	100
+solucioné	100
+solucionaré	105
+actualizo	90
+actualizas	100
+actualicé	100
+actualizaré	105
+programé	105
+programaré	105
+descargaré	105
+comerías	105
+apagaste	105
+recargues	105
+aparqué	105
+estacionando	105
+tartamudeas	110
+ratoncito	100
+gatito	100
+cafecito	100
+tantito	105
+grandecito	110
+viejito	105
+solito	105
+todito	105
+mismito	110
+fresquitos	110
+nuevito	110
+finde	100
+porfa	100
+teletrabajar	105

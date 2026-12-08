@@ -11,6 +11,10 @@ Polish has no Google Books counts: its counts come from ParlaMint 5.0's Polish t
 4.0, the corpus build-typing-model.py pl checks marks against), which keep case, leaving out each
 sentence's first word, which any word can start. A word PoliMorf (BSD 2-Clause) lists in lowercase
 is an ordinary word, held at 94% as SCOWL's are in English ("tom" is a volume, "Tom" a name).
+Spanish also counts the 2021-2024 Leipzig news (spanish_news.py, CC BY 4.0 downloads): a model
+word keeps the books' share (a B1 name uses its news share), a book name keeps its entry and takes
+the higher of its books' and news' share, and a news-only name joins when the news capitalises it
+at least 90% of the time in at least 100 non-sentence-initial uses on 10 sites.
 Portuguese has no Google Books counts either: its case counts are the Brazilian news and parliament
 build-layout-model.py pt counts (WORKDIR is its SOURCE_CACHE), each sentence's first word left out,
 and it holds words as French and Italian do, with Hex's own chat words (pt-extra-words.tsv) held too.
@@ -39,6 +43,7 @@ commoner model word is held, so "ecole" isn't written "Ecole" (books drop accent
 "Ecole" is "école").
 """
 import hashlib, math, multiprocessing, os, re, struct, subprocess, sys, tarfile, unicodedata
+import spanish_news
 
 BASE = "https://storage.googleapis.com/books/ngrams/books/20200217"
 FILES = {"en": ("eng", 24), "es": ("spa", 3), "de": ("ger", 8), "fr": ("fre", 6), "it": ("ita", 2)}
@@ -228,14 +233,135 @@ def merged_counts(lang, work):
     return merged
 
 
+def spanish_rows(merged, work, unigram, pair, lowercase, skip=(), names=()):
+    """Spanish capitals from the books' counts plus the 2021-2024 news' case counts.
+
+    A model word keeps the books-only rule (at least half its uses capitalised; held at 94 unless
+    the books write it capitalised at least 98% of the time), except a B1 name from the names file
+    or es-keep-names.tsv, which uses its news share even when the books only have its lowercase form.
+    The news never re-cases an ordinary word the books write in lowercase ("asad" is an imperative
+    and a name; its 94% stays 94%).
+    A word outside the model is a name when the books' rule holds (90%, one per million book uses),
+    keeping its entry and taking the higher of its books' and news' share, or when the news
+    capitalises it at least 90% of the time in at least 100 non-sentence-initial uses on at least
+    10 sites (a news-only name uses the news' share). A plain news name whose accented form
+    is a model word is left out ("darias" beside "darías", "dragon" beside "dragón"), so the model's
+    accented word still wins. Hex's own spellings and extras are held at 94, so "whatsapp" is never
+    written "Whatsapp" by the capitals rule; its es.spellings line writes it. Names in skip
+    (brands, English headline words, foreign variants) get no entry at all.
+    """
+    book_low, book_cap, book_corpus = {}, {}, 0
+    for line in open(merged, encoding="utf-8"):
+        key, lo, ca = line.rstrip("\n").split("\t")
+        lo, ca = int(lo), int(ca)
+        book_low[key], book_cap[key] = lo, ca
+        book_corpus += lo + ca
+    news = spanish_news.counts(work)
+    news_total = sum(v[0] for v in news.values())
+    def folded(w):
+        return "".join(c for c in unicodedata.normalize("NFD", w) if not unicodedata.combining(c))
+    accented_model = {folded(w) for w in unigram if w != folded(w)}
+    rows = []
+    for key in set(book_low) | set(book_cap) | set(news):
+        if key in skip:
+            continue
+        blo, bca = book_low.get(key, 0), book_cap.get(key, 0)
+        nlo, nca = (news[key][1], news[key][2]) if key in news else (0, 0)
+        if key in unigram:
+            lo, ca = blo, bca
+            total = lo + ca
+            if len(key) < 2:
+                continue
+            if total < MIN_TOTAL:
+                # A name that entered the model from the news has no book counts; its caps
+                # come from the news' name rule. Other new model words need no caps entry.
+                ntotal = nlo + nca
+                nshare = (200 * nca + ntotal) // (2 * ntotal) if ntotal else 0
+                if not (nca >= 100 and nshare >= NAME_SHARE and news[key][4] >= 10):
+                    continue
+                share = nshare
+            else:
+                share = (200 * ca + total) // (2 * total)
+                ntotal = nlo + nca
+                nshare = (200 * nca + ntotal) // (2 * ntotal) if ntotal else 0
+                # A B1 name enters the model from the news; the books may only have its
+                # lowercase form, so its news share decides its capital, not the books' share.
+                if key in names and key in news and nca >= 100 and nshare >= NAME_SHARE and news[key][4] >= 10:
+                    share = nshare
+                else:
+                    if share < SOMETIMES:
+                        # A keep/B1 name the books write mostly in lowercase still becomes a
+                        # listed name, held below auto-capitalisation ("irán" beside "irán").
+                        if key in names:
+                            share = HELD
+                        else:
+                            continue
+                    if share < MODEL_ALWAYS["es"]:
+                        share = min(share, HELD)
+        else:
+            btotal = blo + bca
+            ntotal = nlo + nca
+            total = btotal + ntotal
+            if len(key) < 2 or total < MIN_TOTAL:
+                continue
+            bshare = (200 * bca + btotal) // (2 * btotal) if btotal else 0
+            nshare = (200 * nca + ntotal) // (2 * ntotal) if ntotal else 0
+            book_name = (len(key) >= 3 and bshare >= NAME_SHARE
+                         and btotal * 1_000_000 >= NAME_PER_MILLION * book_corpus)
+            news_name = (len(key) >= 3 and nca >= 100 and nshare >= NAME_SHARE
+                         and news[key][4] >= 10)
+            if not (book_name or news_name):
+                continue
+            if key == folded(key) and key in accented_model:
+                continue
+            if btotal:
+                if joined(key, btotal / book_corpus, unigram, pair):
+                    continue
+            elif joined(key, total / (book_corpus + news_total), unigram, pair):
+                continue
+            share = max(bshare, nshare) if (book_name and news_name) else nshare if news_name else bshare
+        if key in lowercase:
+            share = min(share, HELD)
+        rows.append((key, share))
+    return rows
+
+
 def main():
     lang, model, work, output = sys.argv[1:5]
+    names = set()
+    if lang == "es":
+        here = os.path.dirname(os.path.abspath(__file__))
+        names = {line.strip().split("\t")[0] for line in open(os.path.join(here, "es-keep-names.tsv"), encoding="utf-8")
+                 if line.strip() and not line.startswith("#")}
+        names_path = model + ".names.tsv"
+        if os.path.exists(names_path):
+            names |= {line.split("\t")[0].strip() for line in open(names_path, encoding="utf-8")
+                      if line.strip() and not line.startswith("#")}
     lowercase = scowl_lowercase(sys.argv[5]) if lang == "en" else polimorf_lowercase(sys.argv[6]) if lang == "pl" else set()
     if lang in ("en", "pt"):
         # Hex's own chat and tech words (en-extra-words.tsv, which build-typing-model.py adds to the
         # model) are lowercase words: "plz" and "okie", capitalised in books, are held too.
         extra = os.path.join(os.path.dirname(os.path.abspath(__file__)), lang + "-extra-words.tsv")
         lowercase |= {line.split("\t")[0] for line in open(extra, encoding="utf-8") if line.strip() and not line.startswith("#")}
+    skip = set()
+    if lang == "es":
+        # Held at 94: Hex's spellings ("whatsapp" -> "WhatsApp"), the validity extras, common
+        # words the news only names inside English titles ("new", "bank", "white", "filarmónica"),
+        # and the model's common readings of country/place names.
+        lowercase |= set(spanish_news.extra_words()) | set(spanish_news.spelling_words())
+        lowercase |= {"filarmónica", "new", "bank", "white"}
+        here = os.path.dirname(os.path.abspath(__file__))
+        for line in open(os.path.join(here, "es-name-common.tsv"), encoding="utf-8"):
+            if line.strip() and not line.startswith("#"):
+                lowercase.add(line.strip().split("\t")[0])
+        # No caps entry for brands, English headline words and plain spellings that compete with
+        # an accented model word. Countries and institutions live in caps/valid, not the model.
+        caps_ok = {"qatar", "manchester", "oscar", "martin", "christian",
+                   "generalitat", "comunitat", "xunta"}
+        for line in open(os.path.join(here, "es-name-exclude.tsv"), encoding="utf-8"):
+            if line.strip() and not line.startswith("#"):
+                skip.add(line.strip().split("\t")[0])
+        skip -= caps_ok
     merged = merged_counts(lang, work)
     unigram, pair = model_words(model)
     words = set(unigram)
@@ -271,6 +397,12 @@ def main():
         if key in lowercase or key in accented_twin:
             share = min(share, HELD)
         rows.append((key, share))
+    if lang == "es":
+        rows = spanish_rows(merged, work, unigram, pair, lowercase, skip, names)
+        have = {w for w, _ in rows}
+        for extra in (("áfrica", 100),):
+            if extra[0] not in have:
+                rows.append(extra)
     rows.sort(key=lambda r: r[0].encode("utf-8"))
     data = "".join(f"{k}\t{p}\n" for k, p in rows).encode("utf-8")
     open(output, "wb").write(data)

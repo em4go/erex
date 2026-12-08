@@ -4,6 +4,7 @@ import java.io.File
 import ly.anoma.hex.keyboard.KeyboardLetters
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -56,9 +57,42 @@ class SpanishIntelligenceTest {
         assertNull(w.type(grid, "jajaja").replacement())
         assertNull(w.type(grid, "porfa").replacement())
         assertNull(w.type(grid, "finde").replacement())
-        assertNull(w.type(grid, "bizum").replacement())
+        // Brands take their spelling from es.spellings; the shorthand no longer holds them.
+        assertEquals("Bizum", w.type(grid, "bizum").replacement())
+        assertEquals("WhatsApp", w.type(grid, "whatsapp").replacement())
+        assertEquals("TikTok", w.type(grid, "tiktok").replacement())
         // No identity entries in spanishFixes
         for ((k, v) in spanishFixes) assertFalse("Identity fix for $k", k == v)
+    }
+
+    /** A news name without its accent must not make the keyboard capitalise it over the model's
+     * accented word ("darias" beside "darías"); "asad" is an imperative, not the name Asad. */
+    @Test fun spanishCapitalisationGuardKeepsAccentedModelWords() {
+        val grid = esGrid()
+        val w = TypingWord(SpatialDecoder(esModel), spatial = true)
+        val wants = mapOf("darias" to "darías", "conte" to "conté", "mori" to "morí",
+            "rei" to "reí", "dean" to "deán", "dragon" to "dragón",
+            "guardian" to "guardián", "mali" to "malí")
+        for ((typed, want) in wants) assertEquals(want, w.type(grid, typed).replacement())
+        assertNull(w.type(grid, "asad").replacement())
+        for (typed in listOf("falcon", "inter")) {
+            assertNotEquals(typed.replaceFirstChar { it.uppercase() }, w.type(grid, typed).replacement())
+        }
+    }
+
+    /** B1 puts the accented names in the model, so typing the plain form restores the accent and
+     * capital instead of only capitalising the plain spelling. */
+    @Test fun accentedModelNamesRestoreTheirAccent() {
+        val grid = esGrid()
+        val w = TypingWord(SpatialDecoder(esModel), spatial = true)
+        // "tomas"/"tomás" stay ambiguous: the verb is a model word too.
+        for ((typed, want) in mapOf("mexico" to "México", "bogota" to "Bogotá",
+            "medellin" to "Medellín", "jose" to "José",
+            "lopez" to "López", "america" to "América", "alvarez" to "Álvarez",
+            "oscar" to "Óscar", "abalos" to "Ábalos", "angela" to "Ángela",
+            "avila" to "Ávila", "alex" to "Álex")) {
+            assertEquals(want, w.type(grid, typed).replacement())
+        }
     }
 
     @Test fun startsSentenceHandlesSpanishInvertedPunctuation() {

@@ -445,13 +445,13 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         if (token.firstOrNull()?.isUpperCase() == true && s.drop(1).none { it.isUpperCase() })
             s.replaceFirstChar { it.uppercase(Locale.ROOT) }
         else s
-    /** What space puts in place of the word alone, or null. */
-    fun replacement(): String? {
-        val fix = withCapitals() ?: return null
+    /** What [ending] (space or a closing mark) puts in place of the word alone, or null. */
+    fun replacement(ending: Char = ' '): String? {
+        val fix = withCapitals(ending) ?: return null
         if (addsCapitals || token.any { it.isUpperCase() } || decoder.personal?.owns(fix) == true) return fix
         return fix.lowercase(Locale.ROOT).takeIf { it != token }
     }
-    private fun withCapitals(): String? {
+    private fun withCapitals(ending: Char = ' '): String? {
         // A stand-in changes nothing on space or a mark: English's fixes and your own spellings alike wait
         // for a layout or a language with a model. Your shortcuts go in through textReplacement before it.
         if (standIn || token.isEmpty()) return null
@@ -459,18 +459,29 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         personal?.shortcut(lookup(token))?.let { return it }
         // Your own word: never corrected into another, and spelled your way ("github" -> "GitHub").
         personal?.index(lookup(token))?.takeIf { it >= 0 }?.let { return yours(personal.text(it)).takeIf { s -> s != token } }
-        if (literalOnly || blocked(token)) return null
         val lower = lookup(token.lowercase(Locale.ROOT))
         val allCaps = token.length >= 2 && token.all { it.isUpperCase() }
+        if (literalOnly) {
+            if (!allCaps && model.language == "es" && lower == "tí" && !blocked(token)) {
+                return spanishFixes["tí"]?.takeUnless(::blocked)?.let(::cased)
+            }
+            // A held accent is an explicit spelling, not a reason to lose the name's capital:
+            // "josé" at a sentence's start becomes "José", "tomás" "Tomás".
+            return if (model.language == "es") capitalised(token)?.takeIf { it != token } else null
+        }
+        if (blocked(token)) return null
         if (token.drop(1).any { it.isUpperCase() } && !allCaps) return null
         if (model.language == "en" && lower in shorthand) return null
         if (model.language == "es" && lower in spanishShorthand) return null
+        if (model.language == "es" && !allCaps) {
+            SpanishGrammar.fixCurrent(token, before, ending, model)?.takeUnless(::blocked)?.let { return it }
+        }
         // A word the same letters spell with an apostrophe or an accent, or one that sounds alike,
         // chosen by the word before when it says so clearly ("yes id" -> "yes I'd", "the id" stays).
         if (!allCaps && '\'' !in token && '\u2019' !in token) ContextWords.choice(
             model, token, previousText, null, sentenceStart,
             neural = neuralLanguage, sentenceContext = NeuralContext.words(before),
-        )?.takeUnless(::blocked)?.let { return it }
+        )?.takeUnless(::blocked)?.let { return capitalised(it) ?: it }
         if (model.language == "en") {
             englishFixes[lower]?.takeUnless(::blocked)?.let { return if (allCaps) {
                 if (token.length >= 3) it.uppercase(Locale.ROOT) else null
@@ -479,7 +490,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         if (model.language == "es") {
             spanishFixes[lower]?.takeUnless(::blocked)?.let { return if (allCaps) {
                 if (token.length >= 3) it.uppercase(Locale.ROOT) else null
-            } else cased(it) }
+            } else capitalised(it) ?: cased(it) }
             if ((model.index(lower) < 0 && !model.known(lower)) || lower == "osea") {
                 spanishSplits[lower]?.takeUnless(::blocked)?.let { return if (allCaps) {
                     if (token.length >= 3) it.uppercase(Locale.ROOT) else null
@@ -487,7 +498,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
             }
             SpanishEnclitics.fix(lower, model)?.takeUnless(::blocked)?.let { return if (allCaps) {
                 if (token.length >= 3) it.uppercase(Locale.ROOT) else null
-            } else cased(it) }
+            } else capitalised(it) ?: cased(it) }
         }
         // Labs › Keyboard › Bilingual English: when a word is not in the primary model's core vocabulary,
         // recognize English words (leave them uncorrected, keep their casing) and apply English fixes.
@@ -644,7 +655,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         }
         var swipeRepairApplied = false
         if (result == null) {
-            val fix = replacement()?.takeUnless { blocked(token, commit(it)) }
+            val fix = replacement(ending)?.takeUnless { blocked(token, commit(it)) }
             val now = fix ?: token
             // Retroactive merge of accidentally split Spanish words (e.g. "tam bien" -> "también").
             val joinedSpan = if (fix == null && model.language == "es" && word != null &&
@@ -722,18 +733,29 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         // Typed in capitals, left alone; one capital letter is a sentence's start ("E andato" -> "È andato").
         if (text.length >= 2 && text == text.uppercase() && text != text.lowercase() && !key.startsWith("I'")) return null
         val rest = before.dropLast(text.length + 1)
-        val prev = previousWord(rest).takeIf { it.isNotEmpty() }
-        val contextChoice = if (ContextWords.decides(model.language))
-            ContextWords.choice(model, key, prev, next.substringBefore(' ').lowercase(), startsSentence(rest))
+        val (prev2, prev) = previousTwoWords(rest)
+        val nextWord = next.substringBefore(' ')
+        val grammarChoice = if (model.language == "es")
+            SpanishGrammar.revisePrevious(text, prev, prev2, nextWord, startsSentence(rest), model)
         else null
-        val snapshotChoice = if (contextChoice == null && snapshot != null && policy != null && snapshot.before == rest)
+        val protectedByGrammar = model.language == "es" && SpanishGrammar.protects(text, rest, model)
+        if (grammarChoice == null && protectedByGrammar) return null
+        val contextChoice = if (grammarChoice == null && ContextWords.decides(model.language))
+            ContextWords.choice(model, key, prev, nextWord.lowercase(), startsSentence(rest))
+        else null
+        val snapshotChoice = if (grammarChoice == null && contextChoice == null && snapshot != null && policy != null && snapshot.before == rest)
             repairMemory?.revise(snapshot, next, policy, decoder, neuralLanguage, suggestSwearWords)?.to
         else null
-        val fromSnapshot = contextChoice == null && snapshotChoice != null
-        val choice = contextChoice ?: snapshotChoice ?: return null
-        if (model.neverSuggest.blocks(choice.lowercase(), suggestSwearWords, model.context(prev.orEmpty()))) return null
-        val word = if (addsCapitals || text.first().isUpperCase()) choice
-        else choice.lowercase().takeIf { it != key } ?: return null
+        val fromSnapshot = grammarChoice == null && contextChoice == null && snapshotChoice != null
+        val choice = grammarChoice ?: contextChoice ?: snapshotChoice ?: return null
+        if (choice.lowercase().split(' ').any {
+                model.neverSuggest.blocks(it, suggestSwearWords, model.context(prev.orEmpty()))
+            }) return null
+        val word = when {
+            grammarChoice != null -> choice
+            addsCapitals || text.first().isUpperCase() -> choice
+            else -> choice.lowercase().takeIf { it != key } ?: return null
+        }
         return Revised(word, fromSnapshot)
     }
 

@@ -23,6 +23,7 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
     private val chars = CharArray(alphabet + 1)
     val bases = IntArray(alphabet + 1)
     private val codes = HashMap<Char, Int>()
+    private val variants: Array<IntArray>
     private val starts = 28 + 8 * alphabet
     private val uni = starts + 4 * (words + 1)
     private val rows = (uni + words + 3) and -4
@@ -43,6 +44,18 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
             val code = u8(p + 4)
             require(code in 1..alphabet && u8(p + 5) in 1..alphabet && int(p) in 1..65535)
             chars[code] = int(p).toChar(); codes[chars[code]] = code; bases[code] = u8(p + 5)
+        }
+        val byBase = Array(alphabet + 1) { ArrayList<Int>(2) }
+        for (c in 1..alphabet) {
+            val b = bases[c]
+            if (c == b) byBase[b].add(0, c) else byBase[b].add(c)
+        }
+        variants = Array(alphabet + 1) { c ->
+            when {
+                c == 0 -> IntArray(0)
+                bases[c] == c -> byBase[c].toIntArray()
+                else -> intArrayOf(c)
+            }
         }
     }
     private fun start(word: Int) = int(starts + 4 * word)
@@ -139,38 +152,40 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
     }
     /** The two likeliest words that complete a 1–3 letter `prefix` after `previous` (a word index, or
      * -1), by the word pairs with the unigram backoff, at most 8 letters longer (iOS
-     * TypingDecoderModel.completions(of:after:), #2125). Walks only the prefix's range and the previous
+     * TypingDecoderModel.completions(of:after:), #2125). Walks only the prefix's ranges and the previous
      * word's pair row, which share their sort order. */
     fun completionsAfter(prefix: String, previous: Int, swears: Boolean): IntArray {
         if (prefix.length !in 1..3) return IntArray(0)
-        val r = range(prefix)
-        if (r == 0L) return IntArray(0)
-        val lo = (r ushr 32).toInt(); val hi = r.toInt()
-        var link = 0; var end = 0
-        if (previous >= 0) {
-            link = int(rows + 4 * previous); end = int(rows + 4 * (previous + 1))
-            var upper = end
-            while (link < upper) {
-                val mid = (link + upper) ushr 1
-                if (int(seconds + 4 * mid) < lo) link = mid + 1 else upper = mid
-            }
-        }
+        val ranges = foldedRanges(prefix)
+        if (ranges.isEmpty()) return IntArray(0)
+        val end = if (previous >= 0) int(rows + 4 * (previous + 1)) else 0
+        var link = if (previous >= 0) int(rows + 4 * previous) else 0
         val context = neverSuggest.restrictedContext(previous)
         val best = IntArray(2) { -1 }; val ranks = IntArray(2) { Int.MAX_VALUE }
-        var next = if (link < end) int(seconds + 4 * link) else hi
-        for (i in lo until hi) {
-            val unigram = u8(uni + i)
-            var cost = unigram + 7 // 0.92 nats of unigram backoff, in eighths of a nat.
-            if (i == next) {
-                cost = minOf(cost, u8(bi + link))
-                link++
-                next = if (link < end) int(seconds + 4 * link) else hi
+        for (r in ranges) {
+            val lo = (r ushr 32).toInt(); val hi = r.toInt()
+            if (previous >= 0 && link < end) {
+                var upper = end
+                while (link < upper) {
+                    val mid = (link + upper) ushr 1
+                    if (int(seconds + 4 * mid) < lo) link = mid + 1 else upper = mid
+                }
             }
-            val rank = cost * 256 + unigram
-            if (length(i) <= prefix.length || length(i) > prefix.length + 8 || rank >= ranks[1]) continue
-            if (neverSuggest.blocks(i, swears, context)) continue
-            if (rank < ranks[0]) { best[1] = best[0]; ranks[1] = ranks[0]; best[0] = i; ranks[0] = rank }
-            else { best[1] = i; ranks[1] = rank }
+            var next = if (previous >= 0 && link < end) int(seconds + 4 * link) else hi
+            for (i in lo until hi) {
+                val unigram = u8(uni + i)
+                var cost = unigram + 7 // 0.92 nats of unigram backoff, in eighths of a nat.
+                if (i == next) {
+                    cost = minOf(cost, u8(bi + link))
+                    link++
+                    next = if (previous >= 0 && link < end) int(seconds + 4 * link) else hi
+                }
+                val rank = cost * 256 + unigram
+                if (length(i) <= prefix.length || length(i) > prefix.length + 8 || rank >= ranks[1]) continue
+                if (neverSuggest.blocks(i, swears, context)) continue
+                if (rank < ranks[0]) { best[1] = best[0]; ranks[1] = ranks[0]; best[0] = i; ranks[0] = rank }
+                else { best[1] = i; ranks[1] = rank }
+            }
         }
         return best.filter { it >= 0 }.toIntArray()
     }
@@ -184,21 +199,59 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
     fun continuations(prefix: String): DoubleArray? {
         if (prefix.isEmpty()) wordStart?.let { return it }
         lastContinuation?.let { if (it.first == prefix) return it.second }
-        val r = range(prefix)
-        val mass = if (r == 0L) null else {
+        val ranges = if (prefix.isEmpty()) longArrayOf(words.toLong()) else foldedRanges(prefix)
+        val mass = if (ranges.isEmpty()) null else {
             val depth = prefix.length
             val out = DoubleArray(alphabet + 1)
             var any = false
-            for (i in (r ushr 32).toInt() until r.toInt()) {
-                val code = byte(i, depth)
-                if (code <= 0 || code == apostrophe) continue
-                out[code] += frequency[u8(uni + i)]
-                any = true
+            for (r in ranges) {
+                for (i in (r ushr 32).toInt() until r.toInt()) {
+                    val code = byte(i, depth)
+                    if (code <= 0 || code == apostrophe) continue
+                    out[code] += frequency[u8(uni + i)]
+                    any = true
+                }
             }
             out.takeIf { any }
         }
         if (prefix.isEmpty()) wordStart = mass else lastContinuation = prefix to mass
         return mass
+    }
+    internal fun foldedRanges(prefix: String, lexicon: Lexicon = this, maxFolds: Int = 2): LongArray {
+        if (prefix.isEmpty()) return if (lexicon.size == 0) LongArray(0) else longArrayOf(lexicon.size.toLong())
+        val n = prefix.length
+        val prefixCodes = IntArray(n)
+        var hasVariants = false
+        for (i in 0 until n) {
+            val c = code(prefix[i])
+            if (c == 0) return LongArray(0)
+            prefixCodes[i] = c
+            if (variants[c].size > 1) hasVariants = true
+        }
+        if (lexicon === this && !hasVariants) {
+            val r = range(prefix)
+            return if (r == 0L) LongArray(0) else longArrayOf(r)
+        }
+        val out = ArrayList<Long>(8)
+        fun dfs(lo: Int, hi: Int, depth: Int, folds: Int) {
+            if (out.size >= MAX_FOLDED_RANGES) return
+            if (depth == n) {
+                out.add((lo.toLong() shl 32) or hi.toLong())
+                return
+            }
+            val c = prefixCodes[depth]
+            for (v in variants[c]) {
+                val nextFolds = if (v == c) folds else folds + 1
+                if (nextFolds > maxFolds) continue
+                val packed = lexicon.child(lo, hi, depth, v)
+                if (packed == 0L) continue
+                dfs((packed ushr 32).toInt(), packed.toInt(), depth + 1, nextFolds)
+                if (out.size >= MAX_FOLDED_RANGES) return
+            }
+        }
+        dfs(0, lexicon.size, 0, 0)
+        if (out.size > 1) out.sortBy { (it ushr 32).toInt() }
+        return out.toLongArray()
     }
     private fun range(prefix: String): Long {
         var a = 0; var b = words
@@ -262,15 +315,17 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
         return prefixCache.getOrPut(key) { rankCompletions(key) }
     }
     private fun rankCompletions(key: Prefix): IntArray {
-        val r = range(key.text)
+        val ranges = foldedRanges(key.text)
         val best = IntArray(3) { -1 }
-        for (word in (r ushr 32).toInt() until r.toInt()) {
-            if (neverSuggest.blocks(word, key.swears, key.context)) continue
-            val f = frequencyCost(word)
-            for (i in best.indices) {
-                if (best[i] == -1 || f < frequencyCost(best[i])) {
-                    for (j in best.lastIndex downTo i+1) best[j] = best[j-1]
-                    best[i] = word; break
+        for (r in ranges) {
+            for (word in (r ushr 32).toInt() until r.toInt()) {
+                if (neverSuggest.blocks(word, key.swears, key.context)) continue
+                val f = frequencyCost(word)
+                for (i in best.indices) {
+                    if (best[i] == -1 || f < frequencyCost(best[i])) {
+                        for (j in best.lastIndex downTo i + 1) best[j] = best[j - 1]
+                        best[i] = word; break
+                    }
                 }
             }
         }
@@ -279,6 +334,7 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
     }
     companion object {
         private const val UNCOUNTED = 256
+        private const val MAX_FOLDED_RANGES = 32
         private val sharedAssets = HashMap<String, TypingModel>()
         /** Process-shared read-only asset model, so the keyboard and SpeechModel share one mapping of en.hextm. */
         @Synchronized fun sharedAsset(assets: AssetManager, language: String): TypingModel =

@@ -223,7 +223,7 @@ class NeverSuggestTest {
     @Test fun anAccentedLetterAlsoComesFromItsBaseKey() {
         val es = layout("es")
         val w = word("es")
-        for ((typed, fixed) in listOf("esta" to null, "aqui" to "aquí", "manana" to "mañana")) {
+        for ((typed, fixed) in listOf("esta" to "esta", "aqui" to "aquí", "manana" to "mañana")) {
             w.reset("")
             for (c in typed) w.tap(es, c)
             assertEquals(typed, fixed, w.replacement())
@@ -362,9 +362,9 @@ class NeverSuggestTest {
         val g = layout("en")
         assertEquals("see Mary on Monday in Boston ", word().typed(g, "see mary on monday in boston "))
         assertEquals("we stood united in china ", word().typed(g, "we stood united in china "))
-        // A name outside the Spanish model is a word as typed, not a typo ("tom" stays, not "toma").
+        // A name outside the Spanish model takes its capital, not a typo ("tom" -> "Tom", not "toma").
         val es = layout("es")
-        assertEquals("vi a tom ayer ", word("es").typed(es, "vi a tom ayer "))
+        assertEquals("vi a Tom ayer ", word("es").typed(es, "vi a tom ayer "))
         assertEquals("con Mary en Madrid ", word("es").typed(es, "con mary en madrid "))
     }
 
@@ -578,7 +578,7 @@ class NeverSuggestTest {
     // as a commoner word, or words run together, without its list. A model word typed without its
     // accent still gets it.
     @Test fun rareWordsTheBooksUseAreKept() {
-        for ((lang, typed) in listOf("es" to "caminad", "es" to "vanesa", "it" to "scherzate", "it" to "antidepressivo",
+        for ((lang, typed) in listOf("es" to "caminad", "es" to "pucho", "it" to "scherzate", "it" to "antidepressivo",
             "de" to "analysiere", "de" to "handelst", "nb" to "navar", "nb" to "støyet")) {
             val w = word(lang)
             w.reset("")

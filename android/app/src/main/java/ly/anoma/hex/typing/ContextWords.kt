@@ -38,7 +38,7 @@ internal object ContextWords {
             listOf("el", "él"), listOf("tu", "tú"), listOf("mi", "mí"), listOf("si", "sí"),
             listOf("se", "sé"), listOf("te", "té"), listOf("de", "dé"), listOf("mas", "más"), listOf("aun", "aún"),
             // Demonstratives vs estar
-            listOf("esta", "está"), listOf("estas", "estás"), listOf("este", "esté"), listOf("estes", "estés"),
+            listOf("esta", "está"), listOf("estas", "estás"), listOf("este", "esté"), listOf("estos", "estés"),
             // Interrogatives / exclamatives
             listOf("que", "qué"), listOf("como", "cómo"), listOf("cuando", "cuándo"), listOf("donde", "dónde"),
             listOf("quien", "quién"), listOf("quienes", "quiénes"), listOf("cual", "cuál"), listOf("cuales", "cuáles"),
@@ -47,9 +47,9 @@ internal object ContextWords {
             listOf("hablo", "habló"), listOf("paso", "pasó"), listOf("llego", "llegó"), listOf("llamo", "llamó"),
             listOf("termino", "término", "terminó"), listOf("cambio", "cambió"), listOf("trabajo", "trabajó"),
             listOf("estudio", "estudió"), listOf("dejo", "dejó"), listOf("tomo", "tomó"), listOf("espero", "esperó"),
-            listOf("necesito", "necesitó"), listOf("penso", "pensó"), listOf("empezo", "empezó"),
+            listOf("necesito", "necesitó"), listOf("pienso", "pensó"), listOf("empiezo", "empezó"),
             listOf("pregunto", "preguntó"), listOf("contesto", "contestó"), listOf("miro", "miró"),
-            listOf("pago", "pagó"), listOf("mando", "mandó"), listOf("envio", "envió"), listOf("bajo", "bajó"),
+            listOf("pago", "pagó"), listOf("mando", "mandó"), listOf("envío", "envió"), listOf("bajo", "bajó"),
             listOf("ayudo", "ayudó"), listOf("gusto", "gustó"), listOf("quedo", "quedó"), listOf("llevo", "llevó"),
             listOf("uso", "usó"), listOf("creo", "creó"), listOf("compro", "compró"), listOf("busco", "buscó"),
             listOf("falto", "faltó"), listOf("olvido", "olvidó"), listOf("gano", "ganó"), listOf("toco", "tocó"),
@@ -62,7 +62,7 @@ internal object ContextWords {
             listOf("canto", "cantó"), listOf("bailo", "bailó"), listOf("lloro", "lloró"), listOf("grito", "gritó"),
             listOf("aviso", "avisó"), listOf("reviso", "revisó"), listOf("regreso", "regresó"), listOf("saludo", "saludó"),
             listOf("acepto", "aceptó"), listOf("intento", "intentó"), listOf("invito", "invitó"), listOf("visito", "visitó"),
-            listOf("comento", "comentó"), listOf("presento", "presentó"), listOf("levanto", "levantó"), listOf("sento", "sentó"),
+            listOf("comento", "comentó"), listOf("presento", "presentó"), listOf("levanto", "levantó"), listOf("siento", "sentó"),
             listOf("explico", "explicó"), listOf("confirmo", "confirmó"), listOf("informo", "informó"), listOf("firmo", "firmó"),
             listOf("arreglo", "arregló"), listOf("bloqueo", "bloqueó"), listOf("fallo", "falló"), listOf("callo", "calló"),
             listOf("aprovecho", "aprovechó"), listOf("logro", "logró"), listOf("duro", "duró"), listOf("mejoro", "mejoró"),
@@ -72,6 +72,7 @@ internal object ContextWords {
             listOf("equivoco", "equivocó"), listOf("entero", "enteró"), listOf("retraso", "retrasó"), listOf("escapo", "escapó"),
             listOf("sabia", "sabía"), listOf("hacia", "hacía"), listOf("rio", "río"),
             listOf("papa", "papá"), listOf("mama", "mamá"), listOf("bebe", "bebé"), listOf("ingles", "inglés"),
+            listOf("tomas", "tomás"),
             listOf("publico", "público", "publicó"), listOf("numero", "número"), listOf("practica", "práctica"),
             listOf("practico", "práctico"), listOf("ultimo", "último"), listOf("critica", "crítica"),
             listOf("calculo", "cálculo"), listOf("titulo", "título"), listOf("articulo", "artículo"),
@@ -85,7 +86,21 @@ internal object ContextWords {
             listOf("hola", "ola"), listOf("vaya", "valla", "baya"), listOf("haya", "halla"),
             listOf("echo", "echó", "hecho"), listOf("tubo", "tuvo"), listOf("baca", "vaca"),
             listOf("grabar", "gravar"), listOf("raya", "ralla"), listOf("callo", "calló", "cayo", "cayó"),
-            listOf("porque", "porqué"), listOf("adonde", "adónde")),
+            listOf("porque", "porqué"), listOf("adonde", "adónde"),
+            // First person present vs preterite / noun: context decides, not SpanishFixes.
+            listOf("construyo", "construyó"), listOf("incluyo", "incluyó"),
+            listOf("autentico", "auténtico"), listOf("autentica", "auténtica"),
+            listOf("debito", "débito"), listOf("credito", "crédito"), listOf("creditos", "créditos"),
+            listOf("merito", "mérito"), listOf("triangulo", "triángulo"), listOf("angulo", "ángulo"),
+            listOf("angulos", "ángulos"), listOf("frio", "frío"), listOf("animo", "ánimo"),
+            listOf("tenia", "tenía"), listOf("tenias", "tenías"), listOf("venia", "venía"),
+            listOf("musculo", "músculo"), listOf("vehiculo", "vehículo"),
+            listOf("cronometro", "cronómetro"), listOf("kilometro", "kilómetro"),
+            listOf("ordeno", "ordenó"), listOf("trafico", "tráfico"),
+            listOf("soluciono", "solucionó"), listOf("actualizo", "actualizó"),
+            listOf("solucioné", "solucione"), listOf("actualicé", "actualice"),
+            listOf("programé", "programe"), listOf("aparqué", "aparque"),
+            listOf("ordenes", "órdenes")),
     )
     private val groupOf = groups.mapValues { (_, list) -> list.flatMap { group -> group.map { it.lowercase() to group } }.toMap() }
     // The pairs barely spell contractions (the books split "I'd" into "I" and "'d"), so a
@@ -118,15 +133,43 @@ internal object ContextWords {
     )
     private val esFirstPersonOrPresentCues = setOf("yo", "ahora", "siempre", "todavía", "todavia")
     private val esNounDeterminers = setOf(
-        "el", "un", "este", "ese", "aquel", "mi", "tu", "su", "otro", "buen", "mal", "primer", "último", "ultimo", "cada", "algún", "algun", "ningún", "ningun",
+        "el", "un", "este", "ese", "aquel", "mi", "tu", "su", "otro", "buen", "mal", "primer",
+        "último", "ultimo", "cada", "algún", "algun", "ningún", "ningun",
+    )
+    private val esPluralDeterminers = setOf(
+        "los", "las", "unos", "unas", "estos", "estas", "esos", "esas", "aquellos", "aquellas",
+        "otros", "otras", "muchos", "muchas", "pocos", "pocas", "algunos", "algunas", "ningunos",
+        "ningunas", "mis", "tus", "sus",
+    )
+    // Feminine and number-neutral determiners for the unaccented nouns and "las órdenes"; a
+    // masculine plural keeps the verb reading ("los ordenes" is "tú ordenes", "los tenias" is "tú tenías").
+    private val esFeminineDeterminers = setOf(
+        "la", "una", "esta", "esa", "aquella", "otra", "alguna", "ninguna", "las", "unas", "estas",
+        "esas", "aquellas", "otras", "muchas", "pocas", "algunas", "ningunas", "mis", "tus", "sus",
+    )
+    private val esPluralAccented = setOf("ordenes")
+    private val esAlwaysAccented = setOf("frio")
+    private val esMasculinePluralDeterminers = setOf(
+        "los", "unos", "estos", "esos", "aquellos", "otros", "muchos", "pocos", "algunos", "ningunos",
     )
     private val esVerbOnlyPreteriteCues = setOf("ya")
     // Words in -o/-ó pairs that are also common masculine nouns ("el paso", "un cambio", "mi trabajo", "el pago").
     private val esNounAmbiguousO = setOf(
-        "paso", "cambio", "trabajo", "estudio", "pago", "envio", "gusto", "uso", "olvido", "salto", "paro", "cerro",
+        "paso", "cambio", "trabajo", "estudio", "pago", "envío", "envio", "gusto", "uso", "olvido", "salto", "paro", "cerro",
         "canto", "desayuno", "aviso", "regreso", "saludo", "intento", "trato", "gasto", "arreglo", "bloqueo", "fallo",
         "callo", "robo", "retraso", "publico", "termino", "anuncio",
     )
+    // Unaccented nouns whose accented twin is the verb ("la tenia" the tapeworm, "la venia" leave).
+    private val esUnaccentedNouns = setOf("tenia", "tenias", "venia")
+    // First-person presents the model would otherwise read as an accented noun or preterite
+    // ("yo construyo" -> "construyó", "yo autentico" -> "auténtico").
+    private val esPresentKeeps = setOf("construyo", "incluyo", "autentico", "debito", "credito", "merito",
+        "triangulo", "angulo", "publico", "calculo", "practico", "animo", "termino", "musculo",
+        "vehiculo", "cronometro", "kilometro", "ordeno", "trafico", "soluciono", "actualizo")
+    // "mi amigo tomas" is the name; "tú tomas" is the verb. A name cue resolves the pair.
+    private val esNameCues = setOf("mi", "amigo", "amiga", "se", "llama", "llamaba", "don", "doña",
+        "san", "santo", "santa", "hermano", "hermana", "hijo", "hija", "primo", "prima",
+        "tío", "tía", "profesor", "profesora", "doctor", "doctora", "presidente", "presidenta")
     private val esImperfectVerbCues = setOf("yo", "no", "él", "ella", "usted", "ya", "se", "me", "te", "le", "nos", "qué", "que", "nadie", "alguien", "nunca", "siempre", "todavía", "todavia", "tampoco")
     private val esHaciaPrepositionNext = setOf(
         "el", "la", "los", "las", "un", "una", "arriba", "abajo", "delante", "atrás", "atras", "aquí", "aqui", "allí", "alli", "allá", "alla", "mí", "mi", "ti",
@@ -214,6 +257,26 @@ internal object ContextWords {
     ): String? {
         val lower = word.lowercase()
         val group = groupOf[model.language]?.get(lower) ?: return null
+        // Without either neighbouring word there is no evidence to change a valid spelling; keep
+        // the word as typed ("construyo", "tenia", "termino"). "frio" has no unaccented spelling.
+        if (model.language == "es" && previous == null && next == null && lower !in esAlwaysAccented) return word
+        val prev = previous?.lowercase()
+        if (model.language == "es" && prev != null) {
+            // "mi amigo tomas" is the name; "tú tomas" is the verb.
+            if (lower == "tomas" && prev in esNameCues) return "tomás"
+            // A correctly typed first-person present stays when the cue says present ("yo construyo",
+            // "yo autentico"); the model would otherwise prefer the accented preterite/noun.
+            if (lower in esPresentKeeps && prev in esFirstPersonOrPresentCues) return word
+            // A determiner and an unaccented noun stay ("la tenia", "las tenias", "la venia").
+            if (lower in esUnaccentedNouns && prev in esFeminineDeterminers) return word
+            // "orden" is feminine: "las ordenes" is the noun, "los ordenes" the verb (tú ordenes).
+            if (prev in esMasculinePluralDeterminers && lower == "ordenes") return word
+            // A feminine plural determiner and a plural noun take the accented noun ("las ordenes" -> "las órdenes").
+            if (prev in esFeminineDeterminers && lower in esPluralAccented) {
+                group.firstOrNull { it.lowercase() != lower && fold(it.lowercase()) == lower && it != fold(it) }
+                    ?.let { return it }
+            }
+        }
         val useNeural = neural != null && neural.language == model.language && next == null
         val neuralScores = if (useNeural) {
             val lps = neural!!.scoreWords(sentenceContext, group.map { it.lowercase() })
