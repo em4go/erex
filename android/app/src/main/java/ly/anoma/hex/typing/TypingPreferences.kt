@@ -275,6 +275,11 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var voiceBarFirst: Boolean
         get() = prefs.getBoolean(VOICE_BAR_FIRST, false)
         set(value) { prefs.edit().putBoolean(VOICE_BAR_FIRST, value).apply() }
+    /** Labs › Keyboard › Autocorrect in search bars: gentle autocorrection and accents in search fields
+     * (and omnibox queries until the text looks like a URL). Off by default. */
+    var searchAutocorrect: Boolean
+        get() = prefs.getBoolean(SEARCH_AUTOCORRECT, false)
+        set(value) { prefs.edit().putBoolean(SEARCH_AUTOCORRECT, value).apply() }
     /** Settings › Keyboard › Height: Normal until another step is chosen. */
     var height: KeyboardHeight
         get() = KeyboardHeight.of(prefs.getString(HEIGHT, null))
@@ -357,6 +362,7 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val VOICE_ONLY = "voiceOnly"
         const val VOICE_BAR_FROM_MENU = "voiceBarFromMenu"
         const val VOICE_BAR_FIRST = "voiceBarFirst"
+        const val SEARCH_AUTOCORRECT = "searchAutocorrect"
         const val HEIGHT = "keyboardHeight"
         const val HOLD_DELAY = "holdDelay"
         const val HEX_KEY_LEFT = "hexKeyLeft"

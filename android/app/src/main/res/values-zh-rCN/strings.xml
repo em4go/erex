@@ -255,6 +255,8 @@
     <string name="letter_spaces_detail">在空格键正上方点到的字母可当作漏按的空格，一个词中多次也可以</string>
     <string name="shifted_words">整个词偏了一个键</string>
     <string name="shifted_words_detail">整只手偏到旁边一个键打出的词，仍可识别为你想打的词</string>
+    <string name="search_autocorrect">在搜索栏中自动更正</string>
+    <string name="search_autocorrect_detail">在搜索框和浏览器地址栏中应用自动更正和重音符号，直到输入内容看起来像网址为止</string>
     <string name="adaptive_touch">自适应触控</string>
     <string name="adaptive_touch_detail">学习你点击每个按键的位置。内容只留在这台手机上，只保存平均位置，不保存你输入的内容。</string>
     <string name="adaptive_touch_learning">正在学习：已有 %1$d/%2$d 次轻点</string>

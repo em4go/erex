@@ -260,6 +260,8 @@
     <string name="letter_spaces_detail">Boşluk çubuğunun hemen üstünde basılan bir harf, bir kelimede birkaç kez bile, kaçırdığınız boşluk olabilir</string>
     <string name="shifted_words">Bir tuş kaymış kelimeler</string>
     <string name="shifted_words_detail">Eliniz bütün kelime boyunca bir tuş yana kaymışsa, kelime yine de demek istediğiniz şekilde okunabilir</string>
+    <string name="search_autocorrect">Arama çubuklarında otomatik düzeltme</string>
+    <string name="search_autocorrect_detail">Yazdıklarınız bir URL veya web adresi gibi görünene kadar arama alanlarında ve tarayıcı adres çubuklarında otomatik düzeltme ve aksanları uygular</string>
     <string name="adaptive_touch">Uyarlanabilir dokunma</string>
     <string name="adaptive_touch_detail">Her tuşa nereye dokunduğunuzu öğrenir. Bu telefonda kalır ve yazdıklarınızı değil, yalnızca ortalamaları saklar.</string>
     <string name="adaptive_touch_learning">Öğreniyor: %1$d / %2$d dokunma</string>

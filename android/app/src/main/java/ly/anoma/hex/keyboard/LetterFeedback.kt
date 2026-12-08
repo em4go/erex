@@ -67,7 +67,9 @@ internal class LetterFeedback(private val host: ViewGroup, private val paints: K
         index = (if (reverse) rows[0].lastIndex - default else default).coerceIn(0, rows[0].lastIndex)
         val columns = rows.maxOf { it.size }
         val edge = dp(4)
-        cell = if (hold) minOf(key.width.coerceIn(dp(28), dp(38)), (host.width - 2 * (edge + pad)) / columns) else key.width + dp(6)
+        val multiChar = rows.any { line -> line.any { it.length > 1 } }
+        val desiredCell = if (multiChar) dp(50) else key.width.coerceIn(dp(28), dp(38))
+        cell = if (hold) minOf(desiredCell, (host.width - 2 * (edge + pad)) / columns) else key.width + dp(6)
         val w = cell * columns + 2 * pad; val h = rowHeight * rows.size + 2 * pad
         left = (r.centerX() - pad - cell * index - cell / 2).coerceIn(edge, host.width - w - edge)
         val y = (r.top - h - dp(2)).coerceAtLeast(0)
@@ -80,7 +82,7 @@ internal class LetterFeedback(private val host: ViewGroup, private val paints: K
         for (line in rows.asReversed()) bar.addView(LinearLayout(context).apply {
             for (s in line) addView(TextView(context).apply {
                 text = s; gravity = Gravity.CENTER; setTextColor(paints.ink)
-                useInter(500); textSize = if (hold) 21f else 27f; includeFontPadding = false
+                useInter(500); textSize = if (!hold) 27f else if (multiChar) 15f else 21f; includeFontPadding = false
             }, LinearLayout.LayoutParams(cell, -1))
         }, LinearLayout.LayoutParams(-1, rowHeight))
         panel = bar; highlight()
@@ -225,8 +227,34 @@ internal class LetterFeedback(private val host: ViewGroup, private val paints: K
             listOf("·", "_", "&", "%", "\"", "+"))
         const val PERIOD_DEFAULT = 4
 
+        private val spanishPeriodHolds = listOf(
+            listOf("¿", "¡", "…", "!", ",", "?"),
+            listOf("-", ":", "@", "'", "/", ";"),
+            listOf("(", ")", "#", "%", "\"", "+"),
+        )
+
+        /** Period holds tailored to [language] (Spanish adds `¿`, `¡`, `…` on the primary row). */
+        fun periodHolds(language: String): List<List<String>> =
+            if (language == "es") spanishPeriodHolds else periodHolds
+
         /** SwiftKey layout's held period: one row, the period under the finger. A sideways flick picks at once. */
         val swiftKeyPeriodHolds = listOf(listOf("!", ",", ".", "?"))
         const val SWIFTKEY_PERIOD_DEFAULT = 2
+
+        private val spanishSwiftKeyPeriodHolds = listOf(listOf("¡", "!", ",", ".", "?", "¿"))
+        const val SPANISH_SWIFTKEY_PERIOD_DEFAULT = 3
+
+        fun swiftKeyPeriodHolds(language: String): List<List<String>> =
+            if (language == "es") spanishSwiftKeyPeriodHolds else swiftKeyPeriodHolds
+
+        fun swiftKeyPeriodDefault(language: String): Int =
+            if (language == "es") SPANISH_SWIFTKEY_PERIOD_DEFAULT else SWIFTKEY_PERIOD_DEFAULT
+
+        /** Domain TLDs offered when holding period in URL or email fields. */
+        fun domainHolds(language: String): List<List<String>> = listOf(
+            if (language == "es") listOf(".io", ".net", ".org", ".com", ".es")
+            else listOf(".io", ".net", ".org", ".edu", ".com")
+        )
+        const val DOMAIN_DEFAULT = 4
     }
 }

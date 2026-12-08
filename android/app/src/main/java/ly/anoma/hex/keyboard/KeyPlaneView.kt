@@ -318,8 +318,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         period.longClickLabel = context.getString(R.string.keyboard_more_characters)
         // SwiftKey layout's period on the letters: one row in its own order, and a sideways flick opens it at once.
         typesOnLift(period, preview = { null }, holds = { periodHolds(current) },
-            default = { when { current?.symbols != false -> 0; current?.swiftKey == true -> LetterFeedback.SWIFTKEY_PERIOD_DEFAULT
-                else -> LetterFeedback.PERIOD_DEFAULT } },
+            default = { periodDefault(current) },
             ordered = { swiftKeyLetters(current) }, flicks = { swiftKeyLetters(current) },
             type = { option -> if (option != null) ime.engine.type(option) else period.performClick() })
         bottomSlides[period] = { ime.engine.type(periodText(current)) }
@@ -392,12 +391,21 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
 
     private fun swiftKeyLetters(page: KeyboardPage?) = page != null && page.swiftKey && !page.symbols
 
-    /** What the period holds on [page]: Gboard's three rows on the letters (SwiftKey layout's one row there), and
-     * the ellipsis on the symbol pages (=<'s > holds its own). */
+    /** What the period holds on [page]: domain TLDs in URL/email fields, Gboard's three rows on letters
+     * (SwiftKey layout's one row there), and the ellipsis on the symbol pages (=<'s > holds its own). */
     private fun periodHolds(page: KeyboardPage?): List<List<String>> = when {
         page == null || page.symbols -> listOf(LetterFeedback.symbolHolds(periodText(page)[0]))
-        page.swiftKey -> LetterFeedback.swiftKeyPeriodHolds
-        else -> LetterFeedback.periodHolds
+        page.kind == FieldKind.Url || page.kind == FieldKind.Email ->
+            LetterFeedback.domainHolds(page.language.layoutCode)
+        page.swiftKey -> LetterFeedback.swiftKeyPeriodHolds(page.language.layoutCode)
+        else -> LetterFeedback.periodHolds(page.language.layoutCode)
+    }
+
+    private fun periodDefault(page: KeyboardPage?): Int = when {
+        page == null || page.symbols -> 0
+        page.kind == FieldKind.Url || page.kind == FieldKind.Email -> LetterFeedback.DOMAIN_DEFAULT
+        page.swiftKey -> LetterFeedback.swiftKeyPeriodDefault(page.language.layoutCode)
+        else -> LetterFeedback.PERIOD_DEFAULT
     }
 
     private fun cased(c: Char) = if (current?.let { !it.symbols && it.shifted } == true) c.uppercaseChar().toString() else c.toString()

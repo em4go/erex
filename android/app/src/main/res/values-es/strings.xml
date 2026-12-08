@@ -265,6 +265,8 @@
     <string name="letter_spaces_detail">Una letra tocada justo encima de la barra espaciadora puede ser el espacio que te faltó, incluso varias veces en una misma palabra</string>
     <string name="shifted_words">Palabra entera desviada una tecla</string>
     <string name="shifted_words_detail">Una palabra escrita con toda la mano una tecla a un lado se puede seguir leyendo como la palabra que querías</string>
+    <string name="search_autocorrect">Autocorregir en barras de búsqueda</string>
+    <string name="search_autocorrect_detail">Aplica autocorrección y tildes en buscadores y barras de direcciones mientras lo que escribes no parezca una URL</string>
     <string name="adaptive_touch">Tacto adaptativo</string>
     <string name="adaptive_touch_detail">Aprende dónde tocas cada tecla. Se queda en este teléfono y guarda promedios, nunca lo que escribes.</string>
     <string name="adaptive_touch_learning">Aprendiendo: %1$d de %2$d pulsaciones</string>

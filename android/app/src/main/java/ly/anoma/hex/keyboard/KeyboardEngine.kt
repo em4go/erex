@@ -133,6 +133,7 @@ internal class KeyboardEngine(
     // A URL or web search field (FieldTyping.exact): no double-space period, text replacement or nearby letter, and
     // a picked word's space gives way to any joining mark ("github." and "github/").
     private var exactField = false
+    private var searchLikeField = false
     // A field that keeps its own text (TYPE_NULL, a terminal's): nothing can be read back or edited as text, so
     // delete, the cursor and Enter go in as key events.
     private var keyEventEditor = false
@@ -294,11 +295,12 @@ internal class KeyboardEngine(
         repair.resetForField()
         swipeRepair = null
         editor = attribute
-        val field = FieldTyping.of(attribute.inputType, attribute.imeOptions)
+        val field = FieldTyping.of(attribute.inputType, attribute.imeOptions, feedback.searchAutocorrect)
         secure = field.secure
         wordField = field.words
         correctingField = field.corrects
         exactField = field.exact
+        searchLikeField = field.searchLike
         keyEventEditor = field.keyEvents
         learnsTyping = field.learns
         resetTyping(); word = null; clearSpaces(); forgetSwipe(); toldSwipe = false
@@ -426,6 +428,21 @@ internal class KeyboardEngine(
             it.shiftedWords = feedback.shiftedWords
             showSuggestions(it)
         }
+    }
+
+    fun searchAutocorrectChanged() {
+        val attr = editor ?: return
+        val field = FieldTyping.of(attr.inputType, attr.imeOptions, feedback.searchAutocorrect)
+        correctingField = field.corrects
+        exactField = field.exact
+        searchLikeField = field.searchLike
+        word?.let(::showSuggestions)
+    }
+
+    private fun allowsCorrectionNow(beforeText: String? = null): Boolean {
+        if (!correctingField) return false
+        if (!searchLikeField) return true
+        return !FieldTyping.looksLikeUrl(beforeText ?: before())
     }
 
     /** Labs › Keyboard › Emoji suggestions changed: the current word's strip follows at once,
@@ -697,7 +714,7 @@ internal class KeyboardEngine(
             // A stand-in's strip already is the finished one: nothing there changes after the pause.
             // A field that asked for no suggestions of its own gets no fix: space leaves its words alone.
             // With Keyboard › Autocorrect off the near words still come, as plain words space never puts in.
-            val pause = correctingField && !w.standIn && canEndWord()
+            val pause = allowsCorrectionNow() && !w.standIn && canEndWord()
             val token = w.token
             val typed = shown(Suggestion(token, Suggestion.Kind.Typed))
             showWord(token, Suggestion.withEmoji(w.strip(autocorrect = false).map(::shown), emojiFor(w)),
@@ -783,7 +800,7 @@ internal class KeyboardEngine(
         val swipe = swipeRepair
         swipeRepair = null
         return RetroactiveRepair.Policy(
-            allowed = feedback.retroactiveRepair && feedback.autocorrect && correctingField &&
+            allowed = feedback.retroactiveRepair && feedback.autocorrect && allowsCorrectionNow() &&
                 !secure && !exactField && !keyEventEditor,
             selection = hasSelection(),
             after = afterOnce(),
@@ -1068,22 +1085,24 @@ internal class KeyboardEngine(
         if (afterSwipe) swipeRepair = null
         clearSpaces()
         val w = word
-        if (w != null && !symbols && !exactField && canEndWord() && !afterSwipe) {
+        if (w != null && !symbols && canEndWord() && !afterSwipe && (!exactField || searchLikeField)) {
             val old = w.token; val lang = w.decoder.model.language
-            // Your text replacements first, whatever autocorrect is set to; they never offer an undo.
-            val swap = w.textReplacement(b)
-            if (swap != null) {
-                val inserted = smartWord(swap.replacement) + " "
-                if (replace(swap.original, inserted)) {
-                    if (!secure && !keyEventEditor) editHistory.record(swap.original, inserted)
-                    teachEnd(b, swap); resetTyping()
-                    afterSpace(now, advanceBefore(b, swap.original.length, inserted))
-                    if (feedback.marksTakeFixSpace) fixedAnchor = spaceAnchor
-                    if (feedback.keyboardTools) surface?.toolsChanged()
-                    return
+            if (!exactField) {
+                // Your text replacements first, whatever autocorrect is set to; they never offer an undo.
+                val swap = w.textReplacement(b)
+                if (swap != null) {
+                    val inserted = smartWord(swap.replacement) + " "
+                    if (replace(swap.original, inserted)) {
+                        if (!secure && !keyEventEditor) editHistory.record(swap.original, inserted)
+                        teachEnd(b, swap); resetTyping()
+                        afterSpace(now, advanceBefore(b, swap.original.length, inserted))
+                        if (feedback.marksTakeFixSpace) fixedAnchor = spaceAnchor
+                        if (feedback.keyboardTools) surface?.toolsChanged()
+                        return
+                    }
                 }
             }
-            if (feedback.autocorrect && correctingField && old.isNotEmpty() && wordBeforeCursorMatches(w)) {
+            if (feedback.autocorrect && allowsCorrectionNow(b) && old.isNotEmpty() && wordBeforeCursorMatches(w)) {
                 val speed = w.speed
                 val fix = w.finish(' ', point, grid, ::smartWord,
                     blocked = { orig, repl -> feedback.blocked(lang, orig, repl) },
@@ -1180,19 +1199,21 @@ internal class KeyboardEngine(
         val text = if (value.any { it in SpaceRules.JOINERS || it.isWhitespace() }) b else takeHeldSpace(b)
         clearSpaces()
         val w = word
-        if (mark && w != null && pad == null && !exactField && canEndWord() && !afterSwipe) {
-            val swap = w.textReplacement(text)
-            if (swap != null) {
-                val inserted = smartWord(swap.replacement) + value
-                if (replace(swap.original, inserted)) {
-                    if (!secure && !keyEventEditor) editHistory.record(swap.original, inserted)
-                    teachEnd(text, swap); resetTyping()
-                    showPredictions(advanceBefore(text, swap.original.length, inserted))
-                    if (feedback.keyboardTools) surface?.toolsChanged()
-                    inputDone(); return
+        if (mark && w != null && pad == null && canEndWord() && !afterSwipe && (!exactField || searchLikeField)) {
+            if (!exactField) {
+                val swap = w.textReplacement(text)
+                if (swap != null) {
+                    val inserted = smartWord(swap.replacement) + value
+                    if (replace(swap.original, inserted)) {
+                        if (!secure && !keyEventEditor) editHistory.record(swap.original, inserted)
+                        teachEnd(text, swap); resetTyping()
+                        showPredictions(advanceBefore(text, swap.original.length, inserted))
+                        if (feedback.keyboardTools) surface?.toolsChanged()
+                        inputDone(); return
+                    }
                 }
             }
-            if (feedback.autocorrect && correctingField && w.token.isNotEmpty() && wordBeforeCursorMatches(w)) {
+            if (feedback.autocorrect && allowsCorrectionNow(text) && w.token.isNotEmpty() && wordBeforeCursorMatches(w)) {
                 val lang = w.decoder.model.language
                 val speed = w.speed
                 val fix = w.finish(value[0], commit = ::smartWord,

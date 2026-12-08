@@ -17,9 +17,18 @@ import android.view.inputmethod.EditorInfo
  * Android's IME_FLAG_NO_PERSONALIZED_LEARNING only asks that nothing typed there be learned (a browser's
  * incognito tab), so such a field types as usual and keeps no such memory. */
 internal data class FieldTyping(val secure: Boolean, val words: Boolean, val corrects: Boolean, val learns: Boolean,
-                                 val keyEvents: Boolean, val exact: Boolean = false) {
+                                 val keyEvents: Boolean, val exact: Boolean = false, val searchLike: Boolean = false) {
     companion object {
-        fun of(inputType: Int, imeOptions: Int): FieldTyping {
+        private val URL_DOMAIN_PATTERN = Regex("""[a-z0-9-]+\.[a-z]{2,}""", RegexOption.IGNORE_CASE)
+
+        fun looksLikeUrl(before: String): Boolean {
+            val line = before.substringAfterLast('\n')
+            if (line.isEmpty()) return false
+            return line.contains("://") || line.contains('/') || line.contains('@') ||
+                line.contains("www.", ignoreCase = true) || URL_DOMAIN_PATTERN.containsMatchIn(line)
+        }
+
+        fun of(inputType: Int, imeOptions: Int, searchAutocorrect: Boolean = false): FieldTyping {
             val kind = inputType and InputType.TYPE_MASK_CLASS
             val variation = inputType and InputType.TYPE_MASK_VARIATION
             val secure = when (kind) {
@@ -31,13 +40,23 @@ internal data class FieldTyping(val secure: Boolean, val words: Boolean, val cor
             val words = kind == InputType.TYPE_CLASS_TEXT && !secure &&
                 variation !in setOf(InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS)
             // A URL or web search field (Chrome's address bar) reads words, as Gboard's swipes and strip do there.
-            val exact = words && variation == InputType.TYPE_TEXT_VARIATION_URI
+            val uri = words && variation == InputType.TYPE_TEXT_VARIATION_URI
+            val exact = uri
+            val searchAction = (imeOptions and EditorInfo.IME_MASK_ACTION) == EditorInfo.IME_ACTION_SEARCH
+            val searchField = variation == InputType.TYPE_TEXT_VARIATION_FILTER ||
+                variation == InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT ||
+                searchAction ||
+                (inputType and (InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_FLAG_AUTO_COMPLETE)) != 0
             // A field asking for no suggestions, completions or filtering still reads words; only an automatic
-            // correction is off there.
-            val corrects = words && !exact && variation != InputType.TYPE_TEXT_VARIATION_FILTER &&
-                inputType and (InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_FLAG_AUTO_COMPLETE) == 0
+            // correction is off there unless Labs › Keyboard › Autocorrect in search bars is on.
+            val corrects = when {
+                !words -> false
+                uri -> searchAutocorrect
+                searchField -> searchAutocorrect
+                else -> true
+            }
             return FieldTyping(secure, words, corrects, imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING == 0,
-                keyEvents = kind == InputType.TYPE_NULL, exact = exact)
+                keyEvents = kind == InputType.TYPE_NULL, exact = exact, searchLike = uri && searchAutocorrect)
         }
     }
 }
