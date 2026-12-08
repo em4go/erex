@@ -43,7 +43,9 @@ internal interface KeyboardSurface {
     fun shown(slots: List<Suggestion?>)
     /** Offer Undo dictation, or stop offering it. */
     fun undoDictation(shown: Boolean)
-    /** The strip's tools changed (Labs › Keyboard › Keyboard tools): Undo follows the last autocorrection. */
+    /** Offer Undo delete-slide with the deleted text, or stop offering it. */
+    fun undoDelete(deleted: String?) {}
+    /** The strip's tools changed (Labs › Keyboard › Keyboard tools): Undo/Redo follows the edit state. */
     fun toolsChanged() {}
 }
 
@@ -157,6 +159,16 @@ internal class KeyboardEngine(
         val committed get() = replacement + trailing
     }
     private var undo: Undo? = null
+    private val editHistory = EditHistory()
+    private var deletedUndo: String? = null
+    private data class InspectedWord(
+        val word: String,
+        val beforeLen: Int,
+        val afterLen: Int,
+        val anchorBefore: String,
+        val anchorAfter: String,
+    )
+    private var inspected: InspectedWord? = null
     /** The word before, repaired once the next one showed it was misread (iOS RetroactiveWordRepair). */
     private val repair = RetroactiveRepair()
     /** A swipe just typed, waiting for the next word to tell whether another reading was the one. */
@@ -290,6 +302,7 @@ internal class KeyboardEngine(
         keyEventEditor = field.keyEvents
         learnsTyping = field.learns
         resetTyping(); word = null; clearSpaces(); forgetSwipe(); toldSwipe = false
+        editHistory.clear(); deletedUndo = null; surface?.undoDelete(null)
         adaptive = adaptiveTouch(); adaptive?.beginSession()
         phrases = personalLanguage()
         fast = fastTaps()
@@ -303,9 +316,16 @@ internal class KeyboardEngine(
     fun updateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int) {
         tracker.observe()
         selectionSeq++
+        val prevEngineSelStart = selStart
+        val prevEngineSelEnd = selEnd
         selStart = newSelStart; selEnd = newSelEnd
         dictated?.let { if (!undoable(it)) offerUndo(null) }
         if (oldSelStart != newSelStart || oldSelEnd != newSelEnd) {
+            val externalMove = newSelStart != prevEngineSelStart || newSelEnd != prevEngineSelEnd
+            if (deletedUndo != null && externalMove) {
+                deletedUndo = null
+                surface?.undoDelete(null)
+            }
             if (expectedCaret >= 0) {
                 if (newSelStart == expectedCaret && newSelEnd == expectedCaret) {
                     pendingCarets.clear()
@@ -338,10 +358,39 @@ internal class KeyboardEngine(
                     (back != null && (newSelStart != newSelEnd || !sameAnchor(back.second, before()))))) {
                 forgetSwipe(); retries.forget(); showStrip(emptyList())
             }
+            if (inspected != null && externalMove) {
+                inspected = null
+                showStrip(emptyList())
+            }
+            if (externalMove && newSelStart == newSelEnd && newSelStart >= 0 && expectedCaret < 0 &&
+                wordField && !secure && !keyEventEditor && !symbols && pad == null && !swiping &&
+                word?.token.isNullOrEmpty() && swiped == null && takenBack == null && dictated == null && deletedUndo == null) {
+                inspectWordAtCursor()
+            }
             refreshCaps()
-            // The strip's Undo tool follows the autocorrection still being right before the cursor.
-            if (feedback.keyboardTools && undo != null) surface?.toolsChanged()
+            // The strip's Undo/Redo tools follow the edit history and autocorrection state.
+            if (feedback.keyboardTools && (undo != null || editHistory.canUndo || editHistory.canRedo)) surface?.toolsChanged()
         }
+    }
+
+    private fun inspectWordAtCursor() {
+        val w = word ?: return
+        if (w.standIn || !target.connected) return
+        val b = target.before(64).orEmpty()
+        val a = target.after(64).orEmpty()
+        val leftPart = b.takeLastWhile { it.isLetter() || it == '\'' || it == '\u2019' }
+        val rightPart = a.takeWhile { it.isLetter() || it == '\'' || it == '\u2019' }
+        val full = leftPart + rightPart
+        if (full.length < 2 || full.none { it.isLetter() }) return
+        val beforeWord = b.dropLast(leftPart.length)
+        val charBefore = beforeWord.lastOrNull()
+        val charAfter = a.drop(rightPart.length).firstOrNull()
+        if (charBefore != null && (charBefore in "@/.#_-:" || charBefore.isDigit())) return
+        if (charAfter != null && (charAfter in "@/.#_-:" || charAfter.isDigit())) return
+        val alts = w.alternativesFor(full, beforeWord)
+        if (alts.isEmpty()) return
+        inspected = InspectedWord(full, leftPart.length, rightPart.length, b.takeLast(32), a.take(32))
+        showStrip(alts.map { Suggestion(it, Suggestion.Kind.Word) })
     }
 
     /** The number row changed (Labs › Keyboard › Number row): the keys redraw with it at once. */
@@ -512,7 +561,7 @@ internal class KeyboardEngine(
     /** The symbol pad's !?#: back to the symbol page. */
     fun symbolsPage() { adaptive?.forget(); resetTyping(); pad = null; symbols = true; more = false; showPlane() }
     private fun resetTyping() {
-        cancelChip(); word?.reset(); undo = null; openingMarkUndo = null; expectedCaret = -1; pendingCarets.clear(); prefix = ""; kept.drop()
+        cancelChip(); word?.reset(); undo = null; openingMarkUndo = null; inspected = null; expectedCaret = -1; pendingCarets.clear(); prefix = ""; kept.drop()
     }
     private fun clearSpaces() { spaceAnchor = null; pickedAnchor = null; fixedAnchor = null; heldAnchor = null; swipeAnchor = null }
 
@@ -854,6 +903,40 @@ internal class KeyboardEngine(
      * goes in with its space before that text rather than a tap that does nothing. */
     fun pickSuggestion(text: String) {
         val w = word ?: return
+        val insp = inspected
+        if (insp != null) {
+            inspected = null
+            edited()
+            if (secure || keyEventEditor || !target.connected) return
+            val bNow = target.before(insp.beforeLen).orEmpty()
+            val aNow = target.after(insp.afterLen).orEmpty()
+            if ((insp.beforeLen > 0 && bNow != insp.anchorBefore.takeLast(insp.beforeLen)) ||
+                (insp.afterLen > 0 && aNow != insp.anchorAfter.take(insp.afterLen))) {
+                showStrip(emptyList())
+                return
+            }
+            val committed = smartWord(text)
+            val seq = selectionSeq
+            val hadKnown = selStart >= 0 && selEnd >= 0
+            val base = minOf(selStart, selEnd)
+            target.beginBatch()
+            val ok = try {
+                (insp.beforeLen == 0 && insp.afterLen == 0 || target.deleteSurrounding(insp.beforeLen, insp.afterLen)) &&
+                    target.commit(committed)
+            } finally { target.endBatch() }
+            if (ok) {
+                if (selectionSeq == seq && hadKnown) {
+                    val caret = (base - insp.beforeLen).coerceAtLeast(0) + committed.length
+                    selStart = caret; selEnd = caret
+                }
+                editHistory.record(insp.word, committed)
+                resetTyping()
+                showStrip(emptyList())
+                if (feedback.keyboardTools) surface?.toolsChanged()
+                inputDone()
+            }
+            return
+        }
         swipeRepair = null
         if (pickSwiped(text)) return
         edited()
@@ -877,6 +960,7 @@ internal class KeyboardEngine(
         val keptBefore = if (old.isNotEmpty() && sameSpelling(text, old)) b.dropLast(old.length) else null
         val inserted = (if (lead) " " else "") + (if (holds) committed else "$committed ")
         if (replace(old, inserted)) {
+            if (!secure && !keyEventEditor) editHistory.record(old, inserted)
             if (keptBefore != null) learn(w, old, keptBefore)
             recordPhrase(w, if (old.isNotEmpty()) b.dropLast(old.length) else b, committed)
             // Looser fast taps: a correction picked for a fast word says its taps strayed further than they were read.
@@ -885,6 +969,7 @@ internal class KeyboardEngine(
             val after = advanceBefore(b, old.length, inserted)
             if (holds) heldAnchor = after else pickedAnchor = after
             showPredictions(after)
+            if (feedback.keyboardTools) surface?.toolsChanged()
             inputDone()
         }
     }
@@ -990,9 +1075,11 @@ internal class KeyboardEngine(
             if (swap != null) {
                 val inserted = smartWord(swap.replacement) + " "
                 if (replace(swap.original, inserted)) {
+                    if (!secure && !keyEventEditor) editHistory.record(swap.original, inserted)
                     teachEnd(b, swap); resetTyping()
                     afterSpace(now, advanceBefore(b, swap.original.length, inserted))
                     if (feedback.marksTakeFixSpace) fixedAnchor = spaceAnchor
+                    if (feedback.keyboardTools) surface?.toolsChanged()
                     return
                 }
             }
@@ -1004,6 +1091,7 @@ internal class KeyboardEngine(
                 if (fix != null && replace(fix.original, fix.replacement + " ")) {
                     cancelChip()
                     undo = Undo(lang, undoOriginal(fix), fix.replacement, speed, revised = fix.revised)
+                    if (!secure && !keyEventEditor) editHistory.record(fix.original, fix.replacement + " ")
                     if (expectedCaret >= 0) recordExpectedCaret(expectedCaret + fix.replacement.length + 1 - fix.original.length)
                     recordPhrase(w, b.dropLast(fix.original.length.coerceAtMost(b.length)), fix.replacement)
                     teachEnd(b, fix); w.reset()
@@ -1017,10 +1105,15 @@ internal class KeyboardEngine(
         if (w != null && w.token.isNotEmpty() && b.endsWith(w.token)) {
             recordPhrase(w, b.dropLast(w.token.length), w.token)
         }
+        val committedToken = w?.token.orEmpty()
         teachEnd(b); learnKept(b)
         val ok = commitToTarget(" ")
+        if (ok && !secure && !keyEventEditor && committedToken.isNotEmpty() && b.endsWith(committedToken)) {
+            editHistory.record("", "$committedToken ")
+        }
         resetTyping()
         if (ok) afterSpace(now, advanceBefore(b, 0, " ")) else inputDone()
+        if (ok && feedback.keyboardTools) surface?.toolsChanged()
     }
     private fun afterSpace(now: Long, after: String) {
         spaceAnchor = after; spaceAt = now
@@ -1092,8 +1185,11 @@ internal class KeyboardEngine(
             if (swap != null) {
                 val inserted = smartWord(swap.replacement) + value
                 if (replace(swap.original, inserted)) {
+                    if (!secure && !keyEventEditor) editHistory.record(swap.original, inserted)
                     teachEnd(text, swap); resetTyping()
-                    showPredictions(advanceBefore(text, swap.original.length, inserted)); inputDone(); return
+                    showPredictions(advanceBefore(text, swap.original.length, inserted))
+                    if (feedback.keyboardTools) surface?.toolsChanged()
+                    inputDone(); return
                 }
             }
             if (feedback.autocorrect && correctingField && w.token.isNotEmpty() && wordBeforeCursorMatches(w)) {
@@ -1113,6 +1209,7 @@ internal class KeyboardEngine(
                         teachEnd(text, fix)
                         w.reset()
                         undo = Undo(lang, undoOriginal(fix), fix.replacement, speed, trailing = value, revised = fix.revised)
+                        if (!secure && !keyEventEditor) editHistory.record(fix.original, fix.replacement + value)
                         if (caretBase >= 0) recordExpectedCaret(caretBase + fix.replacement.length + value.length - fix.original.length)
                         showPredictions(advanceBefore(text, fix.original.length, fix.replacement + value))
                         if (feedback.keyboardTools) surface?.toolsChanged()
@@ -1177,6 +1274,7 @@ internal class KeyboardEngine(
         val last = undo
         undo = null; openingMarkUndo = null
         if (last != null && revert(last)) {
+            editHistory.dropTopUndo()
             if (feedback.keyboardTools) surface?.toolsChanged()
             showStrip(listOf(Suggestion(last.original.substringAfterLast(' '), Suggestion.Kind.Typed))); return
         }
@@ -1255,16 +1353,47 @@ internal class KeyboardEngine(
         if (emojiQuery != null || !feedback.deleteWords || secure || keyEventEditor || selStart < 0 || selStart != selEnd || !target.connected) return -1
         val before = target.before(2000) ?: return -1
         val length = DeleteSlide.wordLengths(before).firstOrNull() ?: return 0
+        val removed = before.takeLast(length)
         tracker.keyboardRemoved()
         edited(); adaptive?.forget(); resetTyping(); clearSpaces(); showStrip(emptyList())
-        return if (deleteBeforeTarget(length)) length else -1
+        return if (deleteBeforeTarget(length)) {
+            if (removed.isNotEmpty()) {
+                editHistory.record(removed, "")
+                if (feedback.keyboardTools) surface?.toolsChanged()
+            }
+            length
+        } else -1
     }
-    /** The delete slide lifted with words selected: they go. */
-    fun deleteSelection() {
+    /** The delete slide lifted with words selected: they go, and the strip offers Undo. */
+    @JvmOverloads
+    fun deleteSelection(deleted: String = "") {
         if (emojiQuery != null || !target.connected) return
+        val removed = deleted.ifEmpty { if (secure) "" else target.selected().orEmpty() }
         tracker.keyboardRemoved()
         edited(); adaptive?.forget()
-        commitToTarget(""); resetTyping(); showStrip(emptyList())
+        commitToTarget(""); resetTyping()
+        if (!secure && !keyEventEditor && removed.isNotEmpty()) {
+            editHistory.record(removed, "")
+            deletedUndo = removed
+            surface?.undoDelete(removed)
+        } else {
+            showStrip(emptyList())
+        }
+        if (feedback.keyboardTools) surface?.toolsChanged()
+    }
+
+    /** Restores text removed by the last delete slide if the undo chip is still active. */
+    fun undoDelete() {
+        val text = deletedUndo ?: return
+        deletedUndo = null
+        surface?.undoDelete(null)
+        if (secure || keyEventEditor || !target.connected || hasSelection()) return
+        if (commitToTarget(text)) {
+            editHistory.record("", text)
+            resetTyping()
+            showPredictions(before())
+            if (feedback.keyboardTools) surface?.toolsChanged()
+        }
     }
 
     /** Dictation starts: the word in progress is left as typed. The signed dictation before still makes this
@@ -1281,6 +1410,7 @@ internal class KeyboardEngine(
         adaptive?.forget(); adaptive?.save()
         phrases?.save()
         shift.reset()
+        editHistory.clear()
         edited(); resetTyping(); clearSpaces(); word = null; showStrip(emptyList())
     }
 
@@ -1318,7 +1448,11 @@ internal class KeyboardEngine(
         if (result.isNotEmpty() && commitToTarget(result)) {
             adaptive?.forget()
             continuation.record(if (signature) result else null)
-            if (!secure) offerUndo(Dictated(result, target.after(16).orEmpty()))
+            if (!secure) {
+                if (!keyEventEditor) editHistory.record("", result)
+                offerUndo(Dictated(result, target.after(16).orEmpty()))
+            }
+            if (feedback.keyboardTools) surface?.toolsChanged()
             val words = DictationText.words(result).size
             // A signed dictation carries a line Hex added, not just what was said: it is never tracked.
             if (learn && !signature && heard != null && !secure && wordField && !keyEventEditor && learnsTyping &&
@@ -1339,6 +1473,13 @@ internal class KeyboardEngine(
         !secure && target.connected && !hasSelection() && endsWith(it.committed)
     } == true
 
+    /** Whether the strip's Undo tool can revert an autocorrection or recent edit. */
+    val canUndo get() = canUndoAutocorrection ||
+        (!secure && !keyEventEditor && target.connected && !hasSelection() && editHistory.canUndo)
+
+    /** Whether the strip's Redo tool can reapply an undone edit. */
+    val canRedo get() = !secure && !keyEventEditor && target.connected && !hasSelection() && editHistory.canRedo
+
     /** The strip's Undo tool: the last autocorrection goes back to exactly what was typed, as Delete
      * right after it does, and what was typed shows as the literal chip. */
     fun undoAutocorrection() {
@@ -1347,8 +1488,41 @@ internal class KeyboardEngine(
         val last = undo ?: return
         undo = null; openingMarkUndo = null
         if (!revert(last)) { surface?.toolsChanged(); return }
+        editHistory.popUndo()
         surface?.toolsChanged()
         showStrip(listOf(Suggestion(last.original.substringAfterLast(' '), Suggestion.Kind.Typed)))
+    }
+
+    /** Multi-step Undo from the strip: prefers reverting the latest autocorrection (with learning),
+     * otherwise pops from [editHistory]. */
+    fun undoLastEdit() {
+        if (canUndoAutocorrection) { undoAutocorrection(); return }
+        if (secure || keyEventEditor || !target.connected || hasSelection()) { surface?.toolsChanged(); return }
+        val entry = editHistory.popUndo() ?: run { surface?.toolsChanged(); return }
+        if ((entry.after.isEmpty() || endsWith(entry.after)) && replace(entry.after, entry.before)) {
+            edited(); resetTyping(); clearSpaces()
+            showPredictions(before())
+            surface?.toolsChanged()
+        } else {
+            editHistory.dropTopRedo()
+            editHistory.clear()
+            surface?.toolsChanged()
+        }
+    }
+
+    /** Multi-step Redo from the strip. */
+    fun redoLastEdit() {
+        if (secure || keyEventEditor || !target.connected || hasSelection()) { surface?.toolsChanged(); return }
+        val entry = editHistory.popRedo() ?: run { surface?.toolsChanged(); return }
+        if ((entry.before.isEmpty() || endsWith(entry.before)) && replace(entry.before, entry.after)) {
+            edited(); resetTyping(); clearSpaces()
+            showPredictions(before())
+            surface?.toolsChanged()
+        } else {
+            editHistory.dropTopUndo()
+            editHistory.clear()
+            surface?.toolsChanged()
+        }
     }
     /** What Backspace restores: a word-before repair puts back only the word before, keeping the next
      * word's own fix (iOS's RetroactiveWordRepair undo), while any other correction restores the span. */
@@ -1406,6 +1580,8 @@ internal class KeyboardEngine(
      * last key press's read of the text after the cursor. */
     private fun edited() {
         afterRead = false
+        inspected = null
+        if (deletedUndo != null) { deletedUndo = null; surface?.undoDelete(null) }
         if (dictated != null) offerUndo(null); continuation.clear(); forgetSwipe(); retries.forget()
     }
 
@@ -1476,6 +1652,7 @@ internal class KeyboardEngine(
         val inserted = if (space) " $text" else text
         clearSpaces(); resetTyping()
         if (!commitToTarget(inserted)) return
+        if (!secure && !keyEventEditor) editHistory.record("", inserted)
         recordPhrase(w, b, text)
         swiped = Swiped(text, alternatives); takenBack = null
         swipeAnchor = advanceBefore(b, 0, inserted)

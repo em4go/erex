@@ -794,6 +794,86 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         return options.entries.sortedWith(compareBy<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
             .take(3).map { cased(it.key) }
     }
+
+    /** Up to 3 replacement alternatives for an already-written [wordText] when the user taps on it
+     * (re-suggest on tap): context siblings, language fixes, enclitics, accent variants, and frequent
+     * 1-edit dictionary neighbors. */
+    fun alternativesFor(wordText: String, beforeWord: String): List<String> {
+        if (standIn || wordText.length !in 2..MAX_LENGTH) return emptyList()
+        val lower = lookup(wordText.lowercase(Locale.ROOT))
+        val prev = previousWord(beforeWord).takeIf { it.isNotEmpty() }
+        val prevIndex = model.context(prev.orEmpty())
+        val out = ArrayList<String>(Suggestion.SLOTS)
+        fun offer(cand: String) {
+            if (out.size >= Suggestion.SLOTS) return
+            val shown = matchCase(wordText, cand)
+            if (shown.equals(wordText, ignoreCase = false) && shown == wordText) return
+            if (shown.equals(wordText, ignoreCase = true) && shown == wordText) return
+            if (out.any { it == shown }) return
+            val low = lookup(cand.lowercase(Locale.ROOT))
+            if (userBlocked(low)) return
+            if (model.neverSuggest.blocks(low, suggestSwearWords, prevIndex) &&
+                decoder.personal?.owns(cand) != true) return
+            out.add(shown)
+        }
+
+        for (sib in ContextWords.siblings(model.language, lower)) offer(sib)
+
+        if (model.language == "es") {
+            spanishFixes[lower]?.let(::offer)
+            spanishSplits[lower]?.let(::offer)
+            SpanishEnclitics.fix(lower, model)?.let(::offer)
+        } else if (model.language == "en") {
+            englishFixes[lower]?.let(::offer)
+            suggestOnly[lower]?.let(::offer)
+        }
+
+        // Accented and unaccented single-mark variants in the model (e.g. público <-> publico <-> publicó).
+        val unaccented = lower.map {
+            when (it) {
+                'á' -> 'a'; 'é' -> 'e'; 'í' -> 'i'; 'ó' -> 'o'; 'ú', 'ü' -> 'u'; 'ñ' -> 'n'
+                'à', 'â', 'ä', 'ã', 'å' -> 'a'; 'è', 'ê', 'ë' -> 'e'; 'ì', 'î', 'ï' -> 'i'
+                'ò', 'ô', 'ö', 'õ' -> 'o'; 'ù', 'û' -> 'u'; 'ç' -> 'c'
+                else -> it
+            }
+        }.joinToString("")
+        if (unaccented != lower && model.index(unaccented) >= 0) offer(unaccented)
+        val marks = mapOf('a' to "áàâ", 'e' to "éèê", 'i' to "íìî", 'o' to "óòô", 'u' to "úüù", 'n' to "ñ", 'c' to "ç")
+        for (i in unaccented.indices) {
+            val alts = marks[unaccented[i]] ?: continue
+            for (m in alts) {
+                if (model.code(m) == 0) continue
+                val cand = unaccented.substring(0, i) + m + unaccented.substring(i + 1)
+                if (cand != lower && model.index(cand) >= 0) offer(cand)
+            }
+        }
+
+        // Frequent 1-edit neighbors (transposition, omission, insertion) if slots remain.
+        if (out.size < Suggestion.SLOTS && lower.all { it.isLetter() }) {
+            val neighbors = LinkedHashMap<String, Int>()
+            fun check(cand: String) {
+                if (cand == lower) return
+                val idx = model.index(cand)
+                if (idx >= 0) neighbors.putIfAbsent(cand, model.frequencyCost(idx))
+            }
+            for (i in 0 until lower.length - 1) {
+                if (lower[i] != lower[i + 1]) {
+                    check(lower.substring(0, i) + lower[i + 1] + lower[i] + lower.substring(i + 2))
+                }
+            }
+            if (lower.length >= 3) {
+                for (i in lower.indices) check(lower.removeRange(i, i + 1))
+            }
+            for (i in 0..lower.length) {
+                for (c in 'a'..'z') check(lower.substring(0, i) + c + lower.substring(i))
+            }
+            for ((cand, _) in neighbors.entries.sortedBy { it.value }) {
+                offer(cand)
+                if (out.size >= Suggestion.SLOTS) break
+            }
+        }
+        return out
+    }
     companion object {
         const val MAX_LENGTH = 32
         /** How far past its own touch area a likelier letter may reach, in dp, and the nats of odds

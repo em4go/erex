@@ -75,16 +75,18 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     private val toolPaste = toolButton(R.drawable.ic_paste, R.string.keyboard_tool_paste) { ime.pasteClipboard() }
     private val toolClipboard = toolButton(R.drawable.ic_clipboard, R.string.keyboard_menu_clipboard) { host.openClipboard() }
     private val toolSettings = toolButton(R.drawable.ic_settings, R.string.keyboard_tool_settings) { ime.openKeyboardSettings() }
-    private val toolUndo = toolButton(R.drawable.ic_undo, R.string.keyboard_tool_undo) { ime.engine.undoAutocorrection() }
+    private val toolUndo = toolButton(R.drawable.ic_undo, R.string.keyboard_tool_undo) { ime.engine.undoLastEdit() }
+    private val toolRedo = toolButton(R.drawable.ic_redo, R.string.keyboard_tool_redo) { ime.engine.redoLastEdit() }
     private val clipboard = context.getSystemService(ClipboardManager::class.java)
     // Labs › Keyboard › Keyboard tools between words: a key at the line's start that swaps the suggestions for the
     // tools and back. The tools stay until the suggestions change (typing, a pick, another field).
     private val toolsKey = toolButton(R.drawable.ic_tools, R.string.keyboard_tools_show) { toolsPinned = !toolsPinned; update() }
     private var toolsPinned = false
-    // Undo dictation, in the slots' place after a dictation (iPhone Hex's chip).
+    // Undo dictation or delete-slide, in the slots' place (iPhone Hex's / Gboard's chip).
     private val undoChip = TextView(context)
     private val undoBox = FrameLayout(context)
     private var undoing = false
+    private var deletedText: String? = null
     /** The hint line holds a dictation's note ("No speech heard", "Stopped at 1 minute"), not the idle hint. */
     private var noting = false
     // A dismissible line in the hint's place (Hex Preview's update): it goes for this field once typing starts.
@@ -202,7 +204,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         inlineArea.visibility = GONE
         idleRow.addView(inlineArea, LinearLayout.LayoutParams(0, -1, 1f))
         toolsRow.gravity = Gravity.CENTER_VERTICAL
-        listOf(toolEmoji, toolPaste, toolClipboard, toolSettings, toolUndo).forEach {
+        listOf(toolEmoji, toolPaste, toolClipboard, toolSettings, toolUndo, toolRedo).forEach {
             toolsRow.addView(it, LinearLayout.LayoutParams(dp(40), -1))
         }
         toolsRow.visibility = GONE
@@ -211,12 +213,16 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             undoChip.apply {
                 text = context.getString(R.string.keyboard_undo_dictation); useInter(500); setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f); setTextColor(ink)
                 gravity = Gravity.CENTER; includeFontPadding = false; isFocusable = true
+                maxLines = 1; ellipsize = TextUtils.TruncateAt.END
                 background = shape(key, dp(15).toFloat()); setPadding(dp(12), 0, dp(14), 0)
                 compoundDrawablePadding = dp(6)
                 setCompoundDrawablesRelativeWithIntrinsicBounds(context.getDrawable(R.drawable.ic_undo)?.mutate()?.apply {
                     setTint(ink); setBounds(0, 0, dp(16), dp(16))
                 }, null, null, null)
-                setOnClickListener { host.flushRollover(); ime.engine.undoDictation() }
+                setOnClickListener {
+                    host.flushRollover()
+                    if (deletedText != null && !undoing) ime.engine.undoDelete() else ime.engine.undoDictation()
+                }
             }
             addView(undoChip, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30), Gravity.CENTER))
             visibility = GONE
@@ -406,6 +412,8 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     }
     /** Undo dictation shows in the slots' place, or goes. */
     fun undo(shown: Boolean) { undoing = shown; update() }
+    /** Undo delete-slide shows in the slots' place, or goes. */
+    fun undoDelete(deleted: String?) { deletedText = deleted; update() }
     /** The notice showing now, if any. */
     val shownNotice get() = notice
     /** Shows [notice] (or none) in the hint's place until typing starts, a tap or its ✕. */
@@ -440,7 +448,9 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         // after typing, a tap or the next dictation.
         val spoken = idle && !choosing && noting
         val noted = idle && !choosing && notice != null && !spoken
-        val undo = idle && !choosing && undoing && !noted
+        val undoDict = idle && !choosing && undoing && !noted
+        val undoDel = idle && !choosing && !undoDict && deletedText != null && !noted
+        val undo = undoDict || undoDel
         // The service's own chips take the slots' place while it has any, and the strip shows nothing
         // else beside them.
         val chips = idle && !choosing && !spoken && !noted && !undo &&
@@ -457,24 +467,37 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         showCopy(fresh)
         val tools = if (fresh != null) emptyList() else KeyboardTools.tools(enabled = ime.feedback.keyboardTools,
             busy = busy, secure = { ime.engine.secure },
-            emoji = { ime.engine.emojiAvailable }, canUndo = { ime.engine.canUndoAutocorrection },
-            clipboard = { ime.hasClipboard() }, history = { ime.feedback.clipboardHistory })
+            emoji = { ime.engine.emojiAvailable }, canUndo = { ime.engine.canUndo },
+            clipboard = { ime.hasClipboard() }, history = { ime.feedback.clipboardHistory },
+            canRedo = { ime.engine.canRedo })
         noticeRow.visibility = if (noted) VISIBLE else GONE
         undoBox.visibility = if (undo) VISIBLE else GONE
         // A note that came with text ("Stopped at 1 minute") shares the line with Undo, which then takes only its width,
         // and the menu key shrinks to ⋯ as it does beside suggestions, so the note isn't cut short.
-        val shared = undo && spoken
+        val shared = undoDict && spoken
         (undoBox.layoutParams as LinearLayout.LayoutParams).apply {
             if ((weight == 0f) != shared) { width = if (shared) LinearLayout.LayoutParams.WRAP_CONTENT else 0; weight = if (shared) 0f else 1f; undoBox.layoutParams = this }
         }
         // Beside a note, Undo is its ↶ alone, named for TalkBack, so the note can be read whole (on two lines if it
         // needs them) at 360 dp and large text; once the note goes, the chip has its words again.
         val look = undoLook(shared)
-        if (undoChip.text.isEmpty() == look.label) {
-            undoChip.text = if (look.label) context.getString(R.string.keyboard_undo_dictation) else ""
-            undoChip.contentDescription = if (look.label) null else context.getString(R.string.keyboard_undo_dictation)
-            undoChip.compoundDrawablePadding = if (look.label) dp(6) else 0
-            undoChip.setPadding(dp(if (look.label) 12 else 13), 0, dp(if (look.label) 14 else 13), 0)
+        if (undoDel) {
+            val snippet = deletedText.orEmpty().trim().let { if (it.length > 22) it.take(22) + "…" else it }
+            val label = context.getString(R.string.keyboard_undo_delete, snippet)
+            if (undoChip.text.toString() != label) {
+                undoChip.text = label
+                undoChip.contentDescription = label
+                undoChip.compoundDrawablePadding = dp(6)
+                undoChip.setPadding(dp(12), 0, dp(14), 0)
+            }
+        } else {
+            val expected = if (look.label) context.getString(R.string.keyboard_undo_dictation) else ""
+            if (undoChip.text.toString() != expected) {
+                undoChip.text = expected
+                undoChip.contentDescription = if (look.label) null else context.getString(R.string.keyboard_undo_dictation)
+                undoChip.compoundDrawablePadding = if (look.label) dp(6) else 0
+                undoChip.setPadding(dp(if (look.label) 12 else 13), 0, dp(if (look.label) 14 else 13), 0)
+            }
         }
         if (statusText.maxLines != look.noteLines) {
             // Two lines of 14 dp fit the strip's 44 dp only set close together, and Chinese's taller lines only a little
@@ -497,6 +520,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         toolPaste.visibility = if (StripTool.Paste in tools) VISIBLE else GONE
         toolClipboard.visibility = if (StripTool.Clipboard in tools) VISIBLE else GONE
         toolUndo.visibility = if (StripTool.Undo in tools) VISIBLE else GONE
+        toolRedo.visibility = if (StripTool.Redo in tools) VISIBLE else GONE
         statusText.visibility = if (idle && !show && !chips && (!undo || spoken) && !noted && tools.isEmpty() && fresh == null) VISIBLE else GONE
         menuKey.text = context.getString(when {
             choosing -> R.string.keyboard_menu_done

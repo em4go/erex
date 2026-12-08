@@ -23,6 +23,7 @@
     <string name="keyboard_cancel_dictation">Cancelar dictado</string>
     <string name="keyboard_finish_dictation">Terminar dictado</string>
     <string name="keyboard_undo_dictation">Deshacer dictado</string>
+    <string name="keyboard_undo_delete">Deshacer “%1$s”</string>
     <string name="keyboard_kept">Insertar dictado</string>
     <string name="keyboard_kept_discard">Descartar dictado</string>
     <string name="keyboard_pane">Teclado Hex, %1$s</string>
@@ -47,7 +48,8 @@
     <string name="emoji_search_close">Cerrar búsqueda</string>
     <string name="keyboard_tool_paste">Pegar</string>
     <string name="keyboard_tool_settings">Ajustes del teclado</string>
-    <string name="keyboard_tool_undo">Deshacer autocorrección</string>
+    <string name="keyboard_tool_undo">Deshacer</string>
+    <string name="keyboard_tool_redo">Rehacer</string>
     <string name="keyboard_tools_show">Mostrar herramientas del teclado</string>
     <string name="keyboard_tools_hide">Mostrar sugerencias</string>
     <string name="keyboard_next">Siguiente teclado</string>

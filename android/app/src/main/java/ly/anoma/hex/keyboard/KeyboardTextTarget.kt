@@ -12,6 +12,7 @@ internal interface KeyboardTextTarget {
     fun capsMode(mask: Int): Int
     fun commit(text: String): Boolean
     fun deleteBefore(length: Int): Boolean
+    fun deleteSurrounding(before: Int, after: Int): Boolean = deleteBefore(before)
     fun deleteCodePointsBefore(count: Int): Boolean
     fun beginBatch()
     fun endBatch()
@@ -31,6 +32,7 @@ internal class InputConnectionTarget(private val ime: InputMethodService) : Keyb
     override fun capsMode(mask: Int) = ic?.getCursorCapsMode(mask) ?: 0
     override fun commit(text: String) = ic?.commitText(text, 1) ?: false
     override fun deleteBefore(length: Int) = ic?.deleteSurroundingText(length, 0) ?: false
+    override fun deleteSurrounding(before: Int, after: Int) = ic?.deleteSurroundingText(before, after) ?: false
     override fun deleteCodePointsBefore(count: Int) = ic?.deleteSurroundingTextInCodePoints(count, 0) ?: false
     override fun beginBatch() { ic?.beginBatchEdit() }
     override fun endBatch() { ic?.endBatchEdit() }

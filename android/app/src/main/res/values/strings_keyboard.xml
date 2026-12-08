@@ -35,6 +35,7 @@
     <string name="keyboard_cancel_dictation">Cancel dictation</string>
     <string name="keyboard_finish_dictation">Finish dictation</string>
     <string name="keyboard_undo_dictation">Undo dictation</string>
+    <string name="keyboard_undo_delete">Undo “%1$s”</string>
     <!-- The strip's offer of a dictation whose field went away (the app moved focus or closed it while it was transcribing):
          a tap types it at the cursor; the words are never shown. Its ✕ for TalkBack. -->
     <string name="keyboard_kept">Insert dictation</string>
@@ -65,7 +66,8 @@
     <string name="emoji_search_close">Close search</string>
     <string name="keyboard_tool_paste">Paste</string>
     <string name="keyboard_tool_settings">Keyboard settings</string>
-    <string name="keyboard_tool_undo">Undo autocorrection</string>
+    <string name="keyboard_tool_undo">Undo</string>
+    <string name="keyboard_tool_redo">Redo</string>
     <string name="keyboard_tools_show">Show keyboard tools</string>
     <string name="keyboard_tools_hide">Show suggestions</string>
     <string name="keyboard_next">Next keyboard</string>

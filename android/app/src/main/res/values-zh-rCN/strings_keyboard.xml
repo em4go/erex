@@ -23,6 +23,7 @@
     <string name="keyboard_cancel_dictation">取消听写</string>
     <string name="keyboard_finish_dictation">完成听写</string>
     <string name="keyboard_undo_dictation">撤销听写</string>
+    <string name="keyboard_undo_delete">撤销“%1$s”</string>
     <string name="keyboard_kept">插入听写</string>
     <string name="keyboard_kept_discard">丢弃听写</string>
     <string name="keyboard_pane">Hex 键盘，%1$s</string>
@@ -47,7 +48,8 @@
     <string name="emoji_search_close">关闭搜索</string>
     <string name="keyboard_tool_paste">粘贴</string>
     <string name="keyboard_tool_settings">键盘设置</string>
-    <string name="keyboard_tool_undo">撤销自动更正</string>
+    <string name="keyboard_tool_undo">撤销</string>
+    <string name="keyboard_tool_redo">重做</string>
     <string name="keyboard_tools_show">显示键盘工具</string>
     <string name="keyboard_tools_hide">显示建议</string>
     <string name="keyboard_next">下一个键盘</string>

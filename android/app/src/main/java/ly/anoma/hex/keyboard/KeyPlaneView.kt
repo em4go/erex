@@ -716,7 +716,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
             removeCallbacks(repeatDelete); val pressed = k.isPressed; k.isPressed = false
             val slide = deleteSlide
             when {
-                slide != null -> if (slide.words > 0) ime.engine.deleteSelection()
+                slide != null -> if (slide.words > 0) ime.engine.deleteSelection(slide.selectedText)
                 typing && deleting && !repeated && deleteGesture.tap -> k.performClick()
             }
             if (typing && pressed && slide == null) k.typedOnLift()

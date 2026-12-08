@@ -136,6 +136,15 @@ internal object ContextWords {
     /** Whether [language] has words its context decides. */
     fun decides(language: String) = language in groups
 
+    /** Returns the context-group siblings for [word] in [language] (e.g. `esta` -> `["está"]`, `termino` -> `["término", "terminó"]`). */
+    fun siblings(language: String, word: String): List<String> {
+        val list = groups[language] ?: return emptyList()
+        val lower = word.lowercase(java.util.Locale.ROOT)
+        return list.firstOrNull { group -> group.any { it.equals(lower, ignoreCase = true) } }
+            ?.filter { !it.equals(lower, ignoreCase = true) }
+            .orEmpty()
+    }
+
     /** Whether [typed], a word typed with an accent held for it, stays as typed whatever follows it:
      * in Portuguese, where "é" and "à" are among the commonest words, a held accent is the typist's
      * choice. French and Italian still let the next word revise one ("il à faim" -> "il a faim"). */
