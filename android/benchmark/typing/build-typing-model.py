@@ -28,6 +28,8 @@ when it isn't lowercase.
 
     python3 -m venv /tmp/venv && /tmp/venv/bin/pip install spylls   # Spanish only
     /tmp/venv/bin/python scripts/build-typing-model.py es <workdir> HEXKeyboard/TypingModel/es.hextm
+    # optional: max words and max bytes (defaults 110,000 / 3,600,000 for Spanish)
+    /tmp/venv/bin/python scripts/build-typing-model.py es <workdir> OUT.hextm 200000 20000000
 
 Needs about 7 GB free in <workdir> while it runs (English downloads ~240 GB of ngrams,
 Spanish ~50 GB, each file deleted once counted) and a fast connection; every stage is
@@ -462,6 +464,9 @@ def write_model(lang, vocab, total, pairs, out_path):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4 or sys.argv[1] not in FILES:
+    if len(sys.argv) not in (4, 6) or sys.argv[1] not in FILES:
         sys.exit(__doc__)
-    main(*sys.argv[1:])
+    if len(sys.argv) == 6:
+        MAX_WORDS[sys.argv[1]] = int(sys.argv[4])
+        MAX_BYTES = int(sys.argv[5])
+    main(*sys.argv[1:4])

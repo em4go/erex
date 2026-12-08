@@ -21,11 +21,15 @@ class SpanishLexiconTest {
             assertTrue("$name has no capital", (model.capitals?.percent(name) ?: -1) >= 95)
         }
         // Country/common readings are listed but deliberately not auto-capitalised.
-        for (name in listOf("irán", "ángel", "ángeles", "alajuelense", "bombonera")) {
+        for (name in listOf("irán", "ángel", "ángeles")) {
             assertTrue("$name is not in the model", model.index(name) >= 0)
             assertEquals("$name should be held at 94", 94, model.capitals?.percent(name))
         }
-        assertEquals(110_000, model.size)
+        for (name in listOf("alajuelense", "bombonera")) {
+            assertTrue("$name is not a listed word", model.validLiteral(name))
+            assertEquals("$name should be held at 94", 94, model.capitals?.percent(name))
+        }
+        assertEquals(200_000, model.size)
     }
 
     @Test fun retiredAccentsLeaveTheModelAndStayListed() {

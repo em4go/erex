@@ -6,7 +6,7 @@ forms take their cheaper tier cost; names, the everyday forms and the ContextWor
 added, retired accents and old English function words removed, and the rarest book words dropped to
 keep the same size. No news pairs are counted: B1 isolates vocabulary from frequency/pair changes.
 
-    python3 build-spanish-b1.py WORKDIR BASE.hextm OUTPUT.hextm
+    python3 build-spanish-b1.py WORKDIR BASE.hextm OUTPUT.hextm [WORDS]
 """
 import importlib, math, struct, sys, unicodedata
 from pathlib import Path
@@ -76,6 +76,7 @@ def tsv(name):
 
 def main():
     work, model, output = sys.argv[1:4]
+    target = int(sys.argv[4]) if len(sys.argv) > 4 else TARGET
     work = Path(work)
     words, costs, pairs, letters, entries, lang = load_model(model)
     old = {w: c for w, c in zip(words, costs)}
@@ -141,12 +142,12 @@ def main():
             vocab[w] = max(1, min(255, round(8 * math.log(total / max(book.get(w, 1), 1)))))
             freq[w] = book.get(w, max(1, round(total * math.exp(-vocab[w] / 8))))
     forced = set(extras) | set(context) | keep | {w for w, _ in added_names}
-    chosen = set(sorted(vocab, key=lambda w: (-freq.get(w, 0), w))[:TARGET])
+    chosen = set(sorted(vocab, key=lambda w: (-freq.get(w, 0), w))[:target])
     for w in forced:
         if w in vocab: chosen.add(w)
-    if len(chosen) > TARGET:
+    if len(chosen) > target:
         removable = sorted((w for w in chosen if w not in forced), key=lambda w: (freq.get(w, 0), w))
-        for w in removable[:len(chosen) - TARGET]: chosen.remove(w)
+        for w in removable[:len(chosen) - target]: chosen.remove(w)
     dropped = sorted((w for w in old if w not in chosen), key=lambda w: (freq.get(w, 0), w))
     # Costs: old model words keep theirs; new names/extras/context take the computed cost.
     newwords = list(chosen)
