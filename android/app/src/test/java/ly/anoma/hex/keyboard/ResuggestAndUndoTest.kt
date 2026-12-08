@@ -155,6 +155,11 @@ class ResuggestAndUndoTest {
         engine.pickSuggestion("está")
         assertEquals("Hola está bien", editor.text.toString())
         assertTrue(engine.canUndo)
+        engine.undoLastEdit()
+        assertEquals("Hola esta bien", editor.text.toString())
+        assertTrue(engine.canRedo)
+        engine.redoLastEdit()
+        assertEquals("Hola está bien", editor.text.toString())
     }
 
     @Test fun deleteSlideOffersUndoChipAndMultiStepUndoRedo() {
@@ -203,6 +208,98 @@ class ResuggestAndUndoTest {
         assertTrue(engine.canRedo)
         engine.redoLastEdit()
         assertEquals("hola mundo bonito", editor.text.toString())
+    }
+
+    private fun type(editor: FakeEditor, engine: KeyboardEngine, grid: KeyGrid, text: String) {
+        for (c in text) {
+            if (c == ' ') engine.space() else {
+                val p = grid.centres[c]!!
+                engine.letter(c.toString(), p.x, p.y, grid)
+            }
+        }
+    }
+
+    @Test fun undoTypedWordAndRedoIt() {
+        val (editor, engine, _) = setupEngine("")
+        val grid = esGrid()
+        type(editor, engine, grid, "hola")
+        assertTrue(engine.canUndo)
+        engine.undoLastEdit()
+        assertEquals("", editor.text.toString())
+        assertTrue(engine.canRedo)
+        engine.redoLastEdit()
+        assertEquals("hola", editor.text.toString())
+    }
+
+    @Test fun undoCurrentWordAfterACommittedWord() {
+        val (editor, engine, _) = setupEngine("")
+        val grid = esGrid()
+        type(editor, engine, grid, "hola ")
+        type(editor, engine, grid, "mu")
+        engine.undoLastEdit()
+        assertEquals("hola ", editor.text.toString())
+        assertTrue(engine.canUndo)
+        engine.undoLastEdit()
+        assertEquals("", editor.text.toString())
+        assertTrue(engine.canRedo)
+        engine.redoLastEdit()
+        assertEquals("hola ", editor.text.toString())
+        engine.redoLastEdit()
+        assertEquals("hola mu", editor.text.toString())
+    }
+
+    @Test fun typingAfterUndoClearsRedoAndDoesNotInsertStaleText() {
+        val (editor, engine, _) = setupEngine("")
+        val grid = esGrid()
+        type(editor, engine, grid, "hola ")
+        engine.undoLastEdit()
+        assertEquals("", editor.text.toString())
+        type(editor, engine, grid, "mu")
+        assertEquals("mu", editor.text.toString())
+        assertFalse(engine.canRedo)
+        engine.redoLastEdit()
+        assertEquals("mu", editor.text.toString())
+    }
+
+    @Test fun undoAndRedoAnAutocorrection() {
+        val (editor, engine, _) = setupEngine("")
+        val grid = esGrid()
+        type(editor, engine, grid, "tambien")
+        engine.space()
+        assertEquals("también ", editor.text.toString())
+        engine.undoLastEdit()
+        assertEquals("tambien", editor.text.toString())
+        assertTrue(engine.canRedo)
+        engine.redoLastEdit()
+        assertEquals("también ", editor.text.toString())
+    }
+
+    @Test fun undoOnlyAppliesWhereItsCaretIs() {
+        val (editor, engine, _) = setupEngine("")
+        val grid = esGrid()
+        type(editor, engine, grid, "hola")
+        assertTrue(engine.canUndo)
+        editor.setSelection(0, 0)
+        engine.updateSelection(4, 4, 0, 0)
+        assertFalse(engine.canUndo)
+        editor.setSelection(4, 4)
+        engine.updateSelection(0, 0, 4, 4)
+        assertTrue(engine.canUndo)
+        engine.undoLastEdit()
+        assertEquals("", editor.text.toString())
+    }
+
+    @Test fun undoBackspaceRestoresTheDeletedLetter() {
+        val (editor, engine, _) = setupEngine("")
+        val grid = esGrid()
+        type(editor, engine, grid, "hola")
+        engine.delete()
+        assertEquals("hol", editor.text.toString())
+        engine.undoLastEdit()
+        assertEquals("hola", editor.text.toString())
+        assertTrue(engine.canRedo)
+        engine.redoLastEdit()
+        assertEquals("hol", editor.text.toString())
     }
 
     @Test fun multiStepUndoWorksAcrossCommittedWordsAndAutocorrections() {

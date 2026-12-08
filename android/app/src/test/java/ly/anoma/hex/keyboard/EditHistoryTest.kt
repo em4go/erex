@@ -40,4 +40,32 @@ class EditHistoryTest {
         assertFalse(h.canUndo)
         assertFalse(h.canRedo)
     }
+
+    @Test fun coalescesATypingRunButStartsANewWord() {
+        val h = EditHistory()
+        h.recordInsertion("h", newGroup = true, cursorBefore = 0, cursorAfter = 1)
+        h.recordInsertion("o", newGroup = false, cursorBefore = 1, cursorAfter = 2)
+        h.recordInsertion(" ", newGroup = false, cursorBefore = 2, cursorAfter = 3)
+        h.recordInsertion("m", newGroup = true, cursorBefore = 3, cursorAfter = 4)
+
+        assertEquals(EditHistory.Entry("", "m", 3, 4, typing = true), h.popUndo())
+        assertEquals(EditHistory.Entry("", "ho ", 0, 3, typing = true), h.popUndo())
+    }
+
+    @Test fun coalescesConsecutiveBackspacesAsOneDeletion() {
+        val h = EditHistory()
+        h.recordDeletion("o", cursorBefore = 2, cursorAfter = 1)
+        h.recordDeletion("h", cursorBefore = 1, cursorAfter = 0)
+
+        assertEquals(EditHistory.Entry("ho", "", 2, 0, typing = true), h.popUndo())
+    }
+
+    @Test fun recordingAfterUndoClearsRedo() {
+        val h = EditHistory()
+        h.recordInsertion("a", newGroup = true, cursorBefore = 0, cursorAfter = 1)
+        h.popUndo()
+        assertTrue(h.canRedo)
+        h.recordInsertion("b", newGroup = true, cursorBefore = 0, cursorAfter = 1)
+        assertFalse(h.canRedo)
+    }
 }
