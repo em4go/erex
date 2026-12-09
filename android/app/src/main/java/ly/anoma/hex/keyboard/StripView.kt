@@ -588,6 +588,10 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         EntityKind.Email -> R.drawable.ic_email
         EntityKind.Url -> R.drawable.ic_link
         EntityKind.Phone -> R.drawable.ic_phone
+        EntityKind.Address -> R.drawable.ic_location
+        EntityKind.Date -> R.drawable.ic_calendar
+        EntityKind.Time -> R.drawable.ic_clock
+        EntityKind.Number -> R.drawable.ic_number
     }
     /** The menu opened: the hint line shows its page's title and goes back a page when tapped. */
     fun menuOpened() { statusText.isClickable = true }

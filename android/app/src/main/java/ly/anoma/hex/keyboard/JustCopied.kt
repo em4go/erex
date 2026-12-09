@@ -1,6 +1,6 @@
 package ly.anoma.hex.keyboard
 
-/** Labs › Keyboard › Offer what I just copied (#3188): the text copied in the last 2 minutes, as a chip in the strip's
+/** Labs › Keyboard › Offer what I just copied (#3188): the text copied in the last 2 minutes, as chips in the strip's
  * empty line where Keyboard tools would show. It reads only what Clipboard history already kept, never the clipboard, so
  * every copy Clipboard history skips (sensitive, Hex's own, a password or no-learning field) is never offered. */
 internal object JustCopied {
@@ -8,7 +8,7 @@ internal object JustCopied {
     const val FRESH_MS = 2 * 60 * 1000L
 
     /** How many snippets from one copy the strip shows; the full text always has its own chip. */
-    const val MAX_SNIPPETS = 4
+    const val MAX_SNIPPETS = 6
 
     /** The newest kept text when it was copied in the last [FRESH_MS] before [now], and after [offered], the newest copy
      * already tapped, dismissed or typed past: each copy is offered once. A clock set back offers nothing. */
