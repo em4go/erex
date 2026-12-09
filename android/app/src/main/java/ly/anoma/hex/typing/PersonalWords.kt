@@ -65,39 +65,35 @@ internal class PersonalWords(private val model: TypingModel, words: Collection<S
     /** Whether `spelling` is one of your words or a shortcut's phrase, in any case. */
     fun owns(spelling: String) = index(spelling) >= 0 || shortcuts.values.any { it.equals(spelling, ignoreCase = true) }
 
-    /** Your words that start with `prefix` and are longer, in your spelling, shortest first. */
+    /** Your words that start with `prefix` and are longer, in your spelling, shortest first.
+     * Unaccented base letters in [prefix] also match accented/ñ words; explicit accents stay strict. */
     @JvmOverloads
     fun completions(prefix: String, limit: Int = 4): List<String> {
         if (limit <= 0 || texts.isEmpty()) return emptyList()
         val lower = prefix.lowercase()
-        // Binary-search the sorted lowercase spellings to isolate [lo, end) in O(log N), then keep
-        // the shortest `limit` spellings in stable order without boxing or sorting 50,000 matches.
-        var lo = 0; var hi = lowers.size
-        while (lo < hi) {
-            val mid = (lo + hi) ushr 1
-            if (lowers[mid] < lower) lo = mid + 1 else hi = mid
-        }
-        var a = lo; var end = lowers.size
-        while (a < end) {
-            val mid = (a + end) ushr 1
-            if (lowers[mid].startsWith(lower)) a = mid + 1 else end = mid
-        }
-        if (lo < end && lowers[lo].length <= lower.length) lo++
-        if (lo >= end) return emptyList()
-        val cap = minOf(limit, end - lo)
+        val ranges = model.foldedRanges(lower, this)
+        if (ranges.isEmpty()) return emptyList()
+        var total = 0
+        for (r in ranges) total += r.toInt() - (r ushr 32).toInt()
+        val cap = minOf(limit, total)
+        if (cap <= 0) return emptyList()
         val best = IntArray(cap)
         var count = 0
-        for (i in lo until end) {
-            if (lowers[i].length <= lower.length) continue
-            val len = texts[i].length
-            if (count == cap && len >= texts[best[count - 1]].length) continue
-            var at = count
-            if (count < cap) count++
-            while (at > 0 && texts[best[at - 1]].length > len) {
-                if (at < cap) best[at] = best[at - 1]
-                at--
+        for (r in ranges) {
+            val lo = (r ushr 32).toInt()
+            val end = r.toInt()
+            for (i in lo until end) {
+                if (lowers[i].length <= lower.length) continue
+                val len = texts[i].length
+                if (count == cap && len >= texts[best[count - 1]].length) continue
+                var at = count
+                if (count < cap) count++
+                while (at > 0 && texts[best[at - 1]].length > len) {
+                    if (at < cap) best[at] = best[at - 1]
+                    at--
+                }
+                best[at] = i
             }
-            best[at] = i
         }
         return List(count) { texts[best[it]] }
     }
@@ -149,7 +145,13 @@ internal class PersonalWords(private val model: TypingModel, words: Collection<S
          * answers anyone else with nothing; any failure reads as nothing. Read it off the main thread.
          * [imported] (Labs › Keyboard › SwiftKey words) joins after it, less the words the model already
          * has, which need no help and would only crowd its own completions out. */
-        fun read(resolver: ContentResolver, model: TypingModel, imported: List<String> = emptyList()): PersonalWords {
+        @JvmOverloads
+        fun read(
+            resolver: ContentResolver,
+            model: TypingModel,
+            imported: List<String> = emptyList(),
+            contacts: List<String> = emptyList(),
+        ): PersonalWords {
             val words = ArrayList<String>()
             val shortcuts = HashMap<String, String>()
             try {
@@ -168,7 +170,11 @@ internal class PersonalWords(private val model: TypingModel, words: Collection<S
             } catch (_: RuntimeException) {
                 words.clear(); shortcuts.clear()
             }
-            return PersonalWords(model, words + newTo(model, imported), shortcuts)
+            return PersonalWords(
+                model,
+                words + ContactNames.filterForModel(model, contacts) + newTo(model, imported),
+                shortcuts,
+            )
         }
 
         /** The [imported] words the model doesn't already have. */

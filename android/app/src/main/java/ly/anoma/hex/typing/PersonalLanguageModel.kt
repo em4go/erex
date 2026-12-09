@@ -116,7 +116,8 @@ internal class PersonalLanguageModel(private val clockMs: () -> Long = System::c
             .toList()
     }
 
-    /** Personal completions for a [prefix] in [language], preferring trigram then bigram then unigram matches. */
+    /** Personal completions for a [prefix] in [language], preferring trigram then bigram then unigram matches.
+     * Unaccented base letters in [prefix] match accented/ñ words; explicit accents stay strict. */
     @Synchronized fun completions(
         language: String,
         prefix: String,
@@ -130,24 +131,25 @@ internal class PersonalLanguageModel(private val clockMs: () -> Long = System::c
         val scored = HashMap<String, Double>()
         val prev = previous?.let(::normalize)
         val prev2 = beforePrevious?.let(::normalize)
+        fun exactBonus(w: String): Double = if (w.startsWith(p)) 0.01 else 0.0
         if (prev2 != null && prev != null && prev2 != prev) {
             bucket.trigrams["$prev2 $prev"]?.forEach { (w, e) ->
-                if (w.length > p.length && w.startsWith(p) && e.count >= MIN_TRIGRAM_COUNT) {
-                    scored[w] = 30.0 + score(e, day) * TRIGRAM_WEIGHT
+                if (matchesPrefix(w, p) && e.count >= MIN_TRIGRAM_COUNT) {
+                    scored[w] = 30.0 + score(e, day) * TRIGRAM_WEIGHT + exactBonus(w)
                 }
             }
         }
         if (prev != null) {
             bucket.bigrams[prev]?.forEach { (w, e) ->
-                if (w.length > p.length && w.startsWith(p) && e.count >= MIN_BIGRAM_COUNT) {
-                    val bi = 10.0 + score(e, day) * BIGRAM_WEIGHT
+                if (matchesPrefix(w, p) && e.count >= MIN_BIGRAM_COUNT) {
+                    val bi = 10.0 + score(e, day) * BIGRAM_WEIGHT + exactBonus(w)
                     scored[w] = maxOf(scored[w] ?: 0.0, bi)
                 }
             }
         }
         for ((w, e) in bucket.unigrams) {
-            if (w.length > p.length && w.startsWith(p) && e.count >= MIN_UNIGRAM_COUNT) {
-                scored[w] = maxOf(scored[w] ?: 0.0, score(e, day))
+            if (matchesPrefix(w, p) && e.count >= MIN_UNIGRAM_COUNT) {
+                scored[w] = maxOf(scored[w] ?: 0.0, score(e, day) + exactBonus(w))
             }
         }
         return scored.entries.asSequence()
@@ -305,6 +307,29 @@ internal class PersonalLanguageModel(private val clockMs: () -> Long = System::c
             if (clean.any { !it.isLetter() && it != '\'' }) return null
             if (!clean.first().isLetter() || !clean.last().isLetter()) return null
             return clean
+        }
+
+        private fun foldBase(c: Char): Char = when (c) {
+            'á', 'à', 'â', 'ä', 'ã', 'å' -> 'a'
+            'é', 'è', 'ê', 'ë' -> 'e'
+            'í', 'ì', 'î', 'ï' -> 'i'
+            'ó', 'ò', 'ô', 'ö', 'õ', 'ø' -> 'o'
+            'ú', 'ù', 'û', 'ü' -> 'u'
+            'ñ' -> 'n'
+            'ç' -> 'c'
+            'ý', 'ÿ' -> 'y'
+            else -> c
+        }
+
+        private fun matchesPrefix(word: String, prefix: String): Boolean {
+            if (word.length <= prefix.length) return false
+            for (i in prefix.indices) {
+                val pc = prefix[i]
+                val wc = word[i]
+                if (wc == pc) continue
+                if (foldBase(pc) != pc || foldBase(wc) != pc) return false
+            }
+            return true
         }
 
         /** Deserializes both `v2` (trigrams + starters + recency days) and legacy `v1` data cleanly. */

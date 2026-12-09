@@ -1,13 +1,17 @@
 package ly.anoma.hex
 
+import android.Manifest
 import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
@@ -197,6 +201,10 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val swiftKeyLayout = remember(revision) { typing.swiftKeyLayout }
     val compactGerman = remember(revision) { typing.compactGerman }
     val learnWords = remember(revision) { typing.learnWords }
+    val contactNames = remember(revision) { typing.contactNames }
+    val contactsPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        typing.contactNames = granted
+    }
     val learnPhrases = remember(revision) { typing.learnPhrases }
     val phrasesStored = remember(revision) { PersonalLanguageStore.stored(context) }
     var resettingPhrases by remember { mutableStateOf(false) }
@@ -465,6 +473,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 R.string.pick_model to R.string.settings_privacy_lab_model,
                                 R.string.clipboard_history to R.string.settings_privacy_lab_clipboard,
                                 R.string.imported_words to R.string.settings_privacy_lab_words,
+                                R.string.contact_names to R.string.settings_privacy_lab_contacts,
                                 R.string.learn_words to R.string.settings_privacy_lab_learned).forEachIndexed { i, (name, keeps) ->
                                 if (i != 0) Rule()
                                 Entry(stringResource(name), stringResource(keeps), titleLines = Int.MAX_VALUE, noteLines = Int.MAX_VALUE)
@@ -709,6 +718,17 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 Rule()
                                 Toggle(stringResource(R.string.learn_words), stringResource(R.string.learn_words_detail),
                                     learnWords) { typing.learnWords = it }
+                                Rule()
+                                Toggle(stringResource(R.string.contact_names), stringResource(R.string.contact_names_detail),
+                                    contactNames, noteLines = Int.MAX_VALUE) { on ->
+                                    if (!on) {
+                                        typing.contactNames = false
+                                    } else if (context.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
+                                        typing.contactNames = true
+                                    } else {
+                                        contactsPermission.launch(Manifest.permission.READ_CONTACTS)
+                                    }
+                                }
                                 Rule()
                                 Toggle(stringResource(R.string.learn_phrases), stringResource(R.string.learn_phrases_detail),
                                     learnPhrases, noteLines = Int.MAX_VALUE) { typing.learnPhrases = it }

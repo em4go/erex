@@ -1,6 +1,8 @@
 package ly.anoma.hex.keyboard
 
 import android.inputmethodservice.InputMethodService
+import android.os.SystemClock
+import android.view.KeyEvent
 
 /** Everything the keyboard engine may read from or do to the editor. The IME passes its live
  * InputConnection; a test can pass a fake. Each call reaches the field focused at that moment. */
@@ -20,6 +22,7 @@ internal interface KeyboardTextTarget {
     fun performEditorAction(id: Int): Boolean
     fun defaultEditorAction(): Boolean
     fun sendKey(code: Int)
+    fun sendKey(code: Int, shifted: Boolean) { if (!shifted) sendKey(code) }
 }
 
 /** The current editor's InputConnection, looked up on every call: it changes with each field. */
@@ -40,4 +43,12 @@ internal class InputConnectionTarget(private val ime: InputMethodService) : Keyb
     override fun performEditorAction(id: Int) = ic?.performEditorAction(id) ?: false
     override fun defaultEditorAction() = ime.sendDefaultEditorAction(true)
     override fun sendKey(code: Int) = ime.sendDownUpKeyEvents(code)
+    override fun sendKey(code: Int, shifted: Boolean) {
+        if (!shifted) { sendKey(code); return }
+        val conn = ic ?: return
+        val now = SystemClock.uptimeMillis()
+        val meta = KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+        conn.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0, meta))
+        conn.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0, meta))
+    }
 }

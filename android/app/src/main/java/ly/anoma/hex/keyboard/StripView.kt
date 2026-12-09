@@ -97,8 +97,10 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     // Labs › Keyboard › Offer what I just copied: the text copied in the last 2 minutes, once, in the tools' place.
     private val copyRow = LinearLayout(context)
     private val copyChip = TextView(context)
+    private val copyFullChip = TextView(context)
     private val copyClose = FrameLayout(context)
     private var copy: CopiedText? = null
+    private var copyOffer: JustCopied.CopyOffer? = null
     private val copyExpired = Runnable { update() }
 
     private val well = FrameLayout(context)
@@ -237,16 +239,36 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             setCompoundDrawablesRelativeWithIntrinsicBounds(context.getDrawable(R.drawable.ic_clipboard)?.mutate()?.apply {
                 setTint(ink); setBounds(0, 0, dp(16), dp(16))
             }, null, null, null)
-            setOnClickListener { host.flushRollover(); copy?.let { ClipboardHistory.offered(it.copiedAt); copy = null; ime.pasteCopied(it.text); update() } }
+            setOnClickListener {
+                host.flushRollover()
+                copy?.let {
+                    val toPaste = copyOffer?.paste ?: it.text
+                    ClipboardHistory.offered(it.copiedAt); copy = null; copyOffer = null; ime.pasteCopied(toPaste); update()
+                }
+            }
+        }
+        copyFullChip.apply {
+            text = context.getString(R.string.keyboard_paste_full)
+            useInter(500); setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f); setTextColor(quiet)
+            maxLines = 1; gravity = Gravity.CENTER; includeFontPadding = false; isFocusable = true
+            background = shape(key, dp(15).toFloat()); setPadding(dp(10), 0, dp(10), 0)
+            visibility = GONE
+            setOnClickListener {
+                host.flushRollover()
+                copy?.let { ClipboardHistory.offered(it.copiedAt); copy = null; copyOffer = null; ime.pasteCopied(it.text); update() }
+            }
         }
         copyClose.apply {
             isFocusable = true; contentDescription = context.getString(R.string.keyboard_note_dismiss)
             addView(icon(R.drawable.ic_cancel), LayoutParams(dp(16), dp(16), Gravity.CENTER))
-            setOnClickListener { copy?.let { ClipboardHistory.offered(it.copiedAt); copy = null; update() } }
+            setOnClickListener { copy?.let { ClipboardHistory.offered(it.copiedAt); copy = null; copyOffer = null; update() } }
         }
         copyRow.gravity = Gravity.CENTER_VERTICAL
         copyRow.addView(copyChip, LinearLayout.LayoutParams(0, dp(30), 1f).apply {
             marginStart = dp(4)
+        })
+        copyRow.addView(copyFullChip, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply {
+            marginStart = dp(6)
         })
         copyRow.addView(copyClose, LinearLayout.LayoutParams(dp(40), -1))
         copyRow.visibility = GONE
@@ -535,10 +557,16 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             removeCallbacks(copyExpired)
             copy = fresh
             if (fresh != null) {
-                val label = JustCopied.label(fresh.text)
-                copyChip.text = label
-                copyChip.contentDescription = context.getString(R.string.keyboard_paste_copied, label)
+                val offer = JustCopied.prepare(fresh.text)
+                copyOffer = offer
+                copyChip.text = offer.label
+                copyChip.contentDescription = context.getString(R.string.keyboard_paste_copied, offer.label)
+                copyFullChip.visibility = if (offer.extracted != null) VISIBLE else GONE
+                copyFullChip.contentDescription = context.getString(R.string.keyboard_paste_copied, JustCopied.label(fresh.text))
                 postDelayed(copyExpired, (fresh.copiedAt + JustCopied.FRESH_MS - System.currentTimeMillis()).coerceAtLeast(0) + 1)
+            } else {
+                copyOffer = null
+                copyFullChip.visibility = GONE
             }
         }
         copyRow.visibility = if (fresh != null) VISIBLE else GONE

@@ -111,14 +111,19 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var importedWords: Boolean
         get() = prefs.getBoolean(USE_IMPORTED_WORDS, false)
         set(value) { prefs.edit().putBoolean(USE_IMPORTED_WORDS, value).apply() }
+    /** Labs › Keyboard › Contact names: reads contact display names locally into memory when enabled and permission
+     * is granted so names and surnames are suggested, accented and capitalized properly. Off by default. */
+    var contactNames: Boolean
+        get() = prefs.getBoolean(CONTACT_NAMES, false)
+        set(value) { prefs.edit().putBoolean(CONTACT_NAMES, value).apply() }
     /** Labs › Keyboard › Punctuation after autocorrect: a clause mark typed right after an autocorrection or a text
      * replacement on space takes the space it typed, as one does after a pick (#2813). Off by default. */
     var marksTakeFixSpace: Boolean
         get() = prefs.getBoolean(MARKS_TAKE_FIX_SPACE, false)
         set(value) { prefs.edit().putBoolean(MARKS_TAKE_FIX_SPACE, value).apply() }
-    /** Labs › Keyboard › Space after punctuation: outside URL fields, a clause mark that takes a pick's space (or, with
-     * Punctuation after autocorrect, a fix's) puts it back after itself ("here", ",", gives "here, "), and a space typed
-     * straight after is swallowed as one after a pick is (#3000). Off by default. */
+    /** Labs › Keyboard › Space after punctuation: inserts a space automatically after , . ? ! ; : when typing
+     * (also when a clause mark takes a pick's/fix's space), respecting decimals, times, URLs, emails, abbreviations
+     * and ellipses, and swallowing a space typed straight after (#3000). Off by default. */
     var marksKeepSpace: Boolean
         get() = prefs.getBoolean(MARKS_KEEP_SPACE, false)
         set(value) { prefs.edit().putBoolean(MARKS_KEEP_SPACE, value).apply() }
@@ -352,6 +357,7 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val LETTER_SPACES = "letterSpaces"
         const val SHIFTED_WORDS = "shiftedWords"
         const val USE_IMPORTED_WORDS = "importedWords"
+        const val CONTACT_NAMES = "contactNames"
         /** A counter [ImportedWords] bumps whenever the imported list changes, so the keyboard reads it again. */
         const val IMPORTED_WORDS = "importedWordsRevision"
         /** How many imported words are kept, saved with them. */

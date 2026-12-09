@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.ContactsContract
 import android.provider.UserDictionary
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
@@ -62,6 +63,7 @@ import ly.anoma.hex.speech.keepAwake
 import ly.anoma.hex.speech.swipeUnreadableIn
 import ly.anoma.hex.speech.typingLayout
 import ly.anoma.hex.typing.AdaptiveTouchStore
+import ly.anoma.hex.typing.ContactNames
 import ly.anoma.hex.typing.FastTaps
 import ly.anoma.hex.typing.ImportedWords
 import ly.anoma.hex.typing.NeuralLmStore
@@ -144,10 +146,29 @@ class HexKeyboard : InputMethodService() {
             words.execute { added.clear() }
         }
     }
+    private val contactsObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) { engine.personalWordsChanged() }
+    }
+    private var watchingContacts = false
+    private fun syncContactsObserver() {
+        val watch = feedback.contactNames &&
+            checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+        if (watch == watchingContacts) return
+        watchingContacts = watch
+        if (watch) contentResolver.registerContentObserver(ContactsContract.Contacts.CONTENT_URI, true, contactsObserver)
+        else contentResolver.unregisterContentObserver(contactsObserver)
+    }
     internal val engine: KeyboardEngine by lazy {
         KeyboardEngine(InputConnectionTarget(this), feedback, { layoutLanguage }, { typingLanguage },
             { SpatialDecoder(TypingModel.sharedAsset(assets, it)) },
-            readPersonal = { PersonalWords.read(contentResolver, it, if (feedback.importedWords) ImportedWords.read(this) else emptyList()) },
+            readPersonal = {
+                PersonalWords.read(
+                    contentResolver,
+                    it,
+                    if (feedback.importedWords) ImportedWords.read(this) else emptyList(),
+                    if (feedback.contactNames) ContactNames.read(this) else emptyList(),
+                )
+            },
             background = words,
             emoji = EmojiWords(assets, words),
             learned = { if (preferences.learnFixes) fixes.record(it) },
@@ -196,6 +217,7 @@ class HexKeyboard : InputMethodService() {
         if (key == TypingPreferences.SEARCH_AUTOCORRECT) engine.searchAutocorrectChanged()
         if (key == TypingPreferences.HEX_KEY_LEFT) view?.hexKeySideChanged()
         if (key == TypingPreferences.USE_IMPORTED_WORDS || key == TypingPreferences.IMPORTED_WORDS) engine.personalWordsChanged()
+        if (key == TypingPreferences.CONTACT_NAMES) { syncContactsObserver(); engine.personalWordsChanged() }
         if (key == TypingPreferences.CLIPBOARD_HISTORY) clipKeeper.sync()
         if (key == TypingPreferences.OFFER_COPIED || key == TypingPreferences.CLIPBOARD_HISTORY) view?.toolsChanged()
     }
@@ -345,6 +367,7 @@ class HexKeyboard : InputMethodService() {
         EmojiSupport.ensureInit(this)
         getSharedPreferences("typing", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(typingChanged)
         contentResolver.registerContentObserver(UserDictionary.Words.CONTENT_URI, true, dictionaryChanged)
+        syncContactsObserver()
         capture = MicCapture(applicationContext, LocalSpeech(applicationContext), DictationPlace.Keyboard, update = ::showStatus, meter = ::showLevel,
             insert = ::commitSpeech)
         // The lab off is the keyboard it always was: never touch the system's subtype list for it.
@@ -848,6 +871,7 @@ class HexKeyboard : InputMethodService() {
         dropKept()
         getSharedPreferences("typing", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(typingChanged)
         contentResolver.unregisterContentObserver(dictionaryChanged); words.shutdownNow()
+        if (watchingContacts) { contentResolver.unregisterContentObserver(contactsObserver); watchingContacts = false }
         viewing = false; watchClipboard()
         clipKeeper.stop()
         ClipboardHistory.changed = null; expiry.removeCallbacks(expire); awaitExpiry(false)

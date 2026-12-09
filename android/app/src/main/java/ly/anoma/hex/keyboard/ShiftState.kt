@@ -39,36 +39,47 @@ internal class ShiftState {
         private set
     var held = false
         private set
+    var manual = false
+        private set
     private var typedWhileHeld = false
     private var lastTapDown = -1L
 
     val uppercase get() = mode != Mode.Off || held
     val locked get() = mode == Mode.Locked
+    /** Whether sliding on the space bar should extend selection: either Shift is held (chord) or
+     * was tapped manually (not auto-capitalisation or caps lock). */
+    val selectsOnCursorSlide get() = held || (mode == Mode.On && manual)
 
     fun down(now: Long) {
         held = true; typedWhileHeld = false
         when {
-            mode == Mode.Locked -> { mode = Mode.Off; lastTapDown = -1 }
-            lastTapDown >= 0 && now - lastTapDown < DOUBLE_TAP_MS -> { mode = Mode.Locked; lastTapDown = -1 }
-            else -> { mode = if (mode == Mode.Off) Mode.On else Mode.Off; lastTapDown = now }
+            mode == Mode.Locked -> { mode = Mode.Off; manual = false; lastTapDown = -1 }
+            lastTapDown >= 0 && now - lastTapDown < DOUBLE_TAP_MS -> { mode = Mode.Locked; manual = false; lastTapDown = -1 }
+            else -> {
+                val nextOn = mode == Mode.Off
+                mode = if (nextOn) Mode.On else Mode.Off
+                manual = nextOn
+                lastTapDown = now
+            }
         }
     }
 
     /** A chord (a letter typed while held) neither stays on nor counts towards a double tap. */
     fun up() {
         held = false
-        if (typedWhileHeld) { typedWhileHeld = false; lastTapDown = -1; if (mode != Mode.Locked) mode = Mode.Off }
+        if (typedWhileHeld) { typedWhileHeld = false; lastTapDown = -1; if (mode != Mode.Locked) { mode = Mode.Off; manual = false } }
     }
 
     /** A character went in. */
     fun typed() {
         if (held) typedWhileHeld = true else if (mode == Mode.On) mode = Mode.Off
+        manual = false
         lastTapDown = -1
     }
 
     /** Auto-capitalisation after an edit or a field change; leaves caps lock and a held shift alone. */
-    fun auto(capitalize: Boolean) { if (mode != Mode.Locked && !held) mode = if (capitalize) Mode.On else Mode.Off }
+    fun auto(capitalize: Boolean) { if (mode != Mode.Locked && !held) { mode = if (capitalize) Mode.On else Mode.Off; manual = false } }
 
-    fun reset() { mode = Mode.Off; held = false; typedWhileHeld = false; lastTapDown = -1 }
+    fun reset() { mode = Mode.Off; held = false; manual = false; typedWhileHeld = false; lastTapDown = -1 }
     fun forgetTap() { lastTapDown = -1 }
 }

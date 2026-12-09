@@ -25,6 +25,7 @@ import ly.anoma.hex.typing.PersonalLanguageModel
 import ly.anoma.hex.typing.SpanishQuestionMarks
 import ly.anoma.hex.typing.PersonalWords
 import ly.anoma.hex.typing.RetroactiveRepair
+import ly.anoma.hex.typing.SelectionWrap
 import ly.anoma.hex.typing.SmartQuotes
 import ly.anoma.hex.typing.SpatialDecoder
 import ly.anoma.hex.typing.Suggestion
@@ -175,11 +176,14 @@ internal class KeyboardEngine(
     /** A swipe just typed, waiting for the next word to tell whether another reading was the one. */
     private var swipeRepair: RetroactiveRepair.SwipeSnapshot? = null
     private var openingMarkUndo: Pair<String, String>? = null
+    private data class WrapUndo(val wrapped: String, val original: String, val start: Int)
+    private var wrapUndo: WrapUndo? = null
     // Labs › Keyboard › Learn new words: the spelling an undone autocorrection put back, the text before it then
     // ([before]) and right after it ([anchor]). It is learned only once that same word ends unchanged (space or a
     // closing mark); any delete, letter or other edit drops it, so holding Delete never teaches a typo.
     private val kept = PendingKeep()
     private val shift = ShiftState()
+    private val symbolReturn = SymbolReturn()
     private var symbols = false
     private var more = false
     // A number, phone or date field's pad, or the number pad the symbol page's 1234 key opens.
@@ -267,6 +271,7 @@ internal class KeyboardEngine(
     // with its fix on space: a clause mark takes it as it takes a pick's ("keyboadr", space, "." gives "keyboard.").
     // A space typed after an unchanged word keeps it. Off, it is never set, so nothing changes.
     private var fixedAnchor: String? = null
+    private var autoSpaceAnchor: String? = null
     private var heldAnchor: String? = null
     var secure = true
         private set
@@ -328,7 +333,7 @@ internal class KeyboardEngine(
         fast = fastTaps()
         pad = Pad.of(attribute.inputType)
         symbols = pad != null
-        more = false; shift.reset()
+        more = false; shift.reset(); symbolReturn.reset()
         selStart = attribute.initialSelStart; selEnd = attribute.initialSelEnd
         refreshCaps(force = true)
     }
@@ -382,6 +387,7 @@ internal class KeyboardEngine(
                 inspected = null
                 showStrip(emptyList())
             }
+            if (externalMove) wrapUndo = null
             if (externalMove && newSelStart == newSelEnd && newSelStart >= 0 && expectedCaret < 0 &&
                 wordField && !secure && !keyEventEditor && !symbols && pad == null && !swiping &&
                 word?.token.isNullOrEmpty() && swiped == null && takenBack == null && dictated == null && deletedUndo == null) {
@@ -510,7 +516,7 @@ internal class KeyboardEngine(
         surface?.showPage(KeyboardPage(layoutLanguage(), symbols, more, shift.uppercase, shift.locked, EnterKey.from(editor),
             FieldKind.of(editor?.inputType ?: 0), pad, feedback.numberRow,
             if (feedback.localCurrency && pad == null) LocalCurrency.local() else null, feedback.swiftKeyLayout,
-            feedback.compactGerman))
+            feedback.compactGerman, symbolsLocked = symbols && symbolReturn.locked))
         // The strip's Emoji tool follows the page (Labs › Keyboard › Keyboard tools): the keys' emoji key is
         // on the letters only, never on a symbol page or a pad.
         val emoji = emojiAvailable
@@ -561,6 +567,7 @@ internal class KeyboardEngine(
     fun moreSymbols() {
         if (!symbols) return
         more = !more
+        symbolReturn.onMoreSymbols()
         showPlane()
     }
     /** Cancels a held shift without locking or toggling symbol pages. */
@@ -572,15 +579,28 @@ internal class KeyboardEngine(
         if (!shift.locked) shift.auto(capsWanted())
         if (!symbols && was != shift.uppercase) showPlane()
     }
+    private fun returnToLettersFromSymbols() {
+        symbols = false; more = false; symbolReturn.reset(); shift.forgetTap(); refreshCaps(force = true)
+    }
     /** ?123 and ABC. A word being typed goes along, as on Gboard and iPhone Hex: its strip stays, a mark on the
-     * symbol page ends it as on the letters ("teh" ?123 "?" is "the?"), and back on the letters it goes on. */
+     * symbol page ends it as on the letters ("teh" ?123 "?" is "the?"), and back on the letters it goes on.
+     * Double-tapping ?123 locks the symbol page until ABC is tapped. */
     fun mode() {
         if (shift.held) {
             shift.typed()
             shift.up()
             if (!shift.locked) shift.auto(capsWanted())
         }
-        symbols = !symbols; more = false; shift.forgetTap(); showPlane()
+        if (pad == null) {
+            val wasSymbols = symbols
+            val nextSymbols = symbolReturn.onModeTap(wasSymbols, clock())
+            if (wasSymbols && nextSymbols) { showPlane(); return }
+            symbols = nextSymbols
+        } else {
+            symbols = !symbols
+            symbolReturn.reset()
+        }
+        more = false; shift.forgetTap(); showPlane()
         val w = word
         if (w != null && w.token.isNotEmpty() && wordBeforeCursorMatches(w)) { showSuggestions(w); return }
         resetTyping(); clearSpaces(); showStrip(emptyList())
@@ -589,16 +609,16 @@ internal class KeyboardEngine(
     fun letters() {
         if (pad == null && !symbols) return
         adaptive?.forget(); resetTyping(); clearSpaces(); showStrip(emptyList())
-        pad = null; symbols = false; more = false; shift.forgetTap(); showPlane()
+        pad = null; symbols = false; more = false; symbolReturn.reset(); shift.forgetTap(); showPlane()
     }
     /** A pad's own switches: the phone pad's symbols and back, the symbol page's 1234 key. */
-    fun pad(next: Pad) { adaptive?.forget(); resetTyping(); clearSpaces(); showStrip(emptyList()); pad = next; symbols = true; more = false; showPlane() }
+    fun pad(next: Pad) { adaptive?.forget(); resetTyping(); clearSpaces(); showStrip(emptyList()); pad = next; symbols = true; more = false; symbolReturn.reset(); showPlane() }
     /** The symbol pad's !?#: back to the symbol page. */
-    fun symbolsPage() { adaptive?.forget(); resetTyping(); pad = null; symbols = true; more = false; showPlane() }
+    fun symbolsPage() { adaptive?.forget(); resetTyping(); pad = null; symbols = true; more = false; symbolReturn.reset(); showPlane() }
     private fun resetTyping() {
-        cancelChip(); word?.reset(); undo = null; openingMarkUndo = null; inspected = null; expectedCaret = -1; pendingCarets.clear(); prefix = ""; kept.drop()
+        cancelChip(); word?.reset(); undo = null; openingMarkUndo = null; wrapUndo = null; inspected = null; expectedCaret = -1; pendingCarets.clear(); prefix = ""; kept.drop()
     }
-    private fun clearSpaces() { spaceAnchor = null; pickedAnchor = null; fixedAnchor = null; heldAnchor = null; swipeAnchor = null }
+    private fun clearSpaces() { spaceAnchor = null; pickedAnchor = null; fixedAnchor = null; autoSpaceAnchor = null; heldAnchor = null; swipeAnchor = null }
 
     // Labs › Keyboard › Adaptive touch while it is on: the word reads your own key centres once it has them.
     private var adaptive: AdaptiveTouch? = null
@@ -884,7 +904,7 @@ internal class KeyboardEngine(
         edited(); kept.drop()
         val w = word
         if (w == null || symbols || !text.single().isLetter()) { type(text); return }
-        undo = null; openingMarkUndo = null
+        undo = null; openingMarkUndo = null; wrapUndo = null
         if (w.token.isEmpty()) {
             val b = takeHeldSpace(before())
             prefix = b.takeLast(40); w.reset(b)
@@ -1067,8 +1087,14 @@ internal class KeyboardEngine(
         if (!replace(" ", placed)) return false
         recordEdit(" ", placed)
         resetTyping(); showPredictions(advanceBefore(b, 1, placed)); inputDone()
+        if (symbols && pad == null && symbolReturn.onTyped(placed, autoSpaced = false, wrapped = false)) returnToLettersFromSymbols()
         return true
     }
+
+    private fun shouldGeneralAutoSpace(mark: Char, textBefore: String): Boolean =
+        feedback.marksKeepSpace && !secure && !keyEventEditor && !exactField && pad == null &&
+            emojiQuery == null && plainTextField() && !(searchLikeField && FieldTyping.looksLikeUrl(textBefore)) &&
+            SpaceRules.shouldAutoSpaceAfter(mark, textBefore, afterOnce())
 
     /** A plain text field: not a password, email, URL or TYPE_NULL field (a terminal). */
     private fun plainTextField(): Boolean {
@@ -1096,7 +1122,11 @@ internal class KeyboardEngine(
                 if (commitToTarget(" ")) afterSpace(now, advanceBefore(b, 0, " "))
                 return
             }
-            sameAnchor(pickedAnchor, b) -> { clearSpaces(); spaceAnchor = b; spaceAt = now; showPredictions(b); return }
+            sameAnchor(pickedAnchor, b) || sameAnchor(autoSpaceAnchor, b) -> {
+                clearSpaces(); spaceAnchor = b; spaceAt = now; showPredictions(b)
+                if (symbols && pad == null && symbolReturn.onSpace()) returnToLettersFromSymbols()
+                return
+            }
             (word != null || (wordField && literalLayout)) && !exactField && sameAnchor(spaceAnchor, b) &&
                 now - spaceAt <= SpaceRules.DOUBLE_SPACE_MS && SpaceRules.periodFits(b) -> {
                 clearSpaces()
@@ -1162,6 +1192,7 @@ internal class KeyboardEngine(
     private fun afterSpace(now: Long, after: String) {
         spaceAnchor = after; spaceAt = now
         showPredictions(after); inputDone()
+        if (symbols && pad == null && symbolReturn.onSpace()) returnToLettersFromSymbols()
     }
 
     /** A quote key's own character (' or ") as it goes in: Labs › Keyboard › Smart quotes makes it
@@ -1171,6 +1202,7 @@ internal class KeyboardEngine(
     fun quote(value: Char) {
         if (searched(value.toString())) return
         if (!target.connected) return
+        if (value == '"' && wrapSelection(value)) return
         if (value == '"' && closeQuote(value)) return
         val b = before()
         val placed = if (smartQuotesHere()) SmartQuotes.typed(value, b.lastOrNull()) else value
@@ -1196,6 +1228,7 @@ internal class KeyboardEngine(
     fun type(value: String) {
         if (searched(value)) return
         if (!target.connected) return
+        if (value.length == 1 && wrapSelection(value[0])) return
         keyIn()
         edited()
         if (value == " ") { space(); return }
@@ -1213,10 +1246,25 @@ internal class KeyboardEngine(
             val moves = feedback.marksKeepSpace && SpaceRules.movesPickedSpace(value[0], exactField)
             val inserted = if (moves) "$value " else value
             if (replace(" ", inserted)) {
+                recordEdit(" ", inserted)
                 resetTyping()
                 val after = advanceBefore(b, 1, inserted)
                 if (moves) pickedAnchor = after
-                showPredictions(after); inputDone(); return
+                showPredictions(after); inputDone()
+                if (symbols && pad == null && symbolReturn.onTyped(value, autoSpaced = moves, wrapped = false)) returnToLettersFromSymbols()
+                return
+            }
+        }
+        // A repeated punctuation mark, ellipsis or closing quote/paren retracts a general auto-space ("hola? " + "!" -> "hola?!").
+        if (value.length == 1 && value[0] in SpaceRules.RETRACT_AUTO_SPACE && sameAnchor(autoSpaceAnchor, b) && b.endsWith(" ")) {
+            clearSpaces()
+            if (replace(" ", value)) {
+                recordEdit(" ", value)
+                resetTyping()
+                val after = advanceBefore(b, 1, value)
+                showPredictions(after); inputDone()
+                if (symbols && pad == null && symbolReturn.onTyped(value, autoSpaced = false, wrapped = false)) returnToLettersFromSymbols()
+                return
             }
         }
         // Anything that starts another word puts a held space in first; marks go against the word.
@@ -1225,17 +1273,22 @@ internal class KeyboardEngine(
         val text = if (value.any { it in SpaceRules.JOINERS || it.isWhitespace() }) b else takeHeldSpace(b)
         clearSpaces()
         val w = word
+        val addSpace = value.length == 1 && shouldGeneralAutoSpace(value[0], text)
         if (mark && w != null && pad == null && canEndWord() && !afterSwipe && (!exactField || searchLikeField)) {
             if (!exactField) {
                 val swap = w.textReplacement(text)
                 if (swap != null) {
-                    val inserted = smartWord(swap.replacement) + value
+                    val inserted = smartWord(swap.replacement) + if (addSpace) "$value " else value
                     if (replace(swap.original, inserted)) {
                         recordEdit(swap.original, inserted)
                         teachEnd(text, swap); resetTyping()
-                        showPredictions(advanceBefore(text, swap.original.length, inserted))
+                        val after = advanceBefore(text, swap.original.length, inserted)
+                        if (addSpace) autoSpaceAnchor = after
+                        showPredictions(after)
                         if (feedback.keyboardTools) surface?.toolsChanged()
-                        inputDone(); return
+                        inputDone()
+                        if (symbols && pad == null && symbolReturn.onTyped(value, autoSpaced = addSpace, wrapped = false)) returnToLettersFromSymbols()
+                        return
                     }
                 }
             }
@@ -1246,21 +1299,25 @@ internal class KeyboardEngine(
                     blocked = { orig, repl -> feedback.blocked(lang, orig, repl) },
                     repair = repairPolicy())
                 if (fix != null) {
-                    if ((value == "?" || value == "!") && applySpanishOpeningMark(w, text, value[0], fix)) {
+                    if ((value == "?" || value == "!") && applySpanishOpeningMark(w, text, value[0], fix, addSpace)) {
                         teachEnd(text, fix)
                         return
                     }
-                    if (replace(fix.original, fix.replacement + value)) {
+                    val trailing = if (addSpace) "$value " else value
+                    if (replace(fix.original, fix.replacement + trailing)) {
                         cancelChip()
                         val caretBase = if (expectedCaret >= 0) expectedCaret else selStart
                         teachEnd(text, fix)
                         w.reset()
-                        undo = Undo(lang, undoOriginal(fix), fix.replacement, speed, trailing = value, revised = fix.revised)
-                        recordEdit(fix.original, fix.replacement + value)
-                        if (caretBase >= 0) recordExpectedCaret(caretBase + fix.replacement.length + value.length - fix.original.length)
-                        showPredictions(advanceBefore(text, fix.original.length, fix.replacement + value))
+                        undo = Undo(lang, undoOriginal(fix), fix.replacement, speed, trailing = trailing, revised = fix.revised)
+                        recordEdit(fix.original, fix.replacement + trailing)
+                        if (caretBase >= 0) recordExpectedCaret(caretBase + fix.replacement.length + trailing.length - fix.original.length)
+                        val after = advanceBefore(text, fix.original.length, fix.replacement + trailing)
+                        if (addSpace) autoSpaceAnchor = after
+                        showPredictions(after)
                         if (feedback.keyboardTools) surface?.toolsChanged()
                         inputDone()
+                        if (symbols && pad == null && symbolReturn.onTyped(value, autoSpaced = addSpace, wrapped = false)) returnToLettersFromSymbols()
                         return
                     }
                 }
@@ -1269,21 +1326,54 @@ internal class KeyboardEngine(
         // A mark, digit or Return ends the word as typed; a letter outside a word, or an emoji, is nothing to follow.
         if (value.length == 1 && !value[0].isLetter()) teachEnd(text) else adaptive?.forget()
         if (mark) learnKept(b)
-        if ((value == "?" || value == "!") && applySpanishOpeningMark(w, text, value[0])) return
+        if ((value == "?" || value == "!") && applySpanishOpeningMark(w, text, value[0], addSpace = addSpace)) return
         val newGroup = w == null || w.token.isEmpty()
         val selected = if (hasSelection()) target.selected().orEmpty() else ""
         val cursorBefore = minOf(selStart, selEnd)
         resetTyping()
-        val ok = commitToTarget(value)
+        val inserted = if (addSpace) "$value " else value
+        val ok = commitToTarget(inserted)
         if (ok) {
-            if (selected.isNotEmpty()) recordEdit(selected, value)
-            else if (cursorBefore >= 0) recordTypingInsertion(value, newGroup, cursorBefore, cursorBefore + value.length)
+            if (selected.isNotEmpty()) recordEdit(selected, inserted)
+            else if (cursorBefore >= 0) recordTypingInsertion(inserted, newGroup, cursorBefore, cursorBefore + inserted.length)
         }
-        showPredictions(if (w != null && ok) advanceBefore(text, 0, value) else null)
+        val after = if (ok) advanceBefore(text, 0, inserted) else null
+        if (addSpace && after != null) autoSpaceAnchor = after
+        showPredictions(if (w != null) after else null)
         inputDone()
+        if (ok && symbols && pad == null && symbolReturn.onTyped(value, autoSpaced = addSpace, wrapped = false)) returnToLettersFromSymbols()
     }
 
-    private fun applySpanishOpeningMark(w: TypingWord?, textBeforeMark: String, mark: Char, fix: Correction? = null): Boolean {
+    private fun wrapSelection(trigger: Char): Boolean {
+        if (secure || keyEventEditor || exactField || !target.connected || !hasSelection()) return false
+        val selected = target.selected()?.takeIf { it.isNotEmpty() } ?: return false
+        val lang = word?.takeIf { !it.standIn }?.decoder?.model?.language ?: layoutLanguage().layoutCode
+        val wrapped = SelectionWrap.wrap(
+            selected = selected,
+            trigger = trigger,
+            language = lang,
+            smartQuotes = smartQuotesHere(),
+            accentSpanish = correctingField && lang == "es",
+        ) ?: return false
+        val start = if (selStart >= 0 && selEnd >= 0) minOf(selStart, selEnd) else -1
+        keyIn(); edited(); clearSpaces(); resetTyping()
+        target.beginBatch()
+        val committed = try {
+            commitToTarget(wrapped)
+        } finally {
+            target.endBatch()
+        }
+        if (!committed) return false
+        recordEdit(selected, wrapped)
+        wrapUndo = WrapUndo(wrapped, selected, start)
+        showPredictions(before())
+        if (feedback.keyboardTools) surface?.toolsChanged()
+        inputDone()
+        if (symbols && pad == null && symbolReturn.onTyped(trigger.toString(), autoSpaced = false, wrapped = true)) returnToLettersFromSymbols()
+        return true
+    }
+
+    private fun applySpanishOpeningMark(w: TypingWord?, textBeforeMark: String, mark: Char, fix: Correction? = null, addSpace: Boolean = false): Boolean {
         if (!feedback.spanishOpeningMarks || !correctingField || secure || exactField || keyEventEditor || hasSelection()) return false
         if (w == null || w.standIn || w.decoder.model.language != "es") return false
         val candidateBefore = if (fix != null && textBeforeMark.endsWith(fix.original)) {
@@ -1293,19 +1383,24 @@ internal class KeyboardEngine(
         val editorOriginal = if (fix != null && textBeforeMark.endsWith(fix.original) && rw.original.length >= fix.replacement.length) {
             textBeforeMark.takeLast(rw.original.length - fix.replacement.length + fix.original.length)
         } else rw.original
-        if (!replace(editorOriginal, rw.replacement)) return false
-        recordEdit(editorOriginal, rw.replacement)
+        val committed = if (addSpace) rw.replacement + " " else rw.replacement
+        if (!replace(editorOriginal, committed)) return false
+        recordEdit(editorOriginal, committed)
         cancelChip()
         resetTyping()
-        openingMarkUndo = rw.replacement to (rw.original + mark)
-        showPredictions(advanceBefore(textBeforeMark, editorOriginal.length, rw.replacement))
+        openingMarkUndo = committed to (rw.original + mark)
+        val after = advanceBefore(textBeforeMark, editorOriginal.length, committed)
+        if (addSpace) autoSpaceAnchor = after
+        showPredictions(after)
         inputDone()
+        if (symbols && pad == null && symbolReturn.onTyped(mark.toString(), autoSpaced = addSpace, wrapped = false)) returnToLettersFromSymbols()
         return true
     }
     fun delete() {
         emojiQuery?.let { it.delete(); return }
         if (!target.connected) return
         keyIn(); kept.drop()
+        if (symbols && pad == null) symbolReturn.onDelete()
         // Hex's own Delete is the person removing text, so a field that then empties was cleared by them.
         tracker.keyboardRemoved()
         // A TYPE_NULL field's text can't be read back, and its editor takes no surrounding-text delete: a
@@ -1323,8 +1418,19 @@ internal class KeyboardEngine(
         clearSpaces()
         val markUndo = openingMarkUndo
         openingMarkUndo = null
+        val wrapped = wrapUndo
+        wrapUndo = null
         if (markUndo != null && b.endsWith(markUndo.first) && replace(markUndo.first, markUndo.second)) {
             editHistory.dropTopUndo()
+            if (feedback.keyboardTools) surface?.toolsChanged()
+            showStrip(emptyList()); inputDone(); return
+        }
+        if (wrapped != null && b.endsWith(wrapped.wrapped) && replace(wrapped.wrapped, wrapped.original)) {
+            editHistory.dropTopUndo()
+            if (wrapped.start >= 0 && target.setSelection(wrapped.start, wrapped.start + wrapped.original.length)) {
+                selStart = wrapped.start
+                selEnd = wrapped.start + wrapped.original.length
+            }
             if (feedback.keyboardTools) surface?.toolsChanged()
             showStrip(emptyList()); inputDone(); return
         }
@@ -1367,7 +1473,10 @@ internal class KeyboardEngine(
     fun enter() {
         emojiQuery?.let { it.enter(); return }
         edited()
-        val b = if (keyEventEditor) "" else before()
+        val rawBefore = if (keyEventEditor) "" else before()
+        val b = if (!keyEventEditor && !secure && sameAnchor(autoSpaceAnchor, rawBefore) && rawBefore.endsWith(" ") && replace(" ", "")) {
+            rawBefore.dropLast(1)
+        } else rawBefore
         // A text replacement that ends the text goes in before the line break or the editor's action;
         // teach adaptive touch before resetting the word in progress.
         val swap = word?.takeIf { !keyEventEditor && canEndWord() }?.textReplacement(b)
@@ -1387,6 +1496,7 @@ internal class KeyboardEngine(
             EnterPress.LineBreak -> {
                 if (commitToTarget("\n") && word != null) showPredictions(advanceBefore(afterSwap, 0, "\n"))
                 inputDone()
+                if (symbols && pad == null && symbolReturn.onLineBreak()) returnToLettersFromSymbols()
             }
             EnterPress.Key -> if (!keyEventEditor) {
                 showPredictions(if (word != null) advanceBefore(afterSwap, 0, "\n") else null); inputDone()
@@ -1394,12 +1504,22 @@ internal class KeyboardEngine(
         }
     }
 
-    /** A space-bar slide starts moving the cursor: the word in progress stays as typed. A field whose text
-     * isn't there to read, a password or a TYPE_NULL editor, steps with arrow keys instead. */
+    /** A space-bar slide starts moving the cursor (or extending selection when Shift is held/manually tapped):
+     * the word in progress stays as typed. A field whose text isn't there to read, a password or a TYPE_NULL
+     * editor, steps with arrow keys instead. */
     fun cursorSlide(): CursorSlide {
+        val selecting = !symbols && shift.selectsOnCursorSlide
+        if (selecting) {
+            val was = shift.uppercase
+            shift.typed()
+            if (!shift.held && was != shift.uppercase) showPlane()
+        }
         adaptive?.forget(); resetTyping(); clearSpaces(); showStrip(emptyList())
-        return CursorSlide(target, minOf(selStart, selEnd), maxOf(selStart, selEnd),
-            readable = !secure && !keyEventEditor)
+        return if (selecting) {
+            CursorSlide(target, selStart, selEnd, readable = !secure && !keyEventEditor, selecting = true)
+        } else {
+            CursorSlide(target, minOf(selStart, selEnd), maxOf(selStart, selEnd), readable = !secure && !keyEventEditor)
+        }
     }
 
     /** A slide left from delete: null where it can't run (a password or TYPE_NULL field, a selection, no known
@@ -1477,6 +1597,7 @@ internal class KeyboardEngine(
         adaptive?.forget(); adaptive?.save()
         phrases?.save()
         shift.reset()
+        symbolReturn.reset()
         editHistory.clear()
         edited(); resetTyping(); clearSpaces(); word = null; showStrip(emptyList())
     }
@@ -1566,7 +1687,7 @@ internal class KeyboardEngine(
         if (!canUndoAutocorrection) { surface?.toolsChanged(); return }
         edited(); clearSpaces()
         val last = undo ?: return
-        undo = null; openingMarkUndo = null
+        undo = null; openingMarkUndo = null; wrapUndo = null
         if (!revert(last)) { surface?.toolsChanged(); return }
         editHistory.popUndo()
         surface?.toolsChanged()

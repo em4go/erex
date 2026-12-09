@@ -22,4 +22,20 @@ internal object JustCopied {
 
     /** The chip's words: the text's first line that isn't blank, trimmed. */
     fun label(text: String) = ClipboardRules.preview(text).lineSequence().first()
+
+    internal data class CopyOffer(
+        val paste: String,
+        val label: String,
+        val extracted: ExtractedEntity?,
+        val fullText: String,
+    )
+
+    fun prepare(text: String): CopyOffer {
+        val entity = ClipboardExtract.extract(text)
+        return if (entity != null) {
+            CopyOffer(paste = entity.value, label = entity.value, extracted = entity, fullText = text)
+        } else {
+            CopyOffer(paste = text, label = label(text), extracted = null, fullText = text)
+        }
+    }
 }

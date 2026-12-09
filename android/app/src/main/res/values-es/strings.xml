@@ -232,7 +232,7 @@
     <string name="marks_take_fix_space">Puntuación tras la autocorrección</string>
     <string name="marks_take_fix_space_detail">Un punto o una coma justo después de una autocorrección se pega a la palabra</string>
     <string name="marks_keep_space">Espacio después de la puntuación</string>
-    <string name="marks_keep_space_detail">Una coma o un punto justo después de una palabra elegida se pega a ella y deja un espacio detrás</string>
+    <string name="marks_keep_space_detail">Añade un espacio automático tras , . ? ! ; : (respetando decimales, horas, URLs y …) y absorbe el espacio si lo pulsas justo después</string>
     <string name="hold_click">Clic al abrir una pulsación mantenida</string>
     <string name="hold_click_detail">Con la vibración activada, una tecla mantenida pulsada hace clic cuando aparecen sus símbolos o acentos</string>
     <string name="slide_ticks">Tic al deslizar</string>
@@ -433,4 +433,8 @@
     <string name="quick_hint">Habla y luego toca Terminar dictado</string>
     <string name="quick_copied">Copiado. Pégalo donde estabas escribiendo.</string>
     <string name="quick_close">Cerrar</string>
+    <string name="keyboard_paste_full">Todo</string>
+    <string name="contact_names">Nombres de contactos</string>
+    <string name="contact_names_detail">Reconoce nombres y apellidos de tus contactos para sugerirlos, acentuarlos y ponerles mayúscula. Solo en memoria; nunca se guardan ni se comparten</string>
+    <string name="settings_privacy_lab_contacts">Lee los nombres de tus contactos solo en memoria en este teléfono para sugerencias y mayúsculas; nunca se guardan en disco ni se envían.</string>
 </resources>

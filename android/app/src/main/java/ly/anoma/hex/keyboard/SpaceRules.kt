@@ -50,4 +50,30 @@ internal object SpaceRules {
         if (first.isWhitespace()) return first != '\n'
         return first in ".,!?;:)]}\"'»…’”"
     }
+
+    /** Punctuation marks that automatically insert a trailing space when typed after a word. */
+    const val AUTO_SPACE_MARKS = ",.!?;:"
+
+    /** Characters that retract an immediately-preceding auto-space so ellipses (..., ?! , !!) and closing marks join cleanly. */
+    const val RETRACT_AUTO_SPACE = ".,!?;:)]}\"'”’»…/"
+
+    private val URI_SCHEMES = setOf("http", "https", "ftp", "mailto", "tel", "sms")
+
+    /** Whether typing [mark] after [before] (with [after] following the cursor) should append an automatic trailing space,
+     * protecting decimals (3,14, 10.50), times (14:30), URLs, emails, abbreviations (e.g., a.m.) and repeated marks (..., ?!). */
+    fun shouldAutoSpaceAfter(mark: Char, before: String, after: String?): Boolean {
+        if (mark !in AUTO_SPACE_MARKS || before.isEmpty()) return false
+        val next = after?.firstOrNull()
+        if (next != null && (next.isWhitespace() || separates(after))) return false
+        val prev = before.last()
+        if (prev.isWhitespace()) return false
+        if (!prev.isLetterOrDigit() && prev !in ")]}\"'”’»") return false
+        if (prev.isDigit() && mark in ",.:") return false
+        val token = before.substringAfterLast(' ').substringAfterLast('\n').substringAfterLast('\t')
+        if ("://" in token || '/' in token || '@' in token || '\\' in token) return false
+        val clean = token.trimStart('(', '[', '{', '"', '\'', '“', '‘', '«', '¿', '¡').lowercase()
+        if (mark == ':' && clean in URI_SCHEMES) return false
+        if (mark == '.' && (clean == "www" || '.' in clean || (clean.length == 1 && clean[0].isLetter()))) return false
+        return true
+    }
 }

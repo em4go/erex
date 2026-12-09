@@ -148,7 +148,13 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     private var deleting = false
     private var repeated = false
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
-    private val spaceGesture = SpaceGesture(KeyboardMetrics.CURSOR_START * density, KeyboardMetrics.CURSOR_STEP * density, slop.toFloat())
+    private val spaceGesture = SpaceGesture(
+        KeyboardMetrics.CURSOR_START * density,
+        KeyboardMetrics.CURSOR_STEP * density,
+        slop.toFloat(),
+        KeyboardMetrics.CURSOR_VERTICAL_START * density,
+        KeyboardMetrics.CURSOR_VERTICAL_STEP * density,
+    )
     private var cursorSlide: CursorSlide? = null
     private var spacePoint: KeyPoint? = null
     // The page the keys show; a change of shift alone relabels them in place, so a held shift key
@@ -211,14 +217,20 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
             modifier, 17f, ime.engine::mode)
         modeKey.textEntry = false
         // ?123 switches pages as it goes down, as Gboard's; a slide onto a key types it and comes back.
+        var modeStartedSymbols = false
         modeKey.setOnTouchListener { v, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { roll.down(v); v.isPressed = true; endSlide(); ime.engine.mode() }
+                MotionEvent.ACTION_DOWN -> {
+                    roll.down(v); v.isPressed = true; endSlide()
+                    modeStartedSymbols = current?.symbols == true
+                    ime.engine.mode()
+                }
                 MotionEvent.ACTION_MOVE -> slideOver(v, e)
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     roll.up(v); v.isPressed = false
                     val onto = slidOnto; endSlide()
-                    if (onto != null && e.actionMasked == MotionEvent.ACTION_UP && typeSlid(onto, e)) ime.engine.mode()
+                    if (onto != null && e.actionMasked == MotionEvent.ACTION_UP && typeSlid(onto, e) &&
+                        (current?.symbols == true) != modeStartedSymbols) ime.engine.mode()
                 }
             }
             true
@@ -281,11 +293,11 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                 MotionEvent.ACTION_MOVE -> {
                     val idx = e.findPointerIndex(spacePointer)
                     if (v.isPressed && idx >= 0) {
-                        val characters = spaceGesture.move(e.getX(idx), e.getY(idx), e.eventTime)
+                        val move = spaceGesture.move2D(e.getX(idx), e.getY(idx), e.eventTime)
                         if (!spaceGesture.still) removeCallbacks(holdSpace)
-                        // After a hold the trackpad starts at the first whole character, not on a drift under one.
-                        if (characters != null && !searching && (characters != 0 || cursorSlide != null)) {
-                            val moved = (cursorSlide ?: ime.engine.cursorSlide().also { cursorSlide = it }).moveTo(characters)
+                        // After a hold the trackpad starts at the first whole character or line, not on a drift under one.
+                        if (move != null && !searching && (move.horizontal != 0 || move.vertical != 0 || cursorSlide != null)) {
+                            val moved = (cursorSlide ?: ime.engine.cursorSlide().also { cursorSlide = it }).moveTo(move.horizontal, move.vertical)
                             if (moved) slideTick()
                         }
                     }
@@ -434,9 +446,11 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         // Shift only recases the letters and changes nothing on the symbol pages: neither draws the keys again,
         // which would drop a key a second finger is already on (typing the first of a sentence turns shift off).
         // A changed Labs letter-symbol setting draws them again, so the next showing picks it up.
-        if (shown != null && page.copy(shifted = shown.shifted, locked = shown.locked) == shown &&
+        if (shown != null && page.copy(shifted = shown.shifted, locked = shown.locked, symbolsLocked = shown.symbolsLocked) == shown &&
             letterSymbols == letterSymbolsDrawn) {
-            current = page; if (!page.symbols) relabel(page); return
+            current = page
+            modeKey.hint(if (page.symbols && page.symbolsLocked) "•" else null)
+            if (!page.symbols) relabel(page); return
         }
         // Another kind of field in the same box (the app changed its type): the keys, not the emoji panel over them.
         if (emojiOpen && !searching) host.closeEmoji()
@@ -558,6 +572,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         emojiKey.contentDescription = context.getString(if (symbols) R.string.keyboard_pad else R.string.keyboard_emoji)
         modeKey.label?.text = context.getString(if (symbols) R.string.keyboard_letters_label else R.string.keyboard_numbers_label)
         modeKey.contentDescription = context.getString(if (symbols) R.string.keyboard_letters else R.string.keyboard_numbers)
+        modeKey.hint(if (symbols && page.symbolsLocked) "•" else null)
         val commaLabel = page.commaText
         comma.label?.text = commaLabel
         comma.labelSize = if (commaLabel == "@") 21f else 26f

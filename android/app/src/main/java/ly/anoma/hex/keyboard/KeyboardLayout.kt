@@ -53,6 +53,8 @@ internal data class KeyboardPage(
     val swiftKey: Boolean = false,
     /** Labs › Keyboard › Compact German layout: German's letters without the ü, ö and ä keys, held on u, o and a. */
     val compactGerman: Boolean = false,
+    /** Whether the ?123 / =< symbol page is locked via double-tap so punctuation + space keeps symbols open. */
+    val symbolsLocked: Boolean = false,
 ) {
     /** Which letters the keys draw and hold: [KeyboardLetters.COMPACT_GERMAN] for German with Compact German layout
      * on, else the layout's own code. */
@@ -125,6 +127,8 @@ internal object KeyboardMetrics {
      * (Gboard: about 45 px and 33 px on a 2.625 density Pixel 8). */
     const val CURSOR_START = 17f
     const val CURSOR_STEP = 12.6f
+    const val CURSOR_VERTICAL_START = 34f
+    const val CURSOR_VERTICAL_STEP = 28f
     /** A slide left from delete selects a word after this much travel, one more each step; a press
      * that went further than the cancel distance deletes nothing on its own (Gboard: about 140 px,
      * 95 px, and under 107 px on the Pixel 8). Held still, delete repeats every 50 ms after 400 ms. */

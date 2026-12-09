@@ -260,7 +260,7 @@
     <string name="marks_take_fix_space">Punctuation after autocorrect</string>
     <string name="marks_take_fix_space_detail">A period or comma right after an autocorrection goes against the word</string>
     <string name="marks_keep_space">Space after punctuation</string>
-    <string name="marks_keep_space_detail">A comma or period right after a picked word goes against it with a space after it</string>
+    <string name="marks_keep_space_detail">Adds a space after , . ? ! ; : automatically (skipping decimals, times, URLs and …), and absorbs a space typed right after</string>
     <string name="hold_click">Click when a hold opens</string>
     <string name="hold_click_detail">With Haptics on, a held key clicks as its symbols or accents appear</string>
     <string name="slide_ticks">Tick while sliding</string>
@@ -465,4 +465,8 @@
     <string name="quick_hint">Speak, then tap Finish dictation</string>
     <string name="quick_copied">Copied. Paste it where you were typing.</string>
     <string name="quick_close">Close</string>
+    <string name="keyboard_paste_full">Full</string>
+    <string name="contact_names">Contact names</string>
+    <string name="contact_names_detail">Recognize names from your contacts for suggestions, accents and capitalization. Read in memory only; never saved or shared</string>
+    <string name="settings_privacy_lab_contacts">Reads contact display names in memory on this phone for spelling and capitalization; never written to disk or sent anywhere.</string>
 </resources>
