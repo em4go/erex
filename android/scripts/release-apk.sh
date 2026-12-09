@@ -121,20 +121,29 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [ -z "${JAVA_HOME:-}" ] && [ -d /opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home ]; then
-  export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
+java_major() {
+  "$1/bin/java" -version 2>&1 | sed -n 's/.* version "\([0-9][0-9]*\).*/\1/p' | head -1
+}
+homebrew_jdk21=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
+major=""
+if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ]; then
+  major=$(java_major "$JAVA_HOME")
+fi
+if [ -d "$homebrew_jdk21" ] && { [ -z "$major" ] || [ "$major" -lt 21 ]; }; then
+  export JAVA_HOME=$homebrew_jdk21
+  major=$(java_major "$JAVA_HOME")
 fi
 [ -n "${JAVA_HOME:-}" ] || die "set JAVA_HOME to JDK 21"
+[ -n "$major" ] || die "cannot read the Java version from $JAVA_HOME"
+[ "$major" -ge 21 ] || die "JDK 21 or newer is required; JAVA_HOME is $JAVA_HOME (Java $major)"
 export PATH="$JAVA_HOME/bin:$PATH"
+echo "Using Java $major from $JAVA_HOME"
 
 echo "Building Erex $version ($next_code)..."
 (cd android && ./gradlew :app:assembleDebug --console=plain)
 
 echo "Running the Android tests..."
-if ! (cd android && ./gradlew test --rerun-tasks --console=plain); then
-  echo "Tests failed; retrying once with a clean run..." >&2
-  (cd android && ./gradlew test --rerun-tasks --console=plain) || die "tests failed twice; nothing was published"
-fi
+(cd android && ./gradlew test --rerun-tasks --console=plain)
 
 src=android/app/build/outputs/apk/debug/app-debug.apk
 [ -f "$src" ] || die "APK not found at $src"
