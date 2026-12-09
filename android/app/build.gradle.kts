@@ -57,8 +57,9 @@ val prepareErexRes by tasks.registering {
         val out = erexRes.get().asFile
         out.deleteRecursively()
         source.copyRecursively(out, overwrite = true)
+        // Upstream splits its UI text across strings.xml and strings_*.xml, so rebrand every string file.
         out.walkTopDown()
-            .filter { it.isFile && it.parentFile.name.startsWith("values") && it.name == "strings.xml" }
+            .filter { it.isFile && it.parentFile.name.startsWith("values") && it.name.startsWith("strings") && it.name.endsWith(".xml") }
             .forEach { it.writeText(it.readText().replace("Hex", "Erex")) }
     }
 }
