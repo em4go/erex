@@ -1846,7 +1846,8 @@ internal class KeyboardEngine(
         val ctxWords = NeuralContext.words(swipeText)
         val swipeSecondary = if (feedback.bilingualEnglish && feedback.bilingualSwipe) w.secondary else null
         val reader = w.decoder.swipe.also {
-            it.prepare(feedback.suggestSwearWords, swipeSecondary, w.neuralLanguage, w.personalLanguage) { candidate ->
+            it.prepare(feedback.suggestSwearWords, swipeSecondary, w.neuralLanguage, w.personalLanguage,
+                feedback.lenientSwipe) { candidate ->
                 userBlocked(w.decoder.model.language, candidate)
             }
         }

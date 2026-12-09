@@ -58,6 +58,16 @@ class PersonalSwipeTest {
         assertEquals("GitHub", reader.read("github", grid).first())
     }
 
+    /** Labs › Keyboard › Tolerant swipes: the lab selects the wider parameter set, and off selects the
+     * decoder's benchmark-tuned defaults. */
+    @Test fun theTolerantLabSelectsTheLenientParameters() {
+        val reader = SpatialDecoder(esModel).swipe
+        reader.prepare(false, lenient = true)
+        assertEquals(SwipeDecoder.Parameters.Lenient, reader.parameters)
+        reader.prepare(false)
+        assertEquals(SwipeDecoder.Parameters(), reader.parameters)
+    }
+
     /** A sentence's first word has no word before it, but it still has the neural model's score: "El"
      * (article) and "Él" (pronoun) share a path, and the model tells them apart at a sentence's start. */
     @Test fun aSentenceStartUsesTheNeuralModelToo() {

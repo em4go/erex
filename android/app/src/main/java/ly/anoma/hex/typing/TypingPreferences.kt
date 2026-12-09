@@ -87,6 +87,11 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var swipeDeleteLetters: Boolean
         get() = prefs.getBoolean(SWIPE_DELETE_LETTERS, false)
         set(value) { prefs.edit().putBoolean(SWIPE_DELETE_LETTERS, value).apply() }
+    /** Labs › Keyboard › Tolerant swipes: wider start, end and shape margins, a longer shortlist and a stronger
+     * word model, for fast or imprecise traces. Off by default. */
+    var lenientSwipe: Boolean
+        get() = prefs.getBoolean(LENIENT_SWIPE, false)
+        set(value) { prefs.edit().putBoolean(LENIENT_SWIPE, value).apply() }
     /** Labs › Keyboard › Delete words when held: a held Delete removes whole words, slowly at first and faster the
      * longer it is held ([ly.anoma.hex.keyboard.HeldDeleteWords]), as SwiftKey's does (#3007). Off by default. */
     var deleteWords: Boolean
@@ -350,6 +355,7 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val TOOLS_BETWEEN_WORDS = "toolsBetweenWords"
         const val SMART_QUOTES = "smartQuotes"
         const val SWIPE_DELETE_LETTERS = "swipeDeleteLetters"
+        const val LENIENT_SWIPE = "lenientSwipe"
         const val DELETE_WORDS = "deleteWords"
         const val DELETE_WORDS_DELAY = "deleteWordsDelay"
         const val DELETE_WORDS_SPEEDUP = "deleteWordsSpeedup"

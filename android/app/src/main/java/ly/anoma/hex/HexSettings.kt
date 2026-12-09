@@ -201,6 +201,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val offerCopied = remember(revision) { typing.offerCopied }
     val smartQuotes = remember(revision) { typing.smartQuotes }
     val swipeDeleteLetters = remember(revision) { typing.swipeDeleteLetters }
+    val lenientSwipe = remember(revision) { typing.lenientSwipe }
     val spaceHoldCursor = remember(revision) { typing.spaceHoldCursor }
     val cursorSpeed = remember(revision) { typing.cursorSpeed }
     val incognito = remember(revision) { typing.incognito }
@@ -702,6 +703,10 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 Rule()
                                 Toggle(stringResource(R.string.swipe_delete_letters), stringResource(R.string.swipe_delete_letters_detail),
                                     swipeDeleteLetters) { typing.swipeDeleteLetters = it }
+                                Rule()
+                                // Labs › Keyboard › Tolerant swipes: off, the decoder uses the parameters its benchmark tuned.
+                                Toggle(stringResource(R.string.lenient_swipe), stringResource(R.string.lenient_swipe_detail),
+                                    lenientSwipe, noteLines = Int.MAX_VALUE) { typing.lenientSwipe = it }
                                 Rule()
                                 DeleteWordsRows(typing, revision)
                                 Rule()

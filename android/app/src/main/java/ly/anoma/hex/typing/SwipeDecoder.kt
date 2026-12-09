@@ -31,7 +31,7 @@ import kotlin.math.sqrt
  * A letter without a key reads through the keys a person swipes for it: ß through s, French œ and æ
  * through o and e, a and e (iPhone drops those words). Nothing is built ahead or kept between swipes, and a
  * read touches only the mapped model and its own arrays, so it may run off the main thread. */
-internal class SwipeDecoder(val model: TypingModel, val parameters: Parameters = Parameters()) {
+internal class SwipeDecoder(val model: TypingModel, @Volatile var parameters: Parameters = Parameters()) {
     /** iPhone's, tuned on synthetic swipes of the autocorrect benchmark's held-out dev sentences (English
      * and Spanish; experiment 2026-11-20-hex-swipe-typing), never its test sentences. */
     data class Parameters(
@@ -95,6 +95,19 @@ internal class SwipeDecoder(val model: TypingModel, val parameters: Parameters =
             val far = stray / (straying * straying)
             val density = near * exp(-squared / (2 * sigma * sigma)) + far * exp(-squared / (2 * straying * straying))
             return ln((near + far) / max(density, java.lang.Double.MIN_NORMAL))
+        }
+        companion object {
+            /** Labs › Keyboard › Tolerant swipes: fast or imprecise traces read with less weight on the exact shape,
+             * a stronger word model and a longer, finer search. On the benchmark's sloppy Spanish paths the first
+             * word rises about two points, and the typical paths read about 0.4 points lower. */
+            val Lenient = Parameters(
+                locationWeight = 18.0,
+                shapeWeight = 36.0,
+                lmWeight = 1.3,
+                shortlist = 160,
+                samples = 48,
+                band = 0.15,
+            )
         }
     }
 
@@ -622,6 +635,10 @@ internal class SwipeDecoder(val model: TypingModel, val parameters: Parameters =
 internal class SwipeReader(private val spatial: SpatialDecoder) {
     val model get() = spatial.model
     private val decoder = SwipeDecoder(spatial.model)
+    /** The decoder's parameters; Labs › Keyboard › Tolerant swipes swaps in [SwipeDecoder.Parameters.Lenient]. */
+    var parameters: SwipeDecoder.Parameters
+        get() = decoder.parameters
+        set(value) { decoder.parameters = value }
     @Volatile private var secondary: SwipeReader? = null
     @Volatile private var neural: NeuralLanguageModel? = null
     @Volatile private var personalLm: PersonalLanguageModel? = null
@@ -636,11 +653,13 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
         secondaryDecoder: SpatialDecoder? = null,
         neuralLm: NeuralLanguageModel? = null,
         personalLanguage: PersonalLanguageModel? = null,
+        lenient: Boolean = false,
         blocked: ((String) -> Boolean)? = null,
     ) {
         decoder.swears = swears
+        decoder.parameters = if (lenient) SwipeDecoder.Parameters.Lenient else SwipeDecoder.Parameters()
         blockedWord = blocked
-        secondary = secondaryDecoder?.takeIf { it.model.language != model.language }?.swipe?.also { it.prepare(swears) }
+        secondary = secondaryDecoder?.takeIf { it.model.language != model.language }?.swipe?.also { it.prepare(swears, lenient = lenient) }
         neural = neuralLm?.takeIf { it.language == model.language }
         personalLm = personalLanguage
         val personal = spatial.personal

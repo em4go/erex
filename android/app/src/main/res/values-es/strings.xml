@@ -188,6 +188,8 @@
     <string name="smart_quotes_detail">Escribe ’ ‘ “ ” en lugar de \' y \"</string>
     <string name="swipe_delete_letters">Borrar letra a letra las palabras escritas deslizando</string>
     <string name="swipe_delete_letters_detail">Borrar tras deslizar quita una letra, no la palabra</string>
+    <string name="lenient_swipe">Deslizado tolerante</string>
+    <string name="lenient_swipe_detail">Lee los trazos rápidos o imprecisos con más margen en el inicio, el final y la forma, y da más peso al modelo de lenguaje. Puede leer peor los trazos muy limpios.</string>
     <string name="space_hold_cursor">Mantén pulsada la barra espaciadora para mover el cursor</string>
     <string name="space_hold_cursor_detail">Mantén pulsada la barra espaciadora y desliza para mover el cursor. Cambia el idioma desde el menú de Hex</string>
     <string name="hold_delay">Retardo al mantener pulsado</string>
