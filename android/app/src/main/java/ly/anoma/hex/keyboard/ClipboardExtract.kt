@@ -412,13 +412,13 @@ internal object ClipboardExtract {
         val hits = ArrayList<Hit>()
         for (m in NUMBER_GROUP.findAll(text)) {
             if (structuredNeighbor(text, m.range.first, m.range.last + 1)) continue
+            if (UNIT_SUFFIX.containsMatchIn(text.substring(m.range.last + 1))) continue
             hits += Hit(m.range.first, m.range.last + 1, ExtractedEntity(EntityKind.Number, m.value))
         }
         for (m in NUMBER.findAll(text)) {
-            val value = m.value
-            if (value.count { it.isDigit() } < 2) continue
             if (structuredNeighbor(text, m.range.first, m.range.last + 1)) continue
-            hits += Hit(m.range.first, m.range.last + 1, ExtractedEntity(EntityKind.Number, value))
+            if (UNIT_SUFFIX.containsMatchIn(text.substring(m.range.last + 1))) continue
+            hits += Hit(m.range.first, m.range.last + 1, ExtractedEntity(EntityKind.Number, m.value))
         }
         return hits
     }

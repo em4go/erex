@@ -278,6 +278,11 @@ class ClipboardExtractTest {
             ExtractedEntity(EntityKind.Number, "1,234.56"),
             ofKind("El total es 1,234.56.", EntityKind.Number),
         )
+        assertEquals(
+            ExtractedEntity(EntityKind.Number, "8"),
+            ofKind("Quedamos a las 8", EntityKind.Number),
+        )
+        assertNull(ofKind("Tu código caduca en 5 minutos", EntityKind.Number))
         assertNull(ofKind("Mi número de pedido es 693775781", EntityKind.Phone))
         assertTrue(ClipboardExtract.extractAll("192.168.1.1").isEmpty())
         assertTrue(ClipboardExtract.extractAll("v1.2.34").isEmpty())
