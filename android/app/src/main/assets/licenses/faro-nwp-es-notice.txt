@@ -1,0 +1,39 @@
+# Attributions: Faro NWP ES
+
+Faro NWP ES was trained from scratch. It does not derive from the weights of
+`youcoded/next-word-spanish` (the `SWKBNWP1` warm-start variants do; `p2b_cool` does not).
+
+## Training data
+
+- **FineWeb-2** (`spa_Latn`), Hugging Face. License: ODC-By 1.0.
+  https://huggingface.co/datasets/HuggingFaceFW/fineweb-2
+- **Tatoeba** (Spanish sentences). License: CC BY 2.0 FR / CC0 per sentence.
+  https://tatoeba.org
+- **OpenSubtitles2024**, OPUS / Helsinki-NLP. License: ODC-BY 1.0 in its Hugging Face
+  release (https://huggingface.co/datasets/Helsinki-NLP/OpenSubtitles2024). The dataset
+  authors do not claim ownership of the subtitle text and maintain a takedown policy for
+  rights holders. The direct OPUS download page has no license field and applies its own
+  notice and takedown policy. https://opus.nlpl.eu/
+
+No corpus text is redistributed. This repository contains only the quantized weights and
+the model documentation.
+
+## Model
+
+- Format `SWKBNWP2`: 2-layer residual LSTM with `RMSNorm`, `V=50,003`, `D=160`, `H=1,024`,
+  `int8` weights.
+- Training: 350M tokens (FineWeb-2, OpenSubtitles2024, Tatoeba) plus a 60M-token chat
+  cooldown; 11,016,467 parameters.
+- Evaluation: Tatoeba held-out, chat, and chat-v2; the evaluation sets and their 8-grams
+  are excluded from training.
+
+## License
+
+The weights are released under **ODC-BY 1.0** (Open Data Commons Attribution License).
+The attribution above is required. The full text is in `LICENSE`.
+
+## Citation
+
+If you use the corpus, cite Tiedemann & Luo (LREC 2026) for OpenSubtitles2024 and
+Lison & Tiedemann (LREC 2016) for the earlier release. The full references are in the
+model card (`README.md`).

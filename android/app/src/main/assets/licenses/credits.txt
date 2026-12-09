@@ -111,3 +111,6 @@ Spanish neural next-word prediction model (Labs, es.nwp.bin): Models trained and
 ODC-By 1.0 (FineWeb-2 by Hugging Face, derived from Common Crawl) and CC BY 2.0 FR (Tatoeba).
 Full attribution notice: youcoded-NOTICE.md.
 C++ neural inference reader (nwp_model): OpenSwipe (https://github.com/itsdestin/openswipe), MIT.
+
+Faro NWP ES Spanish next-word model, ODC-BY 1.0. See faro-nwp-es-license.txt and faro-nwp-es-notice.txt.
+Erex is an unofficial fork of Hex. Not affiliated with Anomaly or the official Hex app.
