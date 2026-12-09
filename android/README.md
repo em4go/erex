@@ -103,6 +103,20 @@ adb shell am start -n ly.anoma.hex/.MainActivity
 
 On a headless host, start an ARM64 AVD with `-audio none -grpc 8566 -grpc-use-token`. [inject.py](benchmark/inject.py) uses the matching emulator discovery record and streams paced mono PCM16 into the guest microphone. Generate the bindings from the SDK emulator’s `lib/emulator_controller.proto` with `grpcio-tools`, then put them on `PYTHONPATH`. No recording or transcript is injected directly into the application.
 
+### Functional checks on an emulator
+
+[scripts/emulator.sh](scripts/emulator.sh) keeps a headless Pixel 8 AVD (`hex-func`, API 35, ARM64, Spanish, 4 vCPU and 4 GiB) for behavior and UI checks, so a phone is only needed for speed, memory, haptics, thermals and the real microphone. It creates the AVD on first use and boots it headless in about 15 s once set up, leaves Hex as the default keyboard and turns animations off:
+
+```sh
+scripts/emulator.sh start
+scripts/emulator.sh install
+adb -s emulator-5556 shell am start -n ly.anoma.hex/.MainActivity
+scripts/emulator.sh screenshot /tmp/hex-emulator.png
+scripts/emulator.sh stop
+```
+
+`start --wipe` boots a clean data partition, `start --locale en-US` changes the AVD’s locale, `reset` clears Hex’s data and makes it the keyboard again, and `status` prints the AVD, locale, keyboard and installed version. The AVD uses the `google_apis` image (no Play Store) so `adb root` can set the locale. `uiautomator dump` sees the app’s windows but not the keyboard’s keys, so tap keys by their screen coordinates.
+
 For the upload bundle, run `./gradlew :app:bundleRelease`. Release packaging requires a private properties file at `~/.config/hex-android/keystore.properties` or the path in `HEX_ANDROID_KEYSTORE_PROPERTIES`. It must contain `storeFile` (relative to that file, or absolute), `keyAlias`, `storePassword` and `keyPassword`. Release uses R8 and resource shrinking and never falls back to the debug key. Gradle writes `app/build/outputs/bundle/release/app-release.aab`.
 
 ## Hex Preview (outside Google Play)
