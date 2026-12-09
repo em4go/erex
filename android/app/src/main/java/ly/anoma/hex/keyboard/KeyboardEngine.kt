@@ -508,7 +508,7 @@ internal class KeyboardEngine(
             (InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or InputType.TYPE_TEXT_FLAG_CAP_WORDS or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
         return emojiQuery == null && !secure && mask != 0 && target.capsMode(mask) != 0
     }
-    private fun refreshCaps(force: Boolean = false) {
+    internal fun refreshCaps(force: Boolean = false) {
         val was = shift.uppercase
         shift.auto(capsWanted())
         if (force || was != shift.uppercase) showPlane()

@@ -866,6 +866,12 @@ class HexKeyboard : InputMethodService() {
         field.finished(); fieldPackage = null; fieldId = 0
         leaveEditor(fieldGone = true); inField = false; super.onFinishInput()
     }
+    // Re-shown in the same field: onStartInput is not called again, and onStartInputView can run before the
+    // InputConnection is ready. The window is shown now, so ask the field for its capitals again.
+    override fun onWindowShown() {
+        super.onWindowShown()
+        if (bar == null) engine.refreshCaps(force = true)
+    }
     // The keyboard dismissed: the next showing has its keys again (Labs › Keyboard › Voice bar from the Hex menu), or
     // the bar with Labs › Keyboard › Open as the voice bar on.
     override fun onWindowHidden() { leaveEditor(fieldGone = false); collapsed = opensCollapsed(); super.onWindowHidden() }

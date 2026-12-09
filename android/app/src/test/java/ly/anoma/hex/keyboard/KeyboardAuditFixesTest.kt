@@ -218,6 +218,17 @@ class KeyboardAuditFixesTest {
         }
     }
 
+    @Test fun showingTheKeyboardAgainKeepsTheFieldsCapital() {
+        // Hiding the keyboard resets shift. Showing it again in the same field must ask the field for its
+        // capitals again, as HexKeyboard does in onWindowShown.
+        val h = Harness()
+        assertTrue(h.engine.uppercase)
+        h.engine.leave()
+        assertFalse(h.engine.uppercase)
+        h.engine.refreshCaps(force = true)
+        assertTrue("an empty field still starts a sentence", h.engine.uppercase)
+    }
+
     @Test fun optimisticSelectionCollapseFixesDoubleDeleteAndAutocorrectBeforeHostEcho() {
         // 1. Select "world" in "Hello world", press Delete twice BEFORE onUpdateSelection arrives.
         val del = Harness("Hello world", selStart = 6, selEnd = 11)
