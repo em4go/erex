@@ -96,7 +96,12 @@ internal class NativeNeuralLm private constructor(
         fun openAsset(assets: AssetManager, language: String, assetPath: String): NativeNeuralLm? {
             if (!libraryLoaded) return null
             val ptr = runCatching { nativeLoadAsset(assets, assetPath) }.getOrDefault(0L)
-            return if (ptr != 0L) NativeNeuralLm(language, ptr) else null
+            if (ptr == 0L) return null
+            return NativeNeuralLm(language, ptr).also { loaded ->
+                // Warm the first prediction's code paths and sentence state here, on the loader's thread,
+                // so the first strip after the model is ready does not pay for them.
+                runCatching { loaded.predict(emptyList(), "", 1) }
+            }
         }
 
         @JvmStatic private external fun nativeLoadAsset(assets: AssetManager, assetPath: String): Long

@@ -115,9 +115,10 @@ internal class KeyboardEngine(
     private val onBlockWord: (String, String) -> Unit = { _, _ -> },
 ) {
     private companion object {
-        /** The fix and the decoder's readings wait for this pause in typing: working them out costs a
-         * search (2 ms median, 16 ms p95 per letter on the API 31 emulator), which shouldn't delay keys. */
-        const val CHIP_PAUSE_MS = 100L
+        /** The fix and the decoder's readings wait for this pause after the last key: working them out
+         * costs a search (2 ms median, 16 ms p95 per letter on the API 31 emulator), so 40 ms keeps the
+         * strip responsive without running that work on every key. */
+        const val CHIP_PAUSE_MS = 40L
         /** Undo dictation stays this long unless something else happens first (iPhone Hex: 12 s). */
         const val UNDO_MS = 12_000L
     }
