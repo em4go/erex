@@ -169,6 +169,7 @@ internal class KeyboardEngine(
         val word: String,
         val beforeLen: Int,
         val afterLen: Int,
+        val beforeWord: String,
         val anchorBefore: String,
         val anchorAfter: String,
     )
@@ -392,8 +393,7 @@ internal class KeyboardEngine(
             }
             if (externalMove) wrapUndo = null
             if (externalMove && newSelStart == newSelEnd && newSelStart >= 0 && expectedCaret < 0 &&
-                wordField && !secure && !keyEventEditor && !symbols && pad == null && !swiping &&
-                word?.token.isNullOrEmpty() && swiped == null && takenBack == null && dictated == null && deletedUndo == null) {
+                canInspectWordAtCursor()) {
                 inspectWordAtCursor()
             }
             refreshCaps()
@@ -401,6 +401,12 @@ internal class KeyboardEngine(
             if (feedback.keyboardTools && (undo != null || editHistory.canUndo || editHistory.canRedo)) surface?.toolsChanged()
         }
     }
+
+    /** Whether the word at the cursor can own the strip: a prose field, with no word being typed, swipe,
+     * undo or dictation keeping it. */
+    private fun canInspectWordAtCursor() =
+        wordField && !secure && !keyEventEditor && !symbols && pad == null && !swiping &&
+            word?.token.isNullOrEmpty() && swiped == null && takenBack == null && dictated == null && deletedUndo == null
 
     private fun inspectWordAtCursor() {
         val w = word ?: return
@@ -418,7 +424,8 @@ internal class KeyboardEngine(
         if (charAfter != null && (charAfter in "@/.#_-:" || charAfter.isDigit())) return
         val alts = w.alternativesFor(full, beforeWord)
         if (alts.isEmpty()) return
-        inspected = InspectedWord(full, leftPart.length, rightPart.length, b.takeLast(32), a.take(32))
+        inspected = InspectedWord(full, leftPart.length, rightPart.length, b.dropLast(leftPart.length),
+            b.takeLast(32), a.take(32))
         showStrip(alts.map { Suggestion(it, Suggestion.Kind.Word) })
     }
 
@@ -1002,7 +1009,11 @@ internal class KeyboardEngine(
                 }
                 recordEdit(insp.word, committed)
                 resetTyping()
-                showStrip(emptyList())
+                // The caret stays before the word's existing separator. Give the next-word model that
+                // separator, so picking an alternative offers what can follow it at once.
+                val after = insp.beforeWord + committed
+                val separator = aNow.firstOrNull()?.takeIf { it.isWhitespace() }
+                showPredictions(if (separator != null) after + separator else if (aNow.isEmpty()) "$after " else after)
                 if (feedback.keyboardTools) surface?.toolsChanged()
                 inputDone()
             }
@@ -1454,8 +1465,9 @@ internal class KeyboardEngine(
             showStrip(listOf(Suggestion(last.original.substringAfterLast(' '), Suggestion.Kind.Typed))); return
         }
         val w = word
-        val track = w != null && w.token.isNotEmpty() && !hasSelection() && wordBeforeCursorMatches(w)
-        if (hasSelection()) {
+        val hadSelection = hasSelection()
+        val track = w != null && w.token.isNotEmpty() && !hadSelection && wordBeforeCursorMatches(w)
+        if (hadSelection) {
             val selected = target.selected().orEmpty()
             val cursorBefore = maxOf(selStart, selEnd)
             val cursorAfter = minOf(selStart, selEnd)
@@ -1477,6 +1489,9 @@ internal class KeyboardEngine(
             if (!track) resetTyping()
         }
         if (w != null && w.token.isNotEmpty()) showSuggestions(w) else showStrip(emptyList())
+        // Editing inside a word offers that word again, as tapping it does: the caret moved by this delete,
+        // so updateSelection's external-move check never sees it.
+        if (!track && !hadSelection && canInspectWordAtCursor()) inspectWordAtCursor()
     }
     /** Text went in through the editor's own paste (the strip's Paste tool): the word in progress is not
      * what is before the cursor any more. */

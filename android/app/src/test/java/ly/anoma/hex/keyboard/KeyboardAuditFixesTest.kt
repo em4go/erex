@@ -106,6 +106,15 @@ class KeyboardAuditFixesTest {
             return true
         }
 
+        override fun deleteSurrounding(before: Int, after: Int): Boolean {
+            val lo = (cursorStart - before).coerceAtLeast(0)
+            val hi = (cursorEnd + after).coerceAtMost(text.length)
+            text.delete(lo, hi)
+            cursorStart = lo
+            cursorEnd = lo
+            return true
+        }
+
         override fun deleteCodePointsBefore(count: Int): Boolean {
             var idx = cursorStart
             repeat(count) {
@@ -133,6 +142,11 @@ class KeyboardAuditFixesTest {
 
         fun flushHostBefore() {
             staleSnapshotBefore = null
+        }
+
+        fun moveCursor(start: Int, end: Int = start) {
+            cursorStart = start
+            cursorEnd = end
         }
     }
 
@@ -227,6 +241,26 @@ class KeyboardAuditFixesTest {
         assertFalse(h.engine.uppercase)
         h.engine.refreshCaps(force = true)
         assertTrue("an empty field still starts a sentence", h.engine.uppercase)
+    }
+
+    @Test fun deletingInsideAWordShowsItsSuggestions() {
+        // Deleting updates the caret inside the engine, so updateSelection never sees an external move.
+        // The word left under the caret must still own the strip, as it does after a tap.
+        val h = Harness("hola ", selStart = 2, selEnd = 2, lang = Spoken.Spanish)
+        h.engine.delete()
+        assertTrue("the word left at the cursor has alternatives", h.surface.lastShown.filterNotNull().isNotEmpty())
+    }
+
+    @Test fun pickingAnInspectedWordShowsTheNextWords() {
+        val h = Harness("hla ", selStart = 4, selEnd = 4, lang = Spoken.Spanish)
+        h.editor.moveCursor(2)
+        h.engine.updateSelection(4, 4, 2, 2)
+        val pick = h.surface.lastShown.filterNotNull().firstOrNull { it.text == "hola" }?.text
+            ?: h.surface.lastShown.filterNotNull().firstOrNull()?.text
+            ?: error("the inspected word has no alternatives")
+        h.engine.pickSuggestion(pick)
+        assertEquals("$pick ", h.editor.text.toString())
+        assertTrue("the strip shows next words after the pick", h.surface.lastShown.filterNotNull().isNotEmpty())
     }
 
     @Test fun optimisticSelectionCollapseFixesDoubleDeleteAndAutocorrectBeforeHostEcho() {
