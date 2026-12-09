@@ -143,11 +143,12 @@ cmd_start() {
 }
 
 cmd_install() {
-  local file=${1:-$apk}
+  local file=${1:-}
   running && booted || cmd_start
-  if [ ! -f "$file" ]; then
+  if [ -z "$file" ]; then
     echo "building the debug APK"
     build_apk
+    file=$apk
   fi
   [ -f "$file" ] || die "no APK at $file"
   "${adb[@]}" install -r "$file" | tail -1
