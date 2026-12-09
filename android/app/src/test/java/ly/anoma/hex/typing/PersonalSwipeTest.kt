@@ -1,0 +1,60 @@
+package ly.anoma.hex.typing
+
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Keyboard › Swipe typing reads your own words beside the model's, so a word you kept from the strip (Android's
+ * personal dictionary, written by Labs › Keyboard › Learn new words) can be swiped. */
+class PersonalSwipeTest {
+    private val esModel by lazy { TypingModel.file(File("src/main/assets/typing/es.hextm"), "es") }
+
+    private fun swipeGrid(language: String): KeyGrid {
+        val rows = ly.anoma.hex.keyboard.KeyboardLetters.rows(language)
+        val columns = maxOf(rows[0].length, rows[1].length)
+        return KeyGrid(buildMap {
+            for ((r, row) in rows.withIndex()) for ((i, c) in row.withIndex())
+                if (c.isLetter()) put(c, KeyPoint(((columns - row.length) / 2.0 + i + 0.5) * 107.2, (r + 0.5) * 155.0))
+        }, 107.2, 155.0)
+    }
+
+    private fun swipe(word: String, grid: KeyGrid, step: Double = 16.0): Triple<DoubleArray, DoubleArray, DoubleArray?> {
+        val keys = ArrayList<KeyPoint>()
+        for (c in word.lowercase()) {
+            val letters = grid.centres[c]?.let { c.toString() }
+                ?: java.text.Normalizer.normalize(c.toString(), java.text.Normalizer.Form.NFD).take(1)
+            for (l in letters) grid.centres[l]?.let { if (keys.lastOrNull() != it) keys.add(it) }
+        }
+        val xs = ArrayList<Double>(); val ys = ArrayList<Double>(); val ts = ArrayList<Double>()
+        xs.add(keys[0].x); ys.add(keys[0].y); ts.add(0.0)
+        for (k in 1 until keys.size) {
+            val a = keys[k - 1]; val b = keys[k]
+            val n = maxOf(1, kotlin.math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / step).toInt())
+            for (i in 1..n) {
+                xs.add(a.x + (b.x - a.x) * i / n); ys.add(a.y + (b.y - a.y) * i / n)
+                ts.add(ts.last() + step / 750)
+            }
+        }
+        return Triple(xs.toDoubleArray(), ys.toDoubleArray(), ts.toDoubleArray())
+    }
+
+    private fun SwipeReader.read(word: String, grid: KeyGrid): List<String> {
+        val (xs, ys, ts) = swipe(word, grid)
+        return ranked(decode(xs, ys, ts, xs.size, grid, null, 4).candidates)
+    }
+
+    @Test fun aWordYouTaughtByTappingCanBeSwiped() {
+        val grid = swipeGrid("es")
+        val spatial = SpatialDecoder(esModel)
+        spatial.personal = PersonalWords(esModel, listOf("zorblax"), emptyMap())
+        val reader = spatial.swipe.apply { prepare(swears = false) }
+        assertEquals("zorblax", reader.read("zorblax", grid).first())
+    }
+
+    @Test fun withoutYourWordsTheSameSwipeDoesNotReadIt() {
+        val grid = swipeGrid("es")
+        val reader = SpatialDecoder(esModel).swipe.apply { prepare(swears = false) }
+        assertTrue("zorblax" !in reader.read("zorblax", grid))
+    }
+}
