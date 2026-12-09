@@ -646,8 +646,15 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
         val personal = spatial.personal
         if (built && personal === builtFrom) return
         built = true; builtFrom = personal
+        // Words with a spelling of their own ("github" -> "GitHub") that the main list lacks, as the tap
+        // suggestions show them. Without this, a brand like GitHub can be typed but not swiped.
+        val spelled = model.spellings?.entries.orEmpty()
+            .filter { (lower, _) -> model.index(lower) < 0 }
+            .map { (lower, spelling) ->
+                SwipeDecoder.ExtraWords.Word(spelling, model.validCost(lower) ?: SwipeDecoder.OWN_WORD_COST)
+            }
         val words = (if (model.language == "en") contractions.map { SwipeDecoder.ExtraWords.Word(it, SwipeDecoder.costOfContraction(it), true) }
-            else emptyList()) + personal?.words.orEmpty().map { SwipeDecoder.ExtraWords.Word(it, SwipeDecoder.OWN_WORD_COST) }
+            else emptyList()) + personal?.words.orEmpty().map { SwipeDecoder.ExtraWords.Word(it, SwipeDecoder.OWN_WORD_COST) } + spelled
         decoder.extra = if (words.isEmpty()) null else SwipeDecoder.ExtraWords(model, words)
     }
 

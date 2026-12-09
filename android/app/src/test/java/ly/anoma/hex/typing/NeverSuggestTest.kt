@@ -735,5 +735,6 @@ class NeverSuggestTest {
         assertEquals("Haus", de.swiped("haus", "das"))
         assertEquals("leben", de.swiped("leben", "zu"))
         assertEquals("Leben", de.swiped("leben", "das"))
+        assertEquals("GitHub", word("es").swiped("github", null))
     }
 }

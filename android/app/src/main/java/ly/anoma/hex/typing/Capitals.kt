@@ -25,6 +25,24 @@ internal class Capitals(private val data: ByteBuffer) {
  * `benchmark/typing/build-typing-model.py` for English and `build-spellings.py` for Spanish): one `word<TAB>Spelling` line per lowercase word, sorted
  * as `.capitals` is and searched in place the same way ("chatgpt" -> "ChatGPT", "figma" -> "Figma"). */
 internal class Spellings(private val data: ByteBuffer) {
+    /** Every line, lowercase word to its spelling, in the file's sorted order. */
+    val entries: List<Pair<String, String>> by lazy {
+        val out = ArrayList<Pair<String, String>>()
+        var start = 0
+        for (i in 0 until data.limit()) {
+            if (data.get(i) != NEWLINE) continue
+            var tab = start
+            while (tab < i && data.get(tab) != TAB) tab++
+            if (tab < i) {
+                val lower = String(ByteArray(tab - start) { data.get(start + it) }, Charsets.UTF_8)
+                val spelled = String(ByteArray(i - tab - 1) { data.get(tab + 1 + it) }, Charsets.UTF_8)
+                out.add(lower to spelled)
+            }
+            start = i + 1
+        }
+        out
+    }
+
     /** `word`'s spelling, `word` lowercase, or null when the list doesn't have it. */
     fun of(word: String): String? {
         val line = find(data, word)

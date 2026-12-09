@@ -52,6 +52,12 @@ class PersonalSwipeTest {
         assertEquals("zorblax", reader.read("zorblax", grid).first())
     }
 
+    @Test fun aBrandWithItsOwnSpellingCanBeSwiped() {
+        val grid = swipeGrid("es")
+        val reader = SpatialDecoder(esModel).swipe.apply { prepare(swears = false) }
+        assertEquals("GitHub", reader.read("github", grid).first())
+    }
+
     @Test fun withoutYourWordsTheSameSwipeDoesNotReadIt() {
         val grid = swipeGrid("es")
         val reader = SpatialDecoder(esModel).swipe.apply { prepare(swears = false) }
