@@ -699,7 +699,10 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
         val activePersonal = personalLm
         val prev1 = sentenceContext.lastOrNull()
         val prev2 = if (sentenceContext.size >= 2) sentenceContext[sentenceContext.size - 2] else null
-        val reRank = candidates.size >= 2 && sentenceContext.isNotEmpty() &&
+        // The neural model reads a sentence's first word too: with no word before it, the model's
+        // unigram cost is the n-gram side of the blend (a sentence often starts with "Él", "Qué" or
+        // "Cómo", which the unigram alone ranks below the unaccented article or conjunction).
+        val reRank = candidates.size >= 2 &&
             (activeNeural != null || activePersonal != null || (model.language == "es" && prev1 != null))
         val neuralScores = if (reRank && activeNeural != null) {
             activeNeural.scoreWords(sentenceContext, candidates.map { it.text.lowercase() })
@@ -716,7 +719,9 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
                 if (lp.isFinite()) {
                     val hextmLm = model.cost(lower, prev1)
                     if (hextmLm != null) {
-                        delta += (0.65 * ((-lp.toDouble()) - hextmLm)).coerceIn(-3.0, 3.0)
+                        // The neural model reads the whole sentence where the pair model sees one word;
+                        // a six-nat cap keeps one confident but odd reading from taking the word.
+                        delta += ((-lp.toDouble()) - hextmLm).coerceIn(-6.0, 6.0)
                     }
                 }
             }

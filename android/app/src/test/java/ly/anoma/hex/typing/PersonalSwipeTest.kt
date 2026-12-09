@@ -58,6 +58,22 @@ class PersonalSwipeTest {
         assertEquals("GitHub", reader.read("github", grid).first())
     }
 
+    /** A sentence's first word has no word before it, but it still has the neural model's score: "El"
+     * (article) and "Él" (pronoun) share a path, and the model tells them apart at a sentence's start. */
+    @Test fun aSentenceStartUsesTheNeuralModelToo() {
+        val grid = swipeGrid("es")
+        val reader = SpatialDecoder(esModel).swipe
+        reader.prepare(false, null, object : NeuralLanguageModel {
+            override val language = "es"
+            override fun predict(contextWords: List<String>, prefix: String, limit: Int) = emptyList<String>()
+            override fun scoreWords(contextWords: List<String>, candidates: List<String>) =
+                FloatArray(candidates.size) { if (candidates[it] == "él") 0f else -10f }
+        }, null)
+        val (xs, ys, ts) = swipe("el", grid)
+        val reading = reader.decode(xs, ys, ts, xs.size, grid, null, 8)
+        assertEquals("él", reader.ranked(reading.candidates, emptyList()).first())
+    }
+
     @Test fun withoutYourWordsTheSameSwipeDoesNotReadIt() {
         val grid = swipeGrid("es")
         val reader = SpatialDecoder(esModel).swipe.apply { prepare(swears = false) }
