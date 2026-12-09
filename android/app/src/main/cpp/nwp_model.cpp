@@ -12,7 +12,9 @@
 namespace swipekb {
 namespace {
 constexpr char kMagic[8] = {'S', 'W', 'K', 'B', 'N', 'W', 'P', '1'};
-constexpr size_t kHeader = 40;   // magic + 6 x u32 + 2 x f32
+constexpr char kMagic2[8] = {'S', 'W', 'K', 'B', 'N', 'W', 'P', '2'};
+constexpr size_t kHeader = 40;    // SWKBNWP1: magic + 6 x u32 + 2 x f32
+constexpr size_t kHeaderV2 = 44;  // SWKBNWP2: magic + 7 x u32 + 2 x f32
 
 // FNV-1a 64: the same byte-wise definition as scripts/lm/nwp/export.py.
 uint64_t fnv1a(const uint8_t *p, size_t n)
@@ -24,7 +26,7 @@ uint64_t fnv1a(const uint8_t *p, size_t n)
 size_t pad16(size_t n) { return (n + 15) & ~size_t(15); }
 
 // WHY target_clones: the library is built for the baseline x86-64 CPU so one file runs everywhere, but the
-// two hot loops (the 24k-row output layer and the LSTM matrices) are 5-8x faster with AVX2 + FMA. The loader
+// two hot loops (the vocabulary-sized output layer and the LSTM matrices) are 5-8x faster with AVX2 + FMA. The loader
 // picks the best version at start-up; machines without AVX2 run the plain one.
 #if defined(__x86_64__) && defined(__GNUC__) && !defined(__clang__)
 #define SWKB_CLONES __attribute__((target_clones("avx2,fma", "default")))
@@ -154,35 +156,61 @@ bool NwpModel::loadFromBuffer(const uint8_t *data, size_t size)
 
 bool NwpModel::parseBlob()
 {
-    const auto fail = [this] { vocab_ = 0; blob_.clear(); words_.clear(); ids_.clear(); return false; };
-    if (blob_.size() < kHeader + 8 || std::memcmp(blob_.data(), kMagic, 8) != 0) return fail();
-    uint32_t version, dtype, V, D, H, wordBytes;
+    const auto fail = [this] {
+        vocab_ = 0; blob_.clear(); words_.clear(); ids_.clear();
+        layers_.clear(); v2_ = false; normOut_ = nullptr;
+        return false;
+    };
+    if (blob_.size() < kHeader + 8) return fail();
+    const bool v2 = std::memcmp(blob_.data(), kMagic2, 8) == 0;
+    if (!v2 && std::memcmp(blob_.data(), kMagic, 8) != 0) return fail();
+    const size_t header = v2 ? kHeaderV2 : kHeader;
+
+    uint32_t version, dtype, V, D, H, wordBytes, layerCount = 1;
     float lambda, oov;
     std::memcpy(&version, &blob_[8], 4); std::memcpy(&dtype, &blob_[12], 4);
-    std::memcpy(&V, &blob_[16], 4); std::memcpy(&D, &blob_[20], 4); std::memcpy(&H, &blob_[24], 4);
-    std::memcpy(&wordBytes, &blob_[28], 4); std::memcpy(&lambda, &blob_[32], 4); std::memcpy(&oov, &blob_[36], 4);
-    if (version != 1 || dtype > 1 || V < 4 || V > 262144 || D == 0 || D > 1024 || H == 0 || H > 2048 ||
-        wordBytes > (32u << 20) || !std::isfinite(lambda) || !std::isfinite(oov))
+    if (v2) {
+        std::memcpy(&layerCount, &blob_[16], 4);
+        std::memcpy(&V, &blob_[20], 4); std::memcpy(&D, &blob_[24], 4); std::memcpy(&H, &blob_[28], 4);
+        std::memcpy(&wordBytes, &blob_[32], 4); std::memcpy(&lambda, &blob_[36], 4); std::memcpy(&oov, &blob_[40], 4);
+    } else {
+        std::memcpy(&V, &blob_[16], 4); std::memcpy(&D, &blob_[20], 4); std::memcpy(&H, &blob_[24], 4);
+        std::memcpy(&wordBytes, &blob_[28], 4); std::memcpy(&lambda, &blob_[32], 4); std::memcpy(&oov, &blob_[36], 4);
+    }
+    if (version != (v2 ? 2u : 1u) || dtype > 1 || V < 4 || V > 262144 || D == 0 || D > 1024 || H == 0 || H > 2048 ||
+        wordBytes > (32u << 20) || !std::isfinite(lambda) || !std::isfinite(oov) ||
+        (v2 && (layerCount == 0 || layerCount > 4)))
         return fail();
+
     const bool q8 = dtype == 1;
-    // Expected size, section by section, so a truncated or padded file is refused before any pointer is made.
     const auto matBytes = [&](size_t rows, size_t cols) {
         return q8 ? pad16(rows * cols) + rows * 4 : rows * cols * 4;
     };
-    size_t at = kHeader + pad16(wordBytes);
-    const size_t embAt = at;      at += matBytes(V, D);
-    const size_t outBiasAt = at;  at += size_t(V) * 4;
-    const size_t wihAt = at;      at += matBytes(size_t(4) * H, D);
-    const size_t whhAt = at;      at += matBytes(size_t(4) * H, D);
-    const size_t biasAt = at;     at += size_t(4) * H * 4;
-    const size_t projAt = at;     at += matBytes(D, H);
+    size_t at = header + pad16(wordBytes);
+    const size_t embAt = at; at += matBytes(V, D);
+    const size_t outBiasAt = at; at += size_t(V) * 4;
+    size_t v1wih = 0, v1whh = 0, v1bias = 0, v1proj = 0;
+    if (v2) {
+        for (uint32_t l = 0; l < layerCount; ++l) {
+            at += size_t(D) * 4;                  // RMSNorm weight
+            at += matBytes(size_t(4) * H, D);     // W_ih
+            at += matBytes(size_t(4) * H, D);     // W_hh
+            at += size_t(4) * H * 4;              // bias
+            at += matBytes(D, H);                 // projection
+        }
+        at += size_t(D) * 4;                      // output RMSNorm
+    } else {
+        v1wih = at; at += matBytes(size_t(4) * H, D);
+        v1whh = at; at += matBytes(size_t(4) * H, D);
+        v1bias = at; at += size_t(4) * H * 4;
+        v1proj = at; at += matBytes(D, H);
+    }
     if (at + 8 != blob_.size()) return fail();
     uint64_t stored;
     std::memcpy(&stored, &blob_[at], 8);
     if (stored != fnv1a(blob_.data(), at)) return fail();
 
-    // Words: '\n' separated, V-3 of them, then zero padding.
-    const char *w = reinterpret_cast<const char *>(&blob_[kHeader]);
+    const char *w = reinterpret_cast<const char *>(&blob_[header]);
     size_t used = wordBytes;
     while (used && w[used - 1] == '\0') --used;
     words_.reserve(V - 3);
@@ -202,10 +230,32 @@ bool NwpModel::parseBlob()
         return m;
     };
     vocab_ = V; dim_ = D; hidden_ = H; lambda_ = lambda; oovBonus_ = oov; int8_ = q8; fileBytes_ = blob_.size();
-    emb_ = matrix(embAt, V, D); wih_ = matrix(wihAt, 4 * H, D); whh_ = matrix(whhAt, 4 * H, D); proj_ = matrix(projAt, D, H);
+    v2_ = v2;
+    emb_ = matrix(embAt, V, D);
     outBias_ = reinterpret_cast<const float *>(&blob_[outBiasAt]);
-    bias_ = reinterpret_cast<const float *>(&blob_[biasAt]);
-    gates_.assign(size_t(4) * H, 0.f); x_.assign(D, 0.f); hfull_.assign(H, 0.f); hnew_.assign(D, 0.f); xq_.assign(std::max(D, H), 0);
+    layers_.clear();
+    normOut_ = nullptr;
+    if (v2) {
+        size_t la = outBiasAt + size_t(V) * 4;
+        layers_.reserve(layerCount);
+        for (uint32_t l = 0; l < layerCount; ++l) {
+            Layer layer;
+            layer.norm = reinterpret_cast<const float *>(&blob_[la]); la += size_t(D) * 4;
+            layer.wih = matrix(la, 4 * H, D); la += matBytes(size_t(4) * H, D);
+            layer.whh = matrix(la, 4 * H, D); la += matBytes(size_t(4) * H, D);
+            layer.bias = reinterpret_cast<const float *>(&blob_[la]); la += size_t(4) * H * 4;
+            layer.proj = matrix(la, D, H); la += matBytes(D, H);
+            layers_.push_back(layer);
+        }
+        normOut_ = reinterpret_cast<const float *>(&blob_[la]);
+    } else {
+        wih_ = matrix(v1wih, 4 * H, D);
+        whh_ = matrix(v1whh, 4 * H, D);
+        bias_ = reinterpret_cast<const float *>(&blob_[v1bias]);
+        proj_ = matrix(v1proj, D, H);
+    }
+    gates_.assign(size_t(4) * H, 0.f); x_.assign(D, 0.f); hfull_.assign(H, 0.f); hnew_.assign(D, 0.f);
+    normed_.assign(D, 0.f); xq_.assign(std::max(D, H), 0);
     return true;
 }
 
@@ -215,7 +265,19 @@ uint32_t NwpModel::token(std::string_view alpha) const
     return it == ids_.end() ? kUnk : it->second;
 }
 
-NwpModel::State NwpModel::start() const { return State{std::vector<float>(dim_, 0.f), std::vector<float>(hidden_, 0.f)}; }
+NwpModel::State NwpModel::start() const
+{
+    State s;
+    if (v2_) {
+        s.hs.assign(layers_.size(), std::vector<float>(dim_, 0.f));
+        s.cs.assign(layers_.size(), std::vector<float>(hidden_, 0.f));
+        s.out.assign(dim_, 0.f);
+    } else {
+        s.h.assign(dim_, 0.f);
+        s.c.assign(hidden_, 0.f);
+    }
+    return s;
+}
 
 void NwpModel::embedRow(uint32_t token, float *out) const
 {
@@ -226,10 +288,32 @@ void NwpModel::embedRow(uint32_t token, float *out) const
     } else std::memcpy(out, emb_.f + size_t(token) * dim_, size_t(dim_) * 4);
 }
 
+void NwpModel::rmsnorm(const float *x, const float *w, float *y) const
+{
+    float ss = 0.f;
+    for (uint32_t d = 0; d < dim_; ++d) ss += x[d] * x[d];
+    const float inv = 1.f / std::sqrt(ss / float(dim_) + 1e-5f);
+    for (uint32_t d = 0; d < dim_; ++d) y[d] = (x[d] * inv) * w[d];
+}
+
 void NwpModel::step(State &s, uint32_t token) const
 {
     if (!loaded() || token >= vocab_) return;
-    // gates = W_ih x + W_hh h + b, in PyTorch's order: input, forget, cell candidate, output.
+    if (v2_) {
+        embedRow(token, x_.data());
+        for (size_t l = 0; l < layers_.size(); ++l) {
+            const Layer &layer = layers_[l];
+            rmsnorm(x_.data(), layer.norm, normed_.data());
+            matvec(layer.wih, normed_.data(), gates_.data(), false);
+            matvec(layer.whh, s.hs[l].data(), gates_.data(), true);
+            lstmCell(gates_.data(), layer.bias, s.cs[l].data(), hfull_.data(), hidden_);
+            matvec(layer.proj, hfull_.data(), s.hs[l].data(), false);
+            for (uint32_t d = 0; d < dim_; ++d) x_[d] += s.hs[l][d];
+        }
+        rmsnorm(x_.data(), normOut_, s.out.data());
+        return;
+    }
+    // SWKBNWP1: gates = W_ih x + W_hh h + b, in PyTorch's order: input, forget, cell candidate, output.
     if (emb_.q) {
         // The word vector is already whole numbers (int8) with its own scale: use it as it is, no rounding at all.
         const int8_t *row = emb_.q + size_t(token) * dim_;
@@ -248,14 +332,15 @@ void NwpModel::step(State &s, uint32_t token) const
 void NwpModel::logProbs(const State &s, std::vector<float> &out) const
 {
     out.resize(vocab_);
+    const float *vec = v2_ ? s.out.data() : s.h.data();
     if (emb_.q) {
-        const float xs = quantize(s.h.data(), xq_.data(), dim_);
+        const float xs = quantize(vec, xq_.data(), dim_);
         dotInt8(emb_.q, emb_.scale, xq_.data(), xs, out.data(), vocab_, dim_, false);
     }
-    else dotFloat(emb_.f, s.h.data(), out.data(), vocab_, dim_, false);
+    else dotFloat(emb_.f, vec, out.data(), vocab_, dim_, false);
     float best = -INFINITY;
     for (uint32_t t = 0; t < vocab_; ++t) { out[t] += outBias_[t]; best = std::max(best, out[t]); }
-    // WHY float exp: 24k of them per sentence state; float precision is far finer than the ranking needs.
+    // WHY float exp: one per vocabulary word per sentence state; float precision is far finer than the ranking needs.
     const float logZ = best + std::log(sumExp(out.data(), best, vocab_));
     for (uint32_t t = 0; t < vocab_; ++t) out[t] -= logZ;
 }

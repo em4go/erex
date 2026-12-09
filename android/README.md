@@ -96,6 +96,8 @@ export JAVA_HOME="/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 export ANDROID_HOME="$HOME/Library/Android/sdk"
 export PATH="$ANDROID_HOME/platform-tools:$JAVA_HOME/bin:$PATH"
 ./gradlew assembleDebug
+# Test a local Spanish next-word model without hosting it:
+./gradlew assembleDebug -PhexNwpModel=/path/to/es.nwp.bin
 ./gradlew test
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n ly.anoma.hex/.MainActivity

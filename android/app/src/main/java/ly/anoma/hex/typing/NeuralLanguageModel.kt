@@ -53,7 +53,7 @@ internal object NeuralContext {
     }
 }
 
-/** JNI handle to `libhexnwp.so` reading quantized `SWKBNWP1` LSTM models. */
+/** JNI handle to `libhexnwp.so` reading quantized `SWKBNWP1` and `SWKBNWP2` LSTM models. */
 internal class NativeNeuralLm private constructor(
     override val language: String,
     @Volatile private var handle: Long,

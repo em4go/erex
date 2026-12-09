@@ -49,14 +49,25 @@ val prepareSpeechModel by tasks.registering {
 val nwpAssets = layout.buildDirectory.dir("generated/nwp/assets")
 val nwpRevision = "1afe484acd2a59e98a81b7bd151353bd0a52d8b0"
 val nwpSha256 = "fb051d4cb06e96c351ce232bc0a65cac22d477fcc982838ee37585d1f266c4a8"
+// Local testing: -PhexNwpModel=/path/to/es.nwp.bin installs that file instead of downloading the published model.
+val nwpModelOverride = providers.gradleProperty("hexNwpModel").orNull
 val prepareSpanishNwpModel by tasks.registering {
     val modelUrl = "https://huggingface.co/youcoded/next-word-spanish/resolve/$nwpRevision/es.nwp.bin"
     inputs.property("url", modelUrl)
     inputs.property("sha256", nwpSha256)
+    inputs.property("override", nwpModelOverride ?: "")
+    if (nwpModelOverride != null) inputs.file(nwpModelOverride)
     val destination = nwpAssets.map { it.file("nwp/es.nwp.bin") }
     outputs.file(destination)
     doLast {
         val file = destination.get().asFile
+        if (nwpModelOverride != null) {
+            val source = file(nwpModelOverride)
+            check(source.isFile) { "hexNwpModel points to a missing file: $source" }
+            file.parentFile.mkdirs()
+            source.copyTo(file, overwrite = true)
+            return@doLast
+        }
         if (file.isFile) {
             val digest = MessageDigest.getInstance("SHA-256")
             file.inputStream().use { s ->
