@@ -80,7 +80,7 @@ import ly.anoma.hex.updates.Updates
 /** Dictation's notes arrive from MicCapture as English sentences: the ones a person sees, in the phone's
  * language (one not listed here shows as it is). */
 internal fun Context.speechNote(note: String?) = when (note) {
-    "Allow the microphone in Hex" -> getString(R.string.keyboard_hint_microphone)
+    "Allow the microphone in Erex" -> getString(R.string.keyboard_hint_microphone)
     "Microphone unavailable. Try again." -> getString(R.string.keyboard_note_microphone)
     "Couldn’t transcribe. Try again." -> getString(R.string.keyboard_note_transcribe)
     "No speech heard" -> getString(R.string.keyboard_note_no_speech)

@@ -15,7 +15,7 @@ class SpeechRecognizerLabTest {
 
     @Test fun notesBecomeAndroidsErrors() {
         assertEquals(SpeechRecognizer.ERROR_SPEECH_TIMEOUT, SpeechRecognizerLab.error("No speech heard"))
-        assertEquals(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS, SpeechRecognizerLab.error("Allow the microphone in Hex"))
+        assertEquals(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS, SpeechRecognizerLab.error("Allow the microphone in Erex"))
         assertEquals(SpeechRecognizer.ERROR_AUDIO, SpeechRecognizerLab.error(MIC_MUTED_NOTE))
         assertEquals(SpeechRecognizer.ERROR_CLIENT, SpeechRecognizerLab.error("Couldn’t transcribe. Try again."))
     }

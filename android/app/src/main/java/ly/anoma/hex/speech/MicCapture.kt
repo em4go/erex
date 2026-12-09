@@ -207,7 +207,7 @@ internal class MicCapture(
             try {
                 record(ticket)
             } catch (_: SecurityException) {
-                complete(ticket, "Allow the microphone in Hex", failed = true)
+                complete(ticket, "Allow the microphone in Erex", failed = true)
             } catch (_: Exception) {
                 complete(ticket, "Microphone unavailable. Try again.", failed = true)
             }

@@ -46,7 +46,7 @@ internal object SpeechRecognizerLab {
     /** Android's error for a dictation that ended with [note] and no text. */
     fun error(note: String?) = when (note) {
         "No speech heard" -> SpeechRecognizer.ERROR_SPEECH_TIMEOUT
-        "Allow the microphone in Hex" -> SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS
+        "Allow the microphone in Erex" -> SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS
         "Microphone unavailable. Try again.", MIC_MUTED_NOTE -> SpeechRecognizer.ERROR_AUDIO
         else -> SpeechRecognizer.ERROR_CLIENT
     }
