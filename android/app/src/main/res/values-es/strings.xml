@@ -129,6 +129,7 @@
     <string name="settings_privacy_lab_words">Las palabras de un archivo que elijas importar. Si lo desactivas, se detienen las sugerencias; Quitar palabras importadas las borra.</string>
     <string name="settings_privacy_lab_learned">Palabras que dejas tal como las escribes, añadidas al diccionario personal de Android, que otros teclados también pueden leer. Elimínalas allí o toca la línea que Hex muestra cuando añade una; si desinstalas Hex, se quedan.</string>
     <string name="settings_privacy_speech_requests">Responder a las solicitudes de voz de las apps: en Labs, dicta en este teléfono cuando una app u otro teclado pide entrada de voz y le entrega el texto a esa app, que lo gestiona según su propia política. Hex no guarda ninguna grabación ni copia.</string>
+    <string name="settings_privacy_speech_recognizer">Reconocimiento de voz para apps: en Labs, dicta en este teléfono cuando una app pide a Hex el reconocimiento de voz de Android y le entrega el texto a esa app, que lo gestiona según su propia política. Hex no guarda ninguna grabación ni copia.</string>
     <string name="settings_privacy_feedback">Los comentarios solo salen del teléfono cuando tocas Enviar en Enviar comentarios: entonces tu mensaje, las imágenes que conserves, tu correo si añades uno y los detalles sobre Hex y este teléfono llegan al buzón de comentarios de Anomaly (Bellhop). Tus dictados, grabaciones, vocabulario y correcciones nunca se incluyen.</string>
     <string name="settings_privacy_updates"></string>
     <string name="settings_privacy_policy">Política de privacidad</string>
@@ -191,6 +192,7 @@
     <string name="space_hold_cursor_detail">Mantén pulsada la barra espaciadora y desliza para mover el cursor. Cambia el idioma desde el menú de Hex</string>
     <string name="hold_delay">Retardo al mantener pulsado</string>
     <string name="hold_delay_detail">Cuánto tiempo hay que mantener pulsada una tecla antes de que aparezcan sus acentos y símbolos, o antes de que se active la pulsación mantenida de la barra espaciadora</string>
+    <string name="hold_delay_very_short">Muy corto</string>
     <string name="hold_delay_short">Corto</string>
     <string name="hold_delay_default">Predeterminado</string>
     <string name="hold_delay_long">Largo</string>
@@ -299,6 +301,8 @@
     <string name="hex_key_left_detail">Mueve al extremo izquierdo de la barra de sugerencias la tecla Hex que mantienes pulsada para hablar</string>
     <string name="volume_in_menu">Volumen en el menú de Hex</string>
     <string name="volume_in_menu_detail">Añade Volumen al menú de Hex, que abre los controles de volumen del teléfono</string>
+    <string name="recent_languages_first">Idiomas recientes primero</string>
+    <string name="recent_languages_first_detail">Lista primero los idiomas que elegiste por última vez en el menú de Hex, después de Automático</string>
     <string name="key_click_volume">Volumen del clic de tecla</string>
     <string name="key_click_volume_detail">Reproduce el clic de tecla al nivel que elijas en lugar del del teléfono. Sigue a Sonidos táctiles</string>
     <string name="key_click_volume_percent">%1$d%%</string>
@@ -418,6 +422,8 @@
     <string name="words_refused_bad_version">Hex no abrió este archivo: su versión no es una que Hex entienda.</string>
     <string name="words_refused_cant_open">Hex no pudo abrir ese archivo.</string>
     <string name="quick_dictation">Dictar desde los ajustes rápidos</string>
+    <string name="speech_recognizer">Reconocimiento de voz para apps</string>
+    <string name="speech_recognizer_detail">Las apps que usan el reconocimiento de voz de Android, como un asistente de voz o la app de tus gafas inteligentes, pueden usar Hex en lugar de Google. Hex escucha hasta que dejas de hablar, a través de tus auriculares Bluetooth cuando hay alguno conectado, incluso con la pantalla apagada, y devuelve el texto. Elige Hex en esa app, o como entrada de voz del teléfono donde Android lo permita.</string>
     <string name="quick_dictation_detail">Añade un mosaico de Hex a los ajustes rápidos. Tócalo en cualquier app, habla y Hex copia el texto para que lo pegues. Para apps en las que Hex no puede ser tu teclado, como las del trabajo.</string>
     <string name="dictation_sounds">Sonidos del dictado</string>
     <string name="dictation_sounds_detail">Un sonido cuando Hex empieza a escuchar, cuando terminas, cuando cancelas y cuando falla un dictado, y otro cuando llega texto lento. Los modos silencio y vibración los silencian.</string>

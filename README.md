@@ -13,7 +13,7 @@ The Android app adds the Faro NWP ES Spanish next-word model: https://huggingfac
 
 ## Keeping up with Hex
 
-The upstream code is unchanged except for the Android applicationId, the app name, this README, the fork notice and the Faro model. The UI strings are the upstream files; a Gradle task copies the resources and replaces `Hex` with `Erex` at build time, so new upstream strings are rebranded automatically.
+Everything outside `android/` is upstream Hex. Inside `android/`, this fork adds the Spanish keyboard and dictation work, the Erex applicationId and app name, the fork notice, the Faro NWP ES model, the Spanish UI translation and the build-time rebrand. The UI strings stay upstream except `values-es`, which holds the fork's Spanish translation; a Gradle task copies the resources and replaces `Hex` with `Erex` at build time, so new upstream strings are rebranded automatically.
 
 ```sh
 git fetch upstream
