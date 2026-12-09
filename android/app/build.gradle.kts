@@ -47,12 +47,12 @@ val prepareSpeechModel by tasks.registering {
 
 // Offline Spanish neural next-word prediction model (youcoded/next-word-spanish, resolved at build time).
 val nwpAssets = layout.buildDirectory.dir("generated/nwp/assets")
-val nwpRevision = "1afe484acd2a59e98a81b7bd151353bd0a52d8b0"
-val nwpSha256 = "fb051d4cb06e96c351ce232bc0a65cac22d477fcc982838ee37585d1f266c4a8"
+val nwpRevision = "e1bec91193c7207b3fbc2179bc75f82b0f7ae386"
+val nwpSha256 = "4b598fbc61baf83b09051a889ea70b6ff5998939791c85d0ab0c17bc608647bc"
 // Local testing: -PhexNwpModel=/path/to/es.nwp.bin installs that file instead of downloading the published model.
 val nwpModelOverride = providers.gradleProperty("hexNwpModel").orNull
 val prepareSpanishNwpModel by tasks.registering {
-    val modelUrl = "https://huggingface.co/youcoded/next-word-spanish/resolve/$nwpRevision/es.nwp.bin"
+    val modelUrl = "https://huggingface.co/emagodev/faro-nwp-es/resolve/$nwpRevision/es.nwp.bin"
     inputs.property("url", modelUrl)
     inputs.property("sha256", nwpSha256)
     inputs.property("override", nwpModelOverride ?: "")
