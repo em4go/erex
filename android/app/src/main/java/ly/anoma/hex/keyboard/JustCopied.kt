@@ -7,6 +7,9 @@ internal object JustCopied {
     /** How long after its copy a text is offered, as Gboard's suggestion row does. */
     const val FRESH_MS = 2 * 60 * 1000L
 
+    /** How many snippets from one copy the strip shows; the full text always has its own chip. */
+    const val MAX_SNIPPETS = 4
+
     /** The newest kept text when it was copied in the last [FRESH_MS] before [now], and after [offered], the newest copy
      * already tapped, dismissed or typed past: each copy is offered once. A clock set back offers nothing. */
     fun fresh(items: List<CopiedText>, now: Long, offered: Long): CopiedText? =
@@ -23,19 +26,13 @@ internal object JustCopied {
     /** The chip's words: the text's first line that isn't blank, trimmed. */
     fun label(text: String) = ClipboardRules.preview(text).lineSequence().first()
 
-    internal data class CopyOffer(
-        val paste: String,
-        val label: String,
-        val extracted: ExtractedEntity?,
-        val fullText: String,
-    )
-
-    fun prepare(text: String): CopyOffer {
-        val entity = ClipboardExtract.extract(text)
-        return if (entity != null) {
-            CopyOffer(paste = entity.value, label = entity.value, extracted = entity, fullText = text)
-        } else {
-            CopyOffer(paste = text, label = label(text), extracted = null, fullText = text)
-        }
+    internal data class CopyOffer(val entities: List<ExtractedEntity>, val fullText: String) {
+        /** The first snippet is the copy's main chip; without one the whole text is. */
+        val paste get() = entities.firstOrNull()?.value ?: fullText
+        val label get() = entities.firstOrNull()?.value ?: JustCopied.label(fullText)
+        val extracted get() = entities.firstOrNull()
     }
+
+    fun prepare(text: String): CopyOffer =
+        CopyOffer(ClipboardExtract.extractAll(text).take(MAX_SNIPPETS), text)
 }

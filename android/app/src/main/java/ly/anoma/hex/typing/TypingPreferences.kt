@@ -223,7 +223,8 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         get() = prefs.getBoolean(CLIPBOARD_HISTORY, false)
         set(value) { prefs.edit().putBoolean(CLIPBOARD_HISTORY, value).apply() }
     /** Labs › Keyboard › Offer what I just copied: with Clipboard history and Keyboard tools on, the text copied in the
-     * last 2 minutes shows once as a chip in the tools' place ([ly.anoma.hex.keyboard.JustCopied], #3188). Off by default. */
+     * last 2 minutes shows once as chips in the tools' place, its snippets and the whole text
+     * ([ly.anoma.hex.keyboard.JustCopied], #3188). Off by default. */
     var offerCopied: Boolean
         get() = prefs.getBoolean(OFFER_COPIED, false)
         set(value) { prefs.edit().putBoolean(OFFER_COPIED, value).apply() }

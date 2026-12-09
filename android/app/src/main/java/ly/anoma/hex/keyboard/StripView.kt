@@ -96,11 +96,10 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     private var notice: StripNotice? = null
     // Labs › Keyboard › Offer what I just copied: the text copied in the last 2 minutes, once, in the tools' place.
     private val copyRow = LinearLayout(context)
-    private val copyChip = TextView(context)
-    private val copyFullChip = TextView(context)
+    private val copyScroll = HorizontalScrollView(context)
+    private val copyChips = LinearLayout(context)
     private val copyClose = FrameLayout(context)
     private var copy: CopiedText? = null
-    private var copyOffer: JustCopied.CopyOffer? = null
     private val copyExpired = Runnable { update() }
 
     private val well = FrameLayout(context)
@@ -230,45 +229,21 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             visibility = GONE
         }
         idleRow.addView(undoBox, LinearLayout.LayoutParams(0, -1, 1f))
-        copyChip.apply {
-            useInter(500); setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f); setTextColor(ink)
-            maxLines = 1; ellipsize = TextUtils.TruncateAt.END
-            gravity = Gravity.CENTER_VERTICAL; includeFontPadding = false; isFocusable = true
-            background = shape(key, dp(15).toFloat()); setPadding(dp(12), 0, dp(14), 0)
-            compoundDrawablePadding = dp(6)
-            setCompoundDrawablesRelativeWithIntrinsicBounds(context.getDrawable(R.drawable.ic_clipboard)?.mutate()?.apply {
-                setTint(ink); setBounds(0, 0, dp(16), dp(16))
-            }, null, null, null)
-            setOnClickListener {
-                host.flushRollover()
-                copy?.let {
-                    val toPaste = copyOffer?.paste ?: it.text
-                    ClipboardHistory.offered(it.copiedAt); copy = null; copyOffer = null; ime.pasteCopied(toPaste); update()
-                }
-            }
-        }
-        copyFullChip.apply {
-            text = context.getString(R.string.keyboard_paste_full)
-            useInter(500); setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f); setTextColor(quiet)
-            maxLines = 1; gravity = Gravity.CENTER; includeFontPadding = false; isFocusable = true
-            background = shape(key, dp(15).toFloat()); setPadding(dp(10), 0, dp(10), 0)
-            visibility = GONE
-            setOnClickListener {
-                host.flushRollover()
-                copy?.let { ClipboardHistory.offered(it.copiedAt); copy = null; copyOffer = null; ime.pasteCopied(it.text); update() }
-            }
-        }
+        copyChips.orientation = LinearLayout.HORIZONTAL
+        copyChips.gravity = Gravity.CENTER_VERTICAL
+        copyScroll.isHorizontalScrollBarEnabled = false
+        copyScroll.isHorizontalFadingEdgeEnabled = true
+        copyScroll.setFadingEdgeLength(dp(12))
+        copyScroll.overScrollMode = View.OVER_SCROLL_NEVER
+        copyScroll.addView(copyChips, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, -1))
         copyClose.apply {
             isFocusable = true; contentDescription = context.getString(R.string.keyboard_note_dismiss)
             addView(icon(R.drawable.ic_cancel), LayoutParams(dp(16), dp(16), Gravity.CENTER))
-            setOnClickListener { copy?.let { ClipboardHistory.offered(it.copiedAt); copy = null; copyOffer = null; update() } }
+            setOnClickListener { copy?.let { ClipboardHistory.offered(it.copiedAt); copy = null; update() } }
         }
         copyRow.gravity = Gravity.CENTER_VERTICAL
-        copyRow.addView(copyChip, LinearLayout.LayoutParams(0, dp(30), 1f).apply {
+        copyRow.addView(copyScroll, LinearLayout.LayoutParams(0, -1, 1f).apply {
             marginStart = dp(4)
-        })
-        copyRow.addView(copyFullChip, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply {
-            marginStart = dp(6)
         })
         copyRow.addView(copyClose, LinearLayout.LayoutParams(dp(40), -1))
         copyRow.visibility = GONE
@@ -551,25 +526,68 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         })
         menuKey.contentDescription = context.getString(if (choosing) R.string.keyboard_menu_done else R.string.keyboard_menu)
     }
-    /** The copy chip shows [fresh] (or goes), and goes by itself once the copy is 2 minutes old. */
+    /** The copy chips show [fresh] (or go), and go by themselves once the copy is 2 minutes old. */
     private fun showCopy(fresh: CopiedText?) {
         if (fresh != copy) {
             removeCallbacks(copyExpired)
             copy = fresh
+            copyChips.removeAllViews()
             if (fresh != null) {
                 val offer = JustCopied.prepare(fresh.text)
-                copyOffer = offer
-                copyChip.text = offer.label
-                copyChip.contentDescription = context.getString(R.string.keyboard_paste_copied, offer.label)
-                copyFullChip.visibility = if (offer.extracted != null) VISIBLE else GONE
-                copyFullChip.contentDescription = context.getString(R.string.keyboard_paste_copied, JustCopied.label(fresh.text))
+                val wholeText = offer.entities.isEmpty()
+                copyChips.addView(
+                    copyChip(fresh, if (wholeText) offer.label else context.getString(R.string.keyboard_paste_full),
+                        fresh.text, R.drawable.ic_clipboard, primary = wholeText,
+                        description = context.getString(R.string.keyboard_paste_copied, JustCopied.label(fresh.text))),
+                    LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply {
+                        if (!wholeText) marginEnd = dp(6)
+                    },
+                )
+                for (entity in offer.entities) {
+                    copyChips.addView(
+                        copyChip(fresh, entity.value, entity.value, iconFor(entity.kind), primary = true,
+                            description = context.getString(R.string.keyboard_paste_copied, entity.value)),
+                        LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(6) },
+                    )
+                }
+                copyScroll.scrollTo(0, 0)
                 postDelayed(copyExpired, (fresh.copiedAt + JustCopied.FRESH_MS - System.currentTimeMillis()).coerceAtLeast(0) + 1)
-            } else {
-                copyOffer = null
-                copyFullChip.visibility = GONE
             }
         }
         copyRow.visibility = if (fresh != null) VISIBLE else GONE
+    }
+
+    /** A chip that pastes [paste] and uses up [offered]'s copy. */
+    private fun copyChip(offered: CopiedText, label: String, paste: String, icon: Int, primary: Boolean,
+                         description: String): TextView = TextView(context).apply {
+        text = label
+        useInter(500); setTextSize(TypedValue.COMPLEX_UNIT_DIP, if (primary) 14f else 12f)
+        setTextColor(if (primary) ink else quiet)
+        maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+        gravity = Gravity.CENTER_VERTICAL; includeFontPadding = false; isFocusable = true
+        background = shape(key, dp(15).toFloat())
+        setPadding(dp(if (primary) 12 else 8), 0, dp(if (primary) 14 else 8), 0)
+        compoundDrawablePadding = dp(if (primary) 6 else 4)
+        setCompoundDrawablesRelativeWithIntrinsicBounds(context.getDrawable(icon)?.mutate()?.apply {
+            val size = dp(if (primary) 16 else 14)
+            setTint(if (primary) ink else quiet); setBounds(0, 0, size, size)
+        }, null, null, null)
+        contentDescription = description
+        maxWidth = dp(220)
+        setOnClickListener {
+            host.flushRollover()
+            ClipboardHistory.offered(offered.copiedAt)
+            if (copy == offered) copy = null
+            ime.pasteCopied(paste)
+            update()
+        }
+    }
+
+    private fun iconFor(kind: EntityKind) = when (kind) {
+        EntityKind.Otp -> R.drawable.ic_lock
+        EntityKind.Email -> R.drawable.ic_email
+        EntityKind.Url -> R.drawable.ic_link
+        EntityKind.Phone -> R.drawable.ic_phone
     }
     /** The menu opened: the hint line shows its page's title and goes back a page when tapped. */
     fun menuOpened() { statusText.isClickable = true }
