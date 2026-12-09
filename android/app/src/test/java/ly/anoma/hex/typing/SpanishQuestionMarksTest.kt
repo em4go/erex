@@ -50,6 +50,24 @@ class SpanishQuestionMarksTest {
         assertEquals("¡Como quieras!", apply("Como quieras", '!'))
     }
 
+    @Test fun keepsCuandoAsConjunctionAndAccentsTheNominalizedQuestionWord() {
+        assertEquals("¿Cuando tenga el qué?", apply("Cuando tenga el qué", '?'))
+        assertEquals("¿Cuando tenga el cómo?", apply("Cuando tenga el cómo", '?'))
+        assertEquals("¿Cuando llegue el momento?", apply("Cuando llegue el momento", '?'))
+        assertEquals("¿Cuando pueda?", apply("Cuando pueda", '?'))
+        assertEquals("¿Cuando sea mayor?", apply("Cuando sea mayor", '?'))
+        assertEquals("¿Cuando haya terminado?", apply("Cuando haya terminado", '?'))
+        assertEquals("¡Cuando tenga el qué!", apply("Cuando tenga el qué", '!'))
+        // A direct question still accents "cuándo", and another question word can follow.
+        assertEquals("¿Cuándo llega?", apply("Cuando llega", '?'))
+        assertEquals("¿Cuándo es el qué?", apply("Cuando es el que", '?'))
+        // The article + que is only nominalized at the end of the clause.
+        assertEquals("¿El que vino?", apply("El que vino", '?'))
+        assertEquals("¿El que?", apply("El que", '?'))
+        // A discourse marker with its comma already typed moves the question after it.
+        assertEquals("O sea, ¿de qué forma me va a ayudar?", apply("O sea, de que forma me va a ayudar", '?'))
+    }
+
     @Test fun skipsAlreadyOpenedRepeatedMarksAndUrls() {
         assertNull(apply("¿Qué tal", '?'))
         assertNull(apply("¡Genial", '!'))

@@ -42,6 +42,37 @@ internal object SpanishQuestionMarks {
         "cuales" to "cuáles",
     )
 
+    // A subjunctive after "cuando" marks the temporal conjunction ("Cuando tenga tiempo",
+    // "Cuando llegue el momento"), never the interrogative "cuándo". These are the everyday
+    // forms; a form outside the set keeps the old direct-question reading.
+    private val CUANDO_SUBJUNCTIVE_NEXT = setOf(
+        "tenga", "tengas", "tengamos", "tengáis", "tengan",
+        "llegue", "llegues", "lleguemos", "lleguéis", "lleguen",
+        "pueda", "puedas", "podamos", "podáis", "puedan",
+        "sea", "seas", "seamos", "seáis", "sean",
+        "esté", "estés", "estemos", "estéis", "estén",
+        "vaya", "vayas", "vayamos", "vayáis", "vayan",
+        "venga", "vengas", "vengamos", "vengáis", "vengan",
+        "haga", "hagas", "hagamos", "hagáis", "hagan",
+        "haya", "hayas", "hayamos", "hayáis", "hayan",
+        "quiera", "quieras", "queramos", "queráis", "quieran",
+        "sepa", "sepas", "sepamos", "sepáis", "sepan",
+        "diga", "digas", "digamos", "digáis", "digan",
+        "vea", "veas", "veamos", "veáis", "vean",
+        "salga", "salgas", "salgamos", "salgáis", "salgan",
+        "termine", "termines", "terminemos", "terminéis", "terminen",
+        "acabe", "acabes", "acabemos", "acabéis", "acaben",
+        "empiece", "empieces", "empecemos", "empecéis", "empiecen",
+        "vuelva", "vuelvas", "volvamos", "volváis", "vuelvan",
+        "pase", "pases", "pasemos", "paséis", "pasen",
+        "ocurra", "ocurras", "ocurramos", "ocurráis", "ocurran",
+    )
+
+    // "el qué", "el cómo": an echo question nominalizes the interrogative after an article.
+    private val NOMINALIZING_DETERMINERS = setOf(
+        "el", "la", "lo", "un", "una", "este", "esta", "ese", "esa", "aquel", "aquella",
+    )
+
     // In "¡Que tengas buen día!" / "¡Que viva!" / "¡Que te vaya bien!", "que" is a conjunction, not "qué".
     private val EXCLAMATIVE_QUE_CONJUNCTION_NEXT = setOf(
         "te", "me", "le", "les", "nos", "os", "se",
@@ -144,34 +175,63 @@ internal object SpanishQuestionMarks {
     }
 
     internal fun accentInterrogative(clause: String, mark: Char): String {
-        val w1Range = wordRange(clause, 0) ?: return clause
-        val w1 = clause.substring(w1Range)
+        // "Cuando tenga el qué": the nominalized interrogative at the end is the question word,
+        // so the leading "cuando" is a conjunction and keeps its plain spelling.
+        val ending = lastNominalizedInterrogative(clause)?.let { (range, replacement) ->
+            replaceWord(clause, range, replacement)
+        } ?: clause
+
+        val w1Range = wordRange(ending, 0) ?: return ending
+        val w1 = ending.substring(w1Range)
         val w1Lower = w1.lowercase(Locale.ROOT)
-        val w2Range = wordRange(clause, w1Range.last + 1)
-        val w2Lower = w2Range?.let { clause.substring(it).lowercase(Locale.ROOT) }
+        val w2Range = wordRange(ending, w1Range.last + 1)
+        val w2Lower = w2Range?.let { ending.substring(it).lowercase(Locale.ROOT) }
 
         // "porque no vienes" + "?" -> "¿Por qué no vienes?"
         if (mark == '?' && w1Lower == "porque") {
-            return replaceWord(clause, w1Range, matchCase(w1, "por qué"))
+            return replaceWord(ending, w1Range, matchCase(w1, "por qué"))
         }
 
         // First word is an interrogative/exclamative ("Que hora es" -> "Qué hora es")
         val direct = INTERROGATIVES[w1Lower]
         if (direct != null) {
-            if (mark == '!' && w1Lower == "que" && w2Lower in EXCLAMATIVE_QUE_CONJUNCTION_NEXT) return clause
-            if (mark == '!' && w1Lower == "como" && w2Lower in EXCLAMATIVE_COMO_CONJUNCTION_NEXT) return clause
-            return replaceWord(clause, w1Range, matchCase(w1, direct))
+            if (mark == '!' && w1Lower == "que" && w2Lower in EXCLAMATIVE_QUE_CONJUNCTION_NEXT) return ending
+            if (mark == '!' && w1Lower == "como" && w2Lower in EXCLAMATIVE_COMO_CONJUNCTION_NEXT) return ending
+            if (w1Lower == "cuando" && w2Lower in CUANDO_SUBJUNCTIVE_NEXT) return ending
+            return replaceWord(ending, w1Range, matchCase(w1, direct))
         }
 
         // Preposition + interrogative ("De donde eres" -> "De dónde eres", "Por que" -> "Por qué")
         if (w1Lower in PREPOSITIONS && w2Range != null && w2Lower != null) {
             val second = INTERROGATIVES[w2Lower]
             if (second != null) {
-                val w2 = clause.substring(w2Range)
-                return replaceWord(clause, w2Range, matchCase(w2, second))
+                val w2 = ending.substring(w2Range)
+                return replaceWord(ending, w2Range, matchCase(w2, second))
             }
         }
-        return clause
+        return ending
+    }
+
+    /** The last word when it is an interrogative nominalized by an article ("el qué", "el cómo"),
+     * with the word it replaces and its accented form. A bare "El que" is left alone. */
+    private fun lastNominalizedInterrogative(clause: String): Pair<IntRange, String>? {
+        val last = lastWordRange(clause) ?: return null
+        val word = clause.substring(last)
+        val accented = INTERROGATIVES[word.lowercase(Locale.ROOT)] ?: return null
+        val head = clause.substring(0, last.first).trimEnd()
+        val previous = lastWordRange(head) ?: return null
+        if (head.substring(previous).lowercase(Locale.ROOT) !in NOMINALIZING_DETERMINERS) return null
+        if (head.substring(0, previous.first).none { it.isLetter() }) return null
+        return last to matchCase(word, accented)
+    }
+
+    private fun lastWordRange(s: String): IntRange? {
+        var end = s.length - 1
+        while (end >= 0 && !s[end].isLetter()) end--
+        if (end < 0) return null
+        var start = end
+        while (start > 0 && s[start - 1].isLetter()) start--
+        return start..end
     }
 
     private fun wordRange(s: String, from: Int): IntRange? {
