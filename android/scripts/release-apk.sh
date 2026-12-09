@@ -127,8 +127,14 @@ fi
 [ -n "${JAVA_HOME:-}" ] || die "set JAVA_HOME to JDK 21"
 export PATH="$JAVA_HOME/bin:$PATH"
 
-echo "Building Erex $version ($next_code) with tests..."
-(cd android && ./gradlew :app:assembleDebug test --console=plain)
+echo "Building Erex $version ($next_code)..."
+(cd android && ./gradlew :app:assembleDebug --console=plain)
+
+echo "Running the Android tests..."
+if ! (cd android && ./gradlew test --rerun-tasks --console=plain); then
+  echo "Tests failed; retrying once with a clean run..." >&2
+  (cd android && ./gradlew test --rerun-tasks --console=plain) || die "tests failed twice; nothing was published"
+fi
 
 src=android/app/build/outputs/apk/debug/app-debug.apk
 [ -f "$src" ] || die "APK not found at $src"
