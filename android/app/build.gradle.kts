@@ -45,7 +45,7 @@ val prepareSpeechModel by tasks.registering {
     }
 }
 
-// Offline Spanish neural next-word prediction model (youcoded/next-word-spanish, resolved at build time).
+// Offline Spanish neural next-word prediction model (Faro NWP ES, resolved at build time).
 val nwpAssets = layout.buildDirectory.dir("generated/nwp/assets")
 val nwpRevision = "e1bec91193c7207b3fbc2179bc75f82b0f7ae386"
 val nwpSha256 = "4b598fbc61baf83b09051a889ea70b6ff5998939791c85d0ab0c17bc608647bc"
