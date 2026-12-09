@@ -148,13 +148,18 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     private var deleting = false
     private var repeated = false
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
-    private val spaceGesture = SpaceGesture(
-        KeyboardMetrics.CURSOR_START * density,
-        KeyboardMetrics.CURSOR_STEP * density,
-        slop.toFloat(),
-        KeyboardMetrics.CURSOR_VERTICAL_START * density,
-        KeyboardMetrics.CURSOR_VERTICAL_STEP * density,
-    )
+    /** Labs › Keyboard › Cursor speed's multiplier on the space bar's character and line pitches. */
+    private fun newSpaceGesture(): SpaceGesture {
+        val speed = ime.feedback.cursorSpeed.scale
+        return SpaceGesture(
+            KeyboardMetrics.CURSOR_START * density * speed,
+            KeyboardMetrics.CURSOR_STEP * density * speed,
+            slop.toFloat(),
+            KeyboardMetrics.CURSOR_VERTICAL_START * density * speed,
+            KeyboardMetrics.CURSOR_VERTICAL_STEP * density * speed,
+        )
+    }
+    private var spaceGesture = newSpaceGesture()
     private var cursorSlide: CursorSlide? = null
     private var spacePoint: KeyPoint? = null
     // The page the keys show; a change of shift alone relabels them in place, so a held shift key
@@ -1305,12 +1310,17 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         // Translation is always from Spanish, also while Automatic listens for it among other languages.
         val label = if (next.translate) context.getString(R.string.keyboard_space_translate, DictationLanguage.Spanish.label)
             else next.spoken.label
-        spaceKey.contentDescription = context.getString(R.string.keyboard_space)
+        val incognito = ime.feedback.incognito
+        spaceKey.leadingIcon(if (incognito) R.drawable.ic_eye_off else null)
+        spaceKey.contentDescription = if (incognito) context.getString(R.string.keyboard_space) + ", " + context.getString(R.string.incognito)
+            else context.getString(R.string.keyboard_space)
         spaceKey.longClickLabel = context.getString(R.string.keyboard_space_language_action, label)
         spaceKey.label?.text = label
         spaceKey.labelSize = if (next.translate) 12f else 14f
         spaceKey.requestLayout() // A longer language name is fitted to the bar again.
     }
+    /** Labs › Keyboard › Cursor speed changed: the next slide reads at the new speed. */
+    fun cursorSpeedChanged() { spaceGesture = newSpaceGesture() }
     fun flushRollover() = roll.flush()
 
     private fun clearPressed(group: ViewGroup) {

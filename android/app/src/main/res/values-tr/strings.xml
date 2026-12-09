@@ -200,6 +200,11 @@
     <string name="hold_delay_default">Varsayılan</string>
     <string name="hold_delay_long">Uzun</string>
     <string name="hold_delay_millis">%d ms</string>
+    <string name="cursor_speed">İmleç hızı</string>
+    <string name="cursor_speed_detail">Boşluk çubuğunda her karakter ve satır için ne kadar kaydırılacağı</string>
+    <string name="cursor_speed_slow">Yavaş</string>
+    <string name="cursor_speed_normal">Normal</string>
+    <string name="cursor_speed_fast">Hızlı</string>
     <string name="emoji_search">Emoji arama</string>
     <string name="emoji_search_detail">Emoji paneline bir arama çubuğu ekler: bulmak için “laugh” gibi bir İngilizce kelime yazın</string>
     <string name="imported_words">SwiftKey kelimeleri</string>
@@ -246,6 +251,8 @@
     <string name="swiftkey_layout_detail">SwiftKey\'in basılı tutma simgeleri, alt satırı ve simge sayfaları; konuşmak için virgülü basılı tutun</string>
     <string name="compact_german">Kompakt Almanca düzen</string>
     <string name="compact_german_detail">ü, ö ve ä tuşları olmadan Almanca QWERTZ; bunlar için a, o veya u\'yu basılı tutun</string>
+    <string name="incognito">Gizli mod</string>
+    <string name="incognito_detail">Yazdıklarını öğrenmeyi ve saklamayı durdurur: öğrenilen kelimeler, ifadeler, Uyarlanabilir dokunma, emoji ve kaomoji geçmişi ve pano geçmişi. Önceden öğrenilenler uygulanmaya devam eder</string>
     <string name="learn_words">Yeni kelimeleri öğren</string>
     <string name="learn_words_detail">Hiçbir sözlüğün bilmediği ve yazdığınız gibi bıraktığınız bir kelime kişisel sözlüğünüze eklenir</string>
     <string name="learn_phrases">İfadelerini öğren</string>

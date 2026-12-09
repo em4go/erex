@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.Locale
+import ly.anoma.hex.keyboard.CursorSpeed
 import ly.anoma.hex.keyboard.HeldDeleteWords
 import ly.anoma.hex.keyboard.HoldDelay
 import ly.anoma.hex.keyboard.KeyClick
@@ -106,6 +107,16 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var spaceHoldCursor: Boolean
         get() = prefs.getBoolean(SPACE_HOLD_CURSOR, false)
         set(value) { prefs.edit().putBoolean(SPACE_HOLD_CURSOR, value).apply() }
+    /** Labs › Keyboard › Cursor speed: how far a finger slides on the space bar for each character and line the
+     * cursor moves ([ly.anoma.hex.keyboard.CursorSpeed]). Normal, today's gesture, until another step is chosen. */
+    var cursorSpeed: CursorSpeed
+        get() = CursorSpeed.of(prefs.getString(CURSOR_SPEED, null))
+        set(value) { prefs.edit().putString(CURSOR_SPEED, value.key).apply() }
+    /** Labs › Keyboard › Incognito: while it is on, nothing typed is learned or kept (learned words, the personal
+     * phrase model, Adaptive touch, emoji and kaomoji recents, clipboard history). Off by default. */
+    var incognito: Boolean
+        get() = prefs.getBoolean(INCOGNITO, false)
+        set(value) { prefs.edit().putBoolean(INCOGNITO, value).apply() }
     /** Labs › Keyboard › SwiftKey words: the words imported from another keyboard's export ([ImportedWords])
      * join your own words in suggestions. Off by default; the imported list stays on the phone while off. */
     var importedWords: Boolean
@@ -338,6 +349,8 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val DELETE_WORDS_DELAY = "deleteWordsDelay"
         const val DELETE_WORDS_SPEEDUP = "deleteWordsSpeedup"
         const val SPACE_HOLD_CURSOR = "spaceHoldCursor"
+        const val CURSOR_SPEED = "cursorSpeed"
+        const val INCOGNITO = "incognito"
         const val MARKS_TAKE_FIX_SPACE = "marksTakeFixSpace"
         const val MARKS_KEEP_SPACE = "marksKeepSpace"
         const val HOLD_CLICK = "holdClick"

@@ -459,13 +459,14 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         val busy = !idle || choosing || show || chips || undo || noted || hint != holdHint
         // Suggestions taking the line (typing started) use up the copy it offered, as a tap or its ✕ does.
         if (show) copy?.let { ClipboardHistory.offered(it.copiedAt) }
-        val fresh = JustCopied.offer(enabled = ime.feedback.offerCopied, history = ime.feedback.clipboardHistory,
+        val fresh = JustCopied.offer(enabled = ime.feedback.offerCopied && !ime.feedback.incognito,
+            history = ime.feedback.clipboardHistory && !ime.feedback.incognito,
             tools = ime.feedback.keyboardTools, busy = busy, secure = { ime.engine.secure }, fresh = { ClipboardHistory.fresh(context) })
         showCopy(fresh)
         val tools = if (fresh != null) emptyList() else KeyboardTools.tools(enabled = ime.feedback.keyboardTools,
             busy = busy, secure = { ime.engine.secure },
             emoji = { ime.engine.emojiAvailable }, canUndo = { ime.engine.canUndo },
-            clipboard = { ime.hasClipboard() }, history = { ime.feedback.clipboardHistory },
+            clipboard = { ime.hasClipboard() }, history = { ime.feedback.clipboardHistory && !ime.feedback.incognito },
             canRedo = { ime.engine.canRedo })
         noticeRow.visibility = if (noted) VISIBLE else GONE
         undoBox.visibility = if (undo) VISIBLE else GONE

@@ -86,6 +86,25 @@ internal class KeyCap(context: Context, fill: Int, private val paints: KeyPaints
         h.text = text; h.visibility = VISIBLE
     }
 
+    private var leadingImage: ImageView? = null
+    /** A small icon at the keycap's leading end, vertically centred (Incognito's eye-off on the space bar), or none
+     * for null. Decorative: the key's content description says what it means. */
+    fun leadingIcon(res: Int?) {
+        if (res == null) {
+            if (leadingImage?.visibility == VISIBLE) { leadingImage?.visibility = GONE; requestLayout() }
+            return
+        }
+        val density = resources.displayMetrics.density
+        val image = leadingImage ?: ImageView(context).apply {
+            imageTintList = ColorStateList.valueOf(paints.quiet)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            face.addView(this, LayoutParams((14 * density).roundToInt(), (14 * density).roundToInt(),
+                Gravity.START or Gravity.CENTER_VERTICAL).apply { marginStart = (8 * density).roundToInt() })
+        }.also { leadingImage = it }
+        image.setImageResource(res)
+        if (image.visibility != VISIBLE) { image.visibility = VISIBLE; requestLayout() }
+    }
+
     private var hintImage: ImageView? = null
     /** A small icon in the corner where [hint]'s text goes, in the same quiet colour (SwiftKey layout's microphone on
      * the comma), or none for null. */

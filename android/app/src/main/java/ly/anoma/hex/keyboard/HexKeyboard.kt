@@ -171,7 +171,7 @@ class HexKeyboard : InputMethodService() {
             },
             background = words,
             emoji = EmojiWords(assets, words),
-            learned = { if (preferences.learnFixes) fixes.record(it) },
+            learned = { if (preferences.learnFixes && !feedback.incognito) fixes.record(it) },
             adaptiveTouch = { if (feedback.adaptiveTouch) AdaptiveTouchStore.get(this) else null },
             fastTaps = { if (feedback.fastTaps) FastTaps(feedback.fastTapsGain) { feedback.fastTapsGain = it } else null },
             swipeUnavailable = ::swipeUnavailable,
@@ -219,7 +219,14 @@ class HexKeyboard : InputMethodService() {
         if (key == TypingPreferences.USE_IMPORTED_WORDS || key == TypingPreferences.IMPORTED_WORDS) engine.personalWordsChanged()
         if (key == TypingPreferences.CONTACT_NAMES) { syncContactsObserver(); engine.personalWordsChanged() }
         if (key == TypingPreferences.CLIPBOARD_HISTORY) clipKeeper.sync()
-        if (key == TypingPreferences.OFFER_COPIED || key == TypingPreferences.CLIPBOARD_HISTORY) view?.toolsChanged()
+        if (key == TypingPreferences.INCOGNITO) {
+            engine.incognitoChanged()
+            clipKeeper.sync()
+            view?.incognitoChanged()
+        }
+        if (key == TypingPreferences.CURSOR_SPEED) view?.cursorSpeedChanged()
+        if (key == TypingPreferences.OFFER_COPIED || key == TypingPreferences.CLIPBOARD_HISTORY ||
+            key == TypingPreferences.INCOGNITO) view?.toolsChanged()
     }
     // The strip's Paste tool comes and goes with the clipboard (Labs › Keyboard › Keyboard tools): the
     // listener exists only while the lab is on and the input view is shown.
@@ -253,11 +260,12 @@ class HexKeyboard : InputMethodService() {
         ClipboardManager.OnPrimaryClipChangedListener { clipKeeper.copied() }
     private val clipKeeper: ClipboardKeeper = ClipboardKeeper(enabled = { feedback.clipboardHistory },
         listen = { on -> if (on) clipboard.addPrimaryClipChangedListener(clipCopied) else clipboard.removePrimaryClipChangedListener(clipCopied) },
-        read = ::keepClip, forget = { ClipboardHistory.deleteAll(this) })
+        read = ::keepClip, forget = { ClipboardHistory.deleteAll(this) },
+        incognito = { feedback.incognito })
     /** A field is open: copies made in a password field, or one that asks not to be learned from, are not kept. */
     private var inField = false
     private fun keepClip() = ClipboardHistory.copied(this, clipboard.primaryClipDescription, { clipboard.primaryClip },
-        secureField = inField && engine.secure, noLearning = inField && !engine.learnsTyping)
+        secureField = inField && engine.secure, noLearning = feedback.incognito || (inField && !engine.learnsTyping))
     // Expired texts leave the file when they expire, not when someone next looks: a timer for the earliest expiry while
     // this process lives (none while nothing unpinned is kept), and a purge as the keyboard starts and each time it
     // shows. The timer counts only while the phone is awake and never sees a clock moved on, so the screen coming on and

@@ -195,6 +195,11 @@
     <string name="hold_delay_default">Predeterminado</string>
     <string name="hold_delay_long">Largo</string>
     <string name="hold_delay_millis">%d ms</string>
+    <string name="cursor_speed">Velocidad del cursor</string>
+    <string name="cursor_speed_detail">Cuánto hay que deslizar en la barra espaciadora por cada carácter y línea</string>
+    <string name="cursor_speed_slow">Lenta</string>
+    <string name="cursor_speed_normal">Normal</string>
+    <string name="cursor_speed_fast">Rápida</string>
     <string name="emoji_search">Búsqueda de emojis</string>
     <string name="emoji_search_detail">Añade una barra de búsqueda al panel de emojis: escribe una palabra en inglés, como “laugh”, para encontrar uno</string>
     <string name="emoji_kitchen">Emoji Kitchen</string>
@@ -243,6 +248,8 @@
     <string name="swiftkey_layout_detail">Los símbolos mantenidos de SwiftKey, la fila inferior y las páginas de símbolos; mantén pulsada la coma para hablar</string>
     <string name="compact_german">Distribución alemana compacta</string>
     <string name="compact_german_detail">QWERTZ alemán sin las teclas ü, ö y ä; mantén pulsada a, o o u para escribirlas</string>
+    <string name="incognito">Incógnito</string>
+    <string name="incognito_detail">Deja de aprender y guardar lo que escribes: palabras aprendidas, frases, Toque adaptable, recientes de emoji y kaomoji, e historial del portapapeles. Lo aprendido antes se sigue aplicando</string>
     <string name="learn_words">Aprender palabras nuevas</string>
     <string name="learn_words_detail">Una palabra que dejas tal como la escribes, cuando ningún diccionario la conoce, se añade a tu diccionario personal</string>
     <string name="learn_phrases">Aprender tus frases</string>

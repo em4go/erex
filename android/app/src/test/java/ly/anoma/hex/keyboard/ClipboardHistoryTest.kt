@@ -90,6 +90,28 @@ class ClipboardHistoryTest {
         assertFalse(keeper.listening)
     }
 
+    @Test fun incognitoPausesTheListenerWithoutDeletingOrReading() {
+        var incognito = true
+        val calls = mutableListOf<String>()
+        val keeper = ClipboardKeeper(enabled = { true }, listen = { calls += if (it) "add" else "remove" },
+            read = { calls += "read" }, forget = { calls += "forget" }, incognito = { incognito })
+        keeper.sync()
+        keeper.copied()
+        assertEquals(emptyList<String>(), calls)
+
+        incognito = false
+        keeper.sync(); keeper.copied()
+        assertEquals(listOf("add", "read"), calls)
+
+        incognito = true
+        keeper.sync(); keeper.copied()
+        assertEquals(listOf("add", "read", "remove"), calls)
+
+        incognito = false
+        keeper.sync(); keeper.copied()
+        assertEquals(listOf("add", "read", "remove", "add", "read"), calls)
+    }
+
     @Test fun theKeyboardGoingAwayRemovesTheListenerButKeepsTheTexts() {
         val calls = mutableListOf<String>()
         val keeper = ClipboardKeeper(enabled = { true }, listen = { calls += if (it) "add" else "remove" },

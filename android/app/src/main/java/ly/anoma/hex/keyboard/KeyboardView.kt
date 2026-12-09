@@ -67,6 +67,10 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Li
     override fun undoDictation(shown: Boolean) = strip.undo(shown)
     override fun undoDelete(deleted: String?) = strip.undoDelete(deleted)
     override fun toolsChanged() = strip.update()
+    /** Labs › Keyboard › Incognito: its eye-off on the space bar, and the clipboard tool and copy chips go. */
+    fun incognitoChanged() { keys.refreshSpace(); strip.update() }
+    /** Labs › Keyboard › Cursor speed: the space bar reads its next slide at the new speed. */
+    fun cursorSpeedChanged() = keys.cursorSpeedChanged()
     fun notice(notice: StripNotice?) = strip.notice(notice)
     /** The strip's notice showing now, if any. */
     val shownNotice get() = strip.shownNotice

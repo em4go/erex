@@ -62,8 +62,8 @@ internal class SpeechMenu(context: Context, private val ime: HexKeyboard,
         page = next; title(s(next.title)); body.removeAllViews(); if (!again) scrollTo(0, 0)
         when (next) {
             Page.Home -> {
-                // Labs › Keyboard › Clipboard history; never in a password field.
-                if (ime.feedback.clipboardHistory && !ime.engine.secure)
+                // Labs › Keyboard › Clipboard history; never in a password field or while Incognito is on.
+                if (ime.feedback.clipboardHistory && !ime.feedback.incognito && !ime.engine.secure)
                     row(s(R.string.keyboard_menu_clipboard), s(R.string.keyboard_menu_arrow)) { clipboardPage(direct = false) }
                 row(s(R.string.keyboard_menu_style), more(s(prefs.style.label))) { show(Page.Style) }
                 row(s(R.string.keyboard_menu_language), more(prefs.language?.label ?: automatic())) { show(Page.Language) }

@@ -46,12 +46,13 @@ import androidx.compose.ui.unit.sp
 import ly.anoma.hex.diagnostics.DiagnosticsPage
 import ly.anoma.hex.feedback.Feedback
 import ly.anoma.hex.feedback.FeedbackForm
-import ly.anoma.hex.keyboard.KeyColor
 import ly.anoma.hex.keyboard.ClipboardHistory
-import ly.anoma.hex.keyboard.hexClip
-import ly.anoma.hex.keyboard.VoiceOnly
+import ly.anoma.hex.keyboard.CursorSpeed
 import ly.anoma.hex.keyboard.HoldDelay
+import ly.anoma.hex.keyboard.KeyColor
 import ly.anoma.hex.keyboard.KeyboardHeight
+import ly.anoma.hex.keyboard.VoiceOnly
+import ly.anoma.hex.keyboard.hexClip
 import ly.anoma.hex.speech.*
 import ly.anoma.hex.typing.AdaptiveTouchModel
 import ly.anoma.hex.typing.AdaptiveTouchStore
@@ -73,9 +74,9 @@ private enum class Page(val title: Int) {
     Policy(R.string.settings_privacy_policy), Licences(R.string.settings_licences), Licence(R.string.settings_licences),
     Feedback(R.string.feedback_send_feedback), Diagnostics(R.string.diagnostics),
     Replacements(R.string.words_replacements), WordsFile(R.string.words_file), KeyColors(R.string.key_color),
-    HoldDelays(R.string.hold_delay), Sounds(R.string.dictation_sound);
+    HoldDelays(R.string.hold_delay), CursorSpeeds(R.string.cursor_speed), Sounds(R.string.dictation_sound);
     val parent get() = when (this) {
-        Diagnostics, KeyColors, HoldDelays, Sounds -> Labs
+        Diagnostics, KeyColors, HoldDelays, CursorSpeeds, Sounds -> Labs
         Language, Styles, Replacements, WordsFile -> Dictation
         Layout, Height -> Keyboard
         Policy, Licences -> Privacy
@@ -108,6 +109,13 @@ internal val HoldDelay.label get() = when (this) {
     HoldDelay.Short -> R.string.hold_delay_short
     HoldDelay.Default -> R.string.hold_delay_default
     HoldDelay.Long -> R.string.hold_delay_long
+}
+
+/** A Labs › Keyboard › Cursor speed step's name. */
+internal val CursorSpeed.label get() = when (this) {
+    CursorSpeed.Slow -> R.string.cursor_speed_slow
+    CursorSpeed.Normal -> R.string.cursor_speed_normal
+    CursorSpeed.Fast -> R.string.cursor_speed_fast
 }
 
 /** Faster English dictation's download problem, on its Labs row and the Dictation page's line. */
@@ -193,6 +201,8 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val smartQuotes = remember(revision) { typing.smartQuotes }
     val swipeDeleteLetters = remember(revision) { typing.swipeDeleteLetters }
     val spaceHoldCursor = remember(revision) { typing.spaceHoldCursor }
+    val cursorSpeed = remember(revision) { typing.cursorSpeed }
+    val incognito = remember(revision) { typing.incognito }
     val marksTakeFixSpace = remember(revision) { typing.marksTakeFixSpace }
     val marksKeepSpace = remember(revision) { typing.marksKeepSpace }
     val holdClick = remember(revision) { typing.holdClick }
@@ -689,6 +699,10 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 Entry(stringResource(R.string.hold_delay), stringResource(R.string.hold_delay_detail),
                                     value = stringResource(holdDelay.label), action = { open(Page.HoldDelays) })
                                 Rule()
+                                // Labs › Keyboard › Cursor speed: how far a slide on the space bar travels per character and line.
+                                Entry(stringResource(R.string.cursor_speed), stringResource(R.string.cursor_speed_detail),
+                                    value = stringResource(cursorSpeed.label), action = { open(Page.CursorSpeeds) })
+                                Rule()
                                 // Labs › Keyboard › Hold space to move the cursor: off, holding the space bar opens the language menu.
                                 Toggle(stringResource(R.string.space_hold_cursor), stringResource(R.string.space_hold_cursor_detail),
                                     spaceHoldCursor) { typing.spaceHoldCursor = it }
@@ -715,6 +729,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 Rule()
                                 Toggle(stringResource(R.string.compact_german), stringResource(R.string.compact_german_detail),
                                     compactGerman) { typing.compactGerman = it }
+                                Rule()
+                                Toggle(stringResource(R.string.incognito), stringResource(R.string.incognito_detail),
+                                    incognito, noteLines = Int.MAX_VALUE) { typing.incognito = it }
                                 Rule()
                                 Toggle(stringResource(R.string.learn_words), stringResource(R.string.learn_words_detail),
                                     learnWords) { typing.learnWords = it }
@@ -893,6 +910,13 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                             if (i != 0) Rule()
                             Entry(stringResource(it.label), stringResource(R.string.hold_delay_millis, it.millis),
                                 value = if (it == holdDelay) "✓" else "", action = { typing.holdDelay = it; open(Page.Labs) })
+                        }
+                    }
+                    Page.CursorSpeeds -> Card {
+                        CursorSpeed.entries.forEachIndexed { i, it ->
+                            if (i != 0) Rule()
+                            Entry(stringResource(it.label), value = if (it == cursorSpeed) "✓" else "",
+                                action = { typing.cursorSpeed = it; open(Page.Labs) })
                         }
                     }
                     Page.Sounds -> SoundSetPage(soundSet) { speech.soundSet = it }

@@ -139,7 +139,9 @@ internal class KeyboardEngine(
     // delete, the cursor and Enter go in as key events.
     private var keyEventEditor = false
     // A field that asks not to be learned from (IME_FLAG_NO_PERSONALIZED_LEARNING): suggestions stay, but
-    // nothing typed there is remembered (an undone correction, an emoji pick).
+    // nothing typed there is remembered (an undone correction, an emoji pick). Incognito is the same fence for
+    // the whole keyboard: [fieldLearns] keeps what the field asked for, and [learnsTyping] adds the setting.
+    private var fieldLearns = true
     var learnsTyping = true
         private set
     private var prefix = ""
@@ -325,7 +327,8 @@ internal class KeyboardEngine(
         exactField = field.exact
         searchLikeField = field.searchLike
         keyEventEditor = field.keyEvents
-        learnsTyping = field.learns
+        fieldLearns = field.learns
+        learnsTyping = fieldLearns && !feedback.incognito
         resetTyping(); word = null; clearSpaces(); forgetSwipe(); toldSwipe = false
         editHistory.clear(); deletedUndo = null; surface?.undoDelete(null)
         adaptive = adaptiveTouch(); adaptive?.beginSession()
@@ -633,6 +636,15 @@ internal class KeyboardEngine(
         adaptive?.save(); adaptive?.forget()
         adaptive = adaptiveTouch()
         word?.adaptive = adaptive
+    }
+    /** Labs › Keyboard › Incognito was turned on or off: the same gates a no-learning field uses stop or resume
+     * at once, and what was learned before stays readable. */
+    fun incognitoChanged() {
+        learnsTyping = fieldLearns && !feedback.incognito
+        if (!learnsTyping) {
+            adaptive?.save(); adaptive?.forget()
+            kept.drop()
+        }
     }
     private var phrases: PersonalLanguageModel? = null
     /** Labs › Keyboard › Learn your phrases was turned on or off. */

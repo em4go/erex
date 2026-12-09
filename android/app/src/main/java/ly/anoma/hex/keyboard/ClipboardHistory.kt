@@ -90,16 +90,28 @@ internal object ClipboardRules {
 /** Whether Hex listens for copies at all: only while the lab is on. Off, the listener is never added and the
  * clipboard is never read, as before the lab existed; turning it off removes the listener and deletes every text. */
 internal class ClipboardKeeper(private val enabled: () -> Boolean, private val listen: (Boolean) -> Unit,
-                               private val read: () -> Unit, private val forget: () -> Unit) {
+                               private val read: () -> Unit, private val forget: () -> Unit,
+                               /** Labs › Keyboard › Incognito: pauses the listener without deleting what was kept. */
+                               private val incognito: () -> Boolean = { false }) {
     var listening = false
         private set
+    /** The lab's setting as last seen: nil until the first sync, so a keyboard that starts with it off keeps
+     * whatever an earlier run left, as before. */
+    private var lastOn: Boolean? = null
     /** The lab's setting, as Hex starts or as it changes. */
     fun sync() {
         val on = enabled()
-        if (on == listening) return
-        listening = on
-        listen(on)
-        if (!on) forget()
+        val shouldListen = on && !incognito()
+        if (shouldListen == listening) {
+            // The lab turned off while incognito had already paused the listener: delete once it can.
+            if (lastOn == true && !on && !incognito()) forget()
+            lastOn = on
+            return
+        }
+        listening = shouldListen
+        listen(shouldListen)
+        if (!on && !incognito()) forget()
+        lastOn = on
     }
     /** Android announced a copy, or the keyboard opened on one it may have missed. */
     fun copied() { if (listening && enabled()) read() }

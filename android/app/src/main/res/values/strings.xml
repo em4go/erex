@@ -223,6 +223,11 @@
     <string name="hold_delay_default">Default</string>
     <string name="hold_delay_long">Long</string>
     <string name="hold_delay_millis">%d ms</string>
+    <string name="cursor_speed">Cursor speed</string>
+    <string name="cursor_speed_detail">How far to slide on the space bar for each character and line</string>
+    <string name="cursor_speed_slow">Slow</string>
+    <string name="cursor_speed_normal">Normal</string>
+    <string name="cursor_speed_fast">Fast</string>
     <string name="emoji_search">Emoji search</string>
     <string name="emoji_search_detail">Adds a search bar to the emoji panel: type an English word, like “laugh”, to find one</string>
     <string name="emoji_kitchen">Emoji Kitchen</string>
@@ -271,6 +276,8 @@
     <string name="swiftkey_layout_detail">SwiftKey\'s held symbols, bottom row and symbol pages; hold comma to talk</string>
     <string name="compact_german">Compact German layout</string>
     <string name="compact_german_detail">German QWERTZ without the ü, ö and ä keys; hold a, o or u for them</string>
+    <string name="incognito">Incognito</string>
+    <string name="incognito_detail">Stops learning and keeping what you type: learned words, phrases, Adaptive touch, emoji and kaomoji recents, and clipboard history. What was learned before still applies</string>
     <string name="learn_words">Learn new words</string>
     <string name="learn_words_detail">A word you keep as typed, when no dictionary knows it, joins your personal dictionary</string>
     <string name="learn_phrases">Learn your phrases</string>
