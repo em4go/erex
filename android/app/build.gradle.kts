@@ -47,6 +47,21 @@ val prepareSpeechModel by tasks.registering {
 
 // Offline Spanish neural next-word prediction model (Faro NWP ES, resolved at build time).
 val nwpAssets = layout.buildDirectory.dir("generated/nwp/assets")
+// The UI strings stay upstream so merges stay clean; the Erex brand is applied to a generated copy.
+val erexRes = layout.buildDirectory.dir("generated/erex/res")
+val prepareErexRes by tasks.registering {
+    val source = file("src/main/res")
+    inputs.dir(source)
+    outputs.dir(erexRes)
+    doLast {
+        val out = erexRes.get().asFile
+        out.deleteRecursively()
+        source.copyRecursively(out, overwrite = true)
+        out.walkTopDown()
+            .filter { it.isFile && it.parentFile.name.startsWith("values") && it.name == "strings.xml" }
+            .forEach { it.writeText(it.readText().replace("Hex", "Erex")) }
+    }
+}
 val nwpRevision = "e1bec91193c7207b3fbc2179bc75f82b0f7ae386"
 val nwpSha256 = "4b598fbc61baf83b09051a889ea70b6ff5998939791c85d0ab0c17bc608647bc"
 // Local testing: -PhexNwpModel=/path/to/es.nwp.bin installs that file instead of downloading the published model.
@@ -224,6 +239,7 @@ android {
     androidResources { noCompress += listOf("bin", "hextm", "valid", "capitals", "spellings", "wav") }
     sourceSets["main"].assets.srcDir(modelAssets)
     sourceSets["main"].assets.srcDir(nwpAssets)
+    sourceSets["main"].res.setSrcDirs(listOf(erexRes.get().asFile))
     sourceSets["main"].assets.srcDir(soundAssets)
     // The same plain-text Android policy ships in Settings and in the Play listing drafts.
     sourceSets["main"].assets.srcDir(rootProject.file("play/policy"))
@@ -273,7 +289,7 @@ val verifyTypingModels by tasks.registering {
         }
     }
 }
-tasks.named("preBuild").configure { dependsOn(prepareSpeechModel, prepareSpanishNwpModel, prepareDictationSounds, verifyInter, verifyTypingModels) }
+tasks.named("preBuild").configure { dependsOn(prepareSpeechModel, prepareSpanishNwpModel, prepareDictationSounds, prepareErexRes, verifyInter, verifyTypingModels) }
 // Every native library the APK ships, Hex's own and AndroidX's prebuilt ones, gets the check Hex's get when they are built
 // (src/main/cpp/check-imports.cmake): no call that starts, replaces or traces a process or loads a shared object, and
 // nothing exported but JNI entry points.
