@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import ly.anoma.hex.diagnostics.DiagnosticsPage
 import ly.anoma.hex.feedback.Feedback
 import ly.anoma.hex.feedback.FeedbackForm
@@ -66,9 +67,9 @@ import ly.anoma.hex.words.WordsFilePage
 import ly.anoma.hex.words.WordsRows
 import ly.anoma.hex.words.WordsStore
 
-private enum class Page(val title: Int) {
+internal enum class Page(val title: Int) {
     Home(R.string.app_name), Dictation(R.string.settings_dictation), Keyboard(R.string.settings_keyboard), Privacy(R.string.settings_privacy),
-    Labs(R.string.settings_labs),
+    Labs(R.string.settings_labs), Search(R.string.settings_search),
     Language(R.string.settings_dictation_language), Layout(R.string.settings_keyboard_layout), Height(R.string.settings_keyboard_height),
     Styles(R.string.settings_style),
     Policy(R.string.settings_privacy_policy), Licences(R.string.settings_licences), Licence(R.string.settings_licences),
@@ -144,6 +145,14 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     }
     var licence by rememberSaveable { mutableStateOf("") }
     var practice by remember { mutableStateOf("") }
+    var search by rememberSaveable { mutableStateOf("") }
+    var searchReturn by rememberSaveable { mutableStateOf(Page.Home) }
+    val reveal = remember { SettingsRevealState() }
+    LaunchedEffect(reveal.target) {
+        val target = reveal.target ?: return@LaunchedEffect
+        delay(2_000)
+        reveal.clear(target)
+    }
     val context = LocalContext.current
     // The activity and the IME write the same preferences.
     // Observe them even while trying the keyboard inside this page.
@@ -271,12 +280,30 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val numberRow = remember(revision) { typing.numberRow }
     val localCurrency = remember(revision) { typing.localCurrency }
     var copied by remember(transcript) { mutableStateOf(false) }
+    val settingAvailable: (SettingsEntry) -> Boolean = { entry ->
+        when (entry.id) {
+            "Keyboard.settings_spatial" -> autocorrect
+            "Labs.bilingual_swipe" -> bilingualEnglish
+            "Labs.key_color" -> keyColors
+            "Labs.tools_between_words" -> keyboardTools
+            "Labs.voice_bar_first" -> voiceBarFromMenu
+            "Labs.learn_phrases_reset" -> learnPhrases || phrasesStored
+            "Labs.adaptive_touch_reset" -> adaptiveTouch || touchStored
+            "Labs.learn_fixes_delete" -> learnFixes || storedFixes
+            "Labs.imported_words_import", "Labs.imported_words_remove" -> typing.importedWords
+            "Dictation.dictation_sound" -> dictationSounds
+            else -> true
+        }
+    }
     fun open(next: Page) {
         // A send in progress keeps the form; leaving it otherwise drops what was written.
         if (page == Page.Feedback && next != Page.Feedback) { if (Feedback.sending) return; Feedback.close() }
         if (phase != SpeechPhase.Idle) cancel(); page = next
     }
-    BackHandler(page != Page.Home) { open(page.parent) }
+    fun back() {
+        if (page == Page.Search) open(searchReturn) else open(page.parent)
+    }
+    BackHandler(page != Page.Home) { back() }
     // Home's dictation result, painted over in the form's picture of Hex: a transcript never leaves the phone.
     var transcriptCard by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var transcriptCut by remember { mutableStateOf(false) }
@@ -304,14 +331,13 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     Box(Modifier.fillMaxSize().background(colorResource(R.color.page)).safeDrawingPadding(),
         contentAlignment = Alignment.TopCenter) {
         key(page) {
-            Column(Modifier.widthIn(max = 520.dp).fillMaxWidth().verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp).padding(top = 12.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(Modifier.widthIn(max = 520.dp).fillMaxWidth()
+                .padding(horizontal = 20.dp).padding(top = 12.dp, bottom = 24.dp)) {
                 Column {
                     Row(Modifier.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (page == Page.Home) Image(painterResource(R.drawable.hex_mark), null, Modifier.size(27.dp),
                             colorFilter = ColorFilter.tint(colorResource(R.color.ink)))
-                        else Box(Modifier.size(44.dp).clickable(role = Role.Button) { open(page.parent) },
+                        else Box(Modifier.size(44.dp).clickable(role = Role.Button) { back() },
                             contentAlignment = Alignment.CenterStart) {
                             Image(painterResource(R.drawable.ic_back), stringResource(R.string.back), Modifier.size(24.dp),
                                 colorFilter = ColorFilter.tint(colorResource(R.color.ink)))
@@ -323,6 +349,15 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                             else -> stringResource(page.title)
                         }, size = 26, weight = FontWeight.SemiBold,
                             lines = 2, mod = Modifier.semantics { heading() })
+                        if (page != Page.Home && page != Page.Search && page != Page.Feedback) {
+                            Spacer(Modifier.weight(1f))
+                            Box(Modifier.size(44.dp).clickable(role = Role.Button) {
+                                search = ""; searchReturn = page; open(Page.Search)
+                            }, contentAlignment = Alignment.CenterEnd) {
+                                Image(painterResource(R.drawable.ic_action_search), stringResource(R.string.settings_search),
+                                    Modifier.size(24.dp), colorFilter = ColorFilter.tint(colorResource(R.color.ink)))
+                            }
+                        }
                     }
                     if (page == Page.Home) {
                         val steps = listOf(setup.mic, setup.chosen).count { !it }
@@ -341,8 +376,25 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                         }
                     }
                 }
-                when (page) {
+                Spacer(Modifier.height(16.dp))
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                CompositionLocalProvider(
+                    LocalSettingsPage provides page,
+                    LocalSettingsReveal provides reveal,
+                ) {
+                    when (page) {
                     Page.Home -> {
+                        Card(Modifier.clickable(role = Role.Button) {
+                            search = ""; searchReturn = Page.Home; open(Page.Search)
+                        }) {
+                            Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Image(painterResource(R.drawable.ic_action_search), null, Modifier.size(20.dp),
+                                    colorFilter = ColorFilter.tint(colorResource(R.color.quiet)))
+                                Label(stringResource(R.string.settings_search_hint), muted = true)
+                            }
+                        }
                         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(colorResource(R.color.ink))
                             .height(52.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.weight(1f).fillMaxHeight().clickable(phase != SpeechPhase.Transcribing, role = Role.Button) { dictate() },
@@ -963,6 +1015,16 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 if (chosen) "✓" else "", { pick(); open(page.parent) })
                         }
                     }
+                    Page.Search -> SettingsSearchPage(
+                        query = search,
+                        onQuery = { search = it },
+                        available = settingAvailable,
+                        onOpen = { entry ->
+                            reveal.reveal(entry.page, context.getString(entry.title))
+                            open(entry.page)
+                        },
+                        onOpenPage = { target -> open(target) },
+                    )
                     Page.Policy, Page.Licences, Page.Licence -> {
                         val asset = when (page) { Page.Policy -> "privacy-policy.txt"; Page.Licences -> "licenses/credits.txt"; else -> "licenses/$licence" }
                         val text = remember(asset) { context.assets.open(asset).bufferedReader().use { it.readText() } }
@@ -975,6 +1037,8 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                             }
                         }
                     }
+                    }
+                }
                 }
             }
         }
@@ -1026,7 +1090,10 @@ private fun reflow(lines: List<String>) = buildString {
 @Composable internal fun Entry(title: String, note: String? = null, value: String = "›", action: (() -> Unit)? = null,
                                titleLines: Int = Int.MAX_VALUE, noteLines: Int = Int.MAX_VALUE) {
     val click = if (action != null) Modifier.clickable(role = Role.Button, onClick = action) else Modifier
-    Row(Modifier.fillMaxWidth().then(click).heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+    val anchor = rememberSettingAnchor(title)
+    val highlight = if (anchor.highlighted) Modifier.background(colorResource(R.color.modifier), RoundedCornerShape(10.dp)) else Modifier
+    Row(Modifier.fillMaxWidth().then(click).then(anchor.modifier).then(highlight)
+        .heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         RowTitle(title, note, noteLines, titleLines)
         if (action != null && value.isNotEmpty()) Label(value, muted = true, size = if (value == "›") 22 else 15)
@@ -1034,7 +1101,10 @@ private fun reflow(lines: List<String>) = buildString {
 }
 @Composable internal fun Toggle(title: String, note: String?, on: Boolean, enabled: Boolean = true, noteLines: Int = Int.MAX_VALUE,
                                 change: (Boolean) -> Unit) {
+    val anchor = rememberSettingAnchor(title)
+    val highlight = if (anchor.highlighted) Modifier.background(colorResource(R.color.modifier), RoundedCornerShape(10.dp)) else Modifier
     Row(Modifier.fillMaxWidth().toggleable(on, enabled = enabled, role = Role.Switch, onValueChange = change)
+        .then(anchor.modifier).then(highlight)
         .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         RowTitle(title, note, noteLines)

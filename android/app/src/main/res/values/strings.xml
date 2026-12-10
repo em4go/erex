@@ -484,4 +484,13 @@
     <string name="contact_names">Contact names</string>
     <string name="contact_names_detail">Recognize names from your contacts for suggestions, accents and capitalization. Read in memory only; never saved or shared</string>
     <string name="settings_privacy_lab_contacts">Reads contact display names in memory on this phone for spelling and capitalization; never written to disk or sent anywhere.</string>
+    <string name="settings_search">Search settings</string>
+    <string name="settings_search_hint">Search settings</string>
+    <string name="settings_search_placeholder">Name, page or keyword</string>
+    <string name="settings_search_empty">No settings match</string>
+    <string name="settings_search_try">Try “vibration”, “accents” or “clipboard”</string>
+    <string name="settings_search_requires">Requires: %1$s</string>
+    <string name="settings_search_all">All settings</string>
+    <string name="settings_search_clear">Clear search</string>
+    <string name="settings_search_categories">Browse by page</string>
 </resources>

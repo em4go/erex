@@ -452,4 +452,13 @@
     <string name="contact_names">Nombres de contactos</string>
     <string name="contact_names_detail">Reconoce nombres y apellidos de tus contactos para sugerirlos, acentuarlos y ponerles mayúscula. Solo en memoria; nunca se guardan ni se comparten</string>
     <string name="settings_privacy_lab_contacts">Lee los nombres de tus contactos solo en memoria en este teléfono para sugerencias y mayúsculas; nunca se guardan en disco ni se envían.</string>
+    <string name="settings_search">Buscar ajustes</string>
+    <string name="settings_search_hint">Buscar ajustes</string>
+    <string name="settings_search_placeholder">Nombre, página o palabra clave</string>
+    <string name="settings_search_empty">No hay ajustes que coincidan</string>
+    <string name="settings_search_try">Prueba con «vibración», «tildes» o «portapapeles»</string>
+    <string name="settings_search_requires">Requiere: %1$s</string>
+    <string name="settings_search_all">Todos los ajustes</string>
+    <string name="settings_search_clear">Borrar búsqueda</string>
+    <string name="settings_search_categories">Explorar por página</string>
 </resources>
