@@ -1,5 +1,6 @@
 package ly.anoma.hex.usage
 
+import ly.anoma.hex.keyboard.HoldSpace
 import ly.anoma.hex.typing.TypingPreferences
 
 /** The keyboard settings and labs that colour a day's numbers, packed into one long. A bit is appended, never
@@ -20,7 +21,7 @@ internal object UsageSettings {
         "delete swiped words letter by letter" to { p -> p.swipeDeleteLetters },
         "tolerant swipes" to { p -> p.lenientSwipe },
         "delete words when held" to { p -> p.deleteWords },
-        "hold space to move the cursor" to { p -> p.spaceHoldCursor },
+        "hold space to move the cursor" to { p -> p.holdSpace == HoldSpace.Cursor },
         "punctuation after autocorrect" to { p -> p.marksTakeFixSpace },
         "space after punctuation" to { p -> p.marksKeepSpace },
         "closing quotes take the space" to { p -> p.closingQuoteTakesSpace },
@@ -44,6 +45,11 @@ internal object UsageSettings {
         "keypress vibration strength" to { p -> p.keyVibration },
         "voice only" to { p -> p.voiceOnly },
         "voice bar from the Hex menu" to { p -> p.voiceBarFromMenu },
+        "emoji favourites" to { p -> p.emojiFavourites },
+        "hungarian qwerty" to { p -> p.hungarianQwerty },
+        "arabic layout" to { p -> p.arabicLayout },
+        "hardware keyboard" to { p -> p.hardwareKeyboard },
+        "hold space to dictate" to { p -> p.holdSpace == HoldSpace.Dictation },
     )
 
     fun mask(preferences: TypingPreferences): Long {

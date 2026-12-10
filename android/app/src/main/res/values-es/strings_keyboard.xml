@@ -32,6 +32,7 @@
     <string name="keyboard_more_characters">Mostrar más caracteres</string>
     <string name="keyboard_type_held">Escribe %1$s</string>
     <string name="keyboard_space_language_action">Idioma del dictado, %1$s</string>
+    <string name="keyboard_space_dictate_action">Dictar</string>
     <string name="keyboard_transcribing">Transcribiendo</string>
     <string name="keyboard_recording">Grabando</string>
     <string name="keyboard_keep">Mantener %1$s</string>

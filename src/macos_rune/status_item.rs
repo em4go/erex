@@ -421,9 +421,8 @@ impl Row {
             Row::PauseHex => pause_title(false),
             Row::Annotate => annotate_title(false),
             #[cfg(hex_capture)]
-            Row::PasteLast if crate::paste::recent::enabled() => {
-                label("Paste Last", tr("Paste last"))
-            }
+            Row::PasteLast => label("Paste Last", tr("Paste last")),
+            #[cfg(not(hex_capture))]
             Row::PasteLast => label("Paste Last Dictation", tr("Paste last dictation")),
             Row::CopyLastDictationAudio => {
                 label("Copy Last Dictation Audio", tr("Copy last dictation audio"))
@@ -1605,7 +1604,7 @@ mod tests {
                 "Start Dictation".into(),
                 "Pause Hex".into(),
                 "Annotate".into(),
-                "Paste Last Dictation".into(),
+                "Paste Last".into(),
                 "Copy Last Dictation Audio".into(),
                 "Copy Recent Dictation".into(),
                 "Copy Last Meeting Transcript".into(),

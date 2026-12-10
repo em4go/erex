@@ -12,6 +12,7 @@ import ly.anoma.hex.keyboard.KeyClick
 import ly.anoma.hex.keyboard.KeyVibration
 import ly.anoma.hex.keyboard.KeyboardHeight
 import ly.anoma.hex.keyboard.KeyColor
+import ly.anoma.hex.keyboard.HoldSpace
 import ly.anoma.hex.speech.Spoken
 
 internal class TypingPreferences(private val prefs: SharedPreferences) {
@@ -67,6 +68,16 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var emojiKitchen: Boolean
         get() = prefs.getBoolean(EMOJI_KITCHEN, false)
         set(value) { prefs.edit().putBoolean(EMOJI_KITCHEN, value).apply() }
+    /** Labs › Keyboard › Emoji favourites: a row above the picker's grid with the emoji you pin, then the ones you use
+     * most. Off by default. */
+    var emojiFavourites: Boolean
+        get() = prefs.getBoolean(EMOJI_FAVOURITES, false)
+        set(value) { prefs.edit().putBoolean(EMOJI_FAVOURITES, value).apply() }
+    /** Labs › Keyboard › Emoji favourites' pins, in the order they were pinned ([EmojiFavourites]); kept while the lab
+     * is off, and only emoji, never what you wrote. */
+    var pinnedEmoji: List<String>
+        get() = prefs.getString(PINNED_EMOJI, null)?.split(",")?.filter { it.isNotEmpty() }.orEmpty()
+        set(value) { prefs.edit().putString(PINNED_EMOJI, value.joinToString(",")).apply() }
     /** Labs › Keyboard › Keyboard tools: emoji, paste, settings and undo in the strip, off by default. */
     var keyboardTools: Boolean
         get() = prefs.getBoolean(KEYBOARD_TOOLS, false)
@@ -107,11 +118,10 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var deleteWordsSpeedup: Int
         get() = HeldDeleteWords.clampSpeedup(prefs.getInt(DELETE_WORDS_SPEEDUP, HeldDeleteWords.SPEEDUP))
         set(value) { prefs.edit().putInt(DELETE_WORDS_SPEEDUP, HeldDeleteWords.clampSpeedup(value)).apply() }
-    /** Labs › Keyboard › Hold space to move the cursor: the space bar held still becomes a trackpad instead of opening the
-     * dictation-language menu, which stays in the Hex menu. Off by default. */
-    var spaceHoldCursor: Boolean
+    /** Labs › Keyboard › Hold space to move the cursor (#2963), read as [holdSpace]'s choice while none was made, so
+     * someone who turned it on keeps the trackpad. The choice below has its row now. */
+    private val legacyHoldSpaceCursor: Boolean
         get() = prefs.getBoolean(SPACE_HOLD_CURSOR, false)
-        set(value) { prefs.edit().putBoolean(SPACE_HOLD_CURSOR, value).apply() }
     /** Labs › Keyboard › Cursor speed: how far a finger slides on the space bar for each character and line the
      * cursor moves ([ly.anoma.hex.keyboard.CursorSpeed]). Normal, today's gesture, until another step is chosen. */
     var cursorSpeed: CursorSpeed
@@ -134,6 +144,11 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var usageSwipePaths: Boolean
         get() = prefs.getBoolean(USAGE_SWIPE_PATHS, false)
         set(value) { prefs.edit().putBoolean(USAGE_SWIPE_PATHS, value).apply() }
+    /** Labs › Keyboard › Arabic layout: العربية's keys join Keyboard › Keyboard layout (Arabic types as tapped, with
+     * no typing model, as Русский does). Off by default; the chosen layout is kept while it is off. */
+    var arabicLayout: Boolean
+        get() = prefs.getBoolean(ARABIC_LAYOUT, false)
+        set(value) { prefs.edit().putBoolean(ARABIC_LAYOUT, value).apply() }
     /** Labs › Keyboard › SwiftKey words: the words imported from another keyboard's export ([ImportedWords])
      * join your own words in suggestions. Off by default; the imported list stays on the phone while off. */
     var importedWords: Boolean
@@ -181,6 +196,11 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var compactGerman: Boolean
         get() = prefs.getBoolean(COMPACT_GERMAN, false)
         set(value) { prefs.edit().putBoolean(COMPACT_GERMAN, value).apply() }
+    /** Labs › Keyboard › Hungarian QWERTY layout: Magyar's letters on QWERTY (iPhone Hex's "QWERTY – Magyar") instead of
+     * the standard Hungarian QWERTZ, with the same held accents. Off by default. */
+    var hungarianQwerty: Boolean
+        get() = prefs.getBoolean(HUNGARIAN_QWERTY, false)
+        set(value) { prefs.edit().putBoolean(HUNGARIAN_QWERTY, value).apply() }
     /** Labs › Keyboard › Learn new words: a spelling no dictionary knows that you keep as typed (its chip tapped over a
      * correction, or the correction undone) joins Android's personal dictionary ([LearnedWords], #3020). Off by default. */
     var learnWords: Boolean
@@ -266,6 +286,12 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var hexKeyLeft: Boolean
         get() = prefs.getBoolean(HEX_KEY_LEFT, false)
         set(value) { prefs.edit().putBoolean(HEX_KEY_LEFT, value).apply() }
+    /** Labs › Keyboard › Hold space: what a still hold of the space bar does ([HoldSpace]). Its slide to move the
+     * cursor, and a press that types its space, are unchanged. Change language until another is chosen, which is the
+     * lab off; the older Hold space to move the cursor switch (on: Move the cursor) stands while none was. */
+    var holdSpace: HoldSpace
+        get() = HoldSpace.of(prefs.getString(HOLD_SPACE, null), legacyHoldSpaceCursor)
+        set(value) { prefs.edit().putString(HOLD_SPACE, value.key).apply() }
     /** Labs › Keyboard › Volume in the Hex menu: a Volume row that opens Android's own volume panel (#2868).
      * Off by default. */
     var volumeInMenu: Boolean
@@ -337,6 +363,13 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         set(value) { prefs.edit().putString(KEY_COLOR, value.key).apply() }
     /** The colours the keys are drawn in: [keyColor] while the lab is on, else Automatic. */
     val drawnKeyColor get() = if (keyColors) keyColor else KeyColor.Automatic
+    /** Labs › Keyboard › Hardware keyboard: with a Bluetooth or USB keyboard attached, Hex keeps a strip with the mic
+     * and the suggestions instead of letting Android hide the whole input view, and reads the physical keys' typing
+     * through its own autocorrect ([ly.anoma.hex.keyboard.HardwareKeyboard]). Off by default; off, no physical key is
+     * read and the input view is Android's to hide. */
+    var hardwareKeyboard: Boolean
+        get() = prefs.getBoolean(HARDWARE_KEYBOARD, false)
+        set(value) { prefs.edit().putBoolean(HARDWARE_KEYBOARD, value).apply() }
     /** Labs › Keyboard › Test keyboard on Home: the practice field moves from Keyboard to Home (#2801). Off by default. */
     var testKeyboardOnHome: Boolean
         get() = prefs.getBoolean(TEST_KEYBOARD_ON_HOME, false)
@@ -363,6 +396,8 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val EMOJI_SUGGESTIONS = "emojiSuggestions"
         const val EMOJI_SEARCH = "emojiSearch"
         const val EMOJI_KITCHEN = "emojiKitchen"
+        const val EMOJI_FAVOURITES = "emojiFavourites"
+        const val PINNED_EMOJI = "pinnedEmoji"
         const val KEYBOARD_TOOLS = "keyboardTools"
         const val TOOLS_BETWEEN_WORDS = "toolsBetweenWords"
         const val SMART_QUOTES = "smartQuotes"
@@ -384,6 +419,8 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val CLOSING_QUOTE_TAKES_SPACE = "closingQuoteTakesSpace"
         const val SWIFTKEY_LAYOUT = "swiftKeyLayout"
         const val COMPACT_GERMAN = "compactGerman"
+        const val HUNGARIAN_QWERTY = "hungarianQwerty"
+        const val ARABIC_LAYOUT = "arabicLayout"
         const val LEARN_WORDS = "learnWords"
         const val LEARN_PHRASES = "learnPhrases"
         const val BILINGUAL_ENGLISH = "bilingualEnglish"
@@ -412,6 +449,7 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val HEIGHT = "keyboardHeight"
         const val HOLD_DELAY = "holdDelay"
         const val HEX_KEY_LEFT = "hexKeyLeft"
+        const val HOLD_SPACE = "holdSpace"
         const val VOLUME_IN_MENU = "volumeInMenu"
         const val RECENT_LANGUAGES_FIRST = "recentLanguagesFirst"
         const val KEY_CLICK_VOLUME = "keyClickVolume"
@@ -420,6 +458,7 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val KEY_VIBRATION_PERCENT = "keyVibrationPercent"
         const val KEY_COLORS = "keyColors"
         const val KEY_COLOR = "keyColor"
+        const val HARDWARE_KEYBOARD = "hardwareKeyboard"
         const val TEST_KEYBOARD_ON_HOME = "testKeyboardOnHome"
     }
 }
