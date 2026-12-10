@@ -1,6 +1,17 @@
 <!-- tallow -->
 # Hex Agent Guide
 
+## Erex fork — read this first
+
+This repository is **Erex**, an unofficial Android fork of Hex (upstream: `anomalyco/hex`, branch `dev`). Where this section conflicts with the upstream guide below, this section wins. Keep everything OS-agnostic: use `JAVA_HOME`/`ANDROID_HOME` and the project's scripts, never machine-specific paths.
+
+- Only `android/` is fork-developed; the rest is an unmodified mirror of upstream and changes only through merges. Fork work there includes the Spanish keyboard/dictation (incl. the Faro NWP ES model), the Erex applicationId (`dev.em4go.erex`) and app name, the `values-es` translation, the build-time Hex→Erex rebrand, and fork labs. Keep `values/` as upstream ships it, translate new strings in `values-es/`, and keep `SettingsCatalog.kt` and `usage/UsageSettings.kt` in sync for new labs/settings (usage bitmask: append only, never reorder).
+- This fork has no GitHub Actions and no automatic releases. Work directly on `dev`, push to `origin` only when the maintainer asks, and release manually with `android/scripts/release-apk.sh <version>`; if a merge brings workflow files back, remove or disable them before pushing.
+
+Syncing with upstream: ensure the `upstream` remote exists, fetch only `dev` (`git fetch --no-tags upstream dev`), then `git merge upstream/dev`. Conflicts (mostly `android/`, READMEs, strings) are resolved by combining both sides and preserving fork features unless upstream supersedes them with a migration; ask the maintainer when two functionalities genuinely clash. Afterwards: translate new strings, update the fork catalogs, run the Android tests, and smoke-test UI changes in the emulator.
+
+Developing: toolchain versions live in `android/README.md` and `android/app/build.gradle.kts` (JDK 21, current SDK/NDK/CMake). From `android/`, run `./gradlew :app:testDebugUnitTest` and `./gradlew :app:assembleDebug`; `scripts/check` is the upstream desktop gate, not needed for Android-only changes. For UI/behaviour checks use the headless emulator (`android/scripts/emulator.sh start|install|stop`, AVD `hex-func`) with a system image matching the host CPU — Linux x86_64 hosts need KVM access — starting it only for the test session and stopping it afterwards. Note the script looks for the upstream package `ly.anoma.hex`; the fork's IME is `dev.em4go.erex/ly.anoma.hex.keyboard.HexKeyboard`, so verify the default input method after installing. Real microphone, haptics, and performance still need a real phone.
+
 ## Workflow
 
 - `dev` is canonical and ships the Rune desktop UI on macOS, Windows, and Linux (there is no `main`).
