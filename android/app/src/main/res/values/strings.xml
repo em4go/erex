@@ -295,7 +295,7 @@
     <string name="spanish_opening_marks">Automatic ¿ and ¡</string>
     <string name="spanish_opening_marks_detail">In Spanish, typing ? or ! adds the opening ¿ or ¡ at the start of the clause and accents interrogative words (que → qué, como → cómo, etc.). Backspace undoes it</string>
     <string name="spanish_neural_lm">Smart Spanish predictions</string>
-    <string name="spanish_neural_lm_detail">Uses an offline neural model (4.7 MB) that reads the whole sentence to improve Spanish next-word predictions, accents, and swipe accuracy</string>
+    <string name="spanish_neural_lm_detail">Uses an offline neural model that reads the whole sentence to improve Spanish next-word predictions, accents, and swipe accuracy</string>
     <string name="retroactive_repair">Fix the word before you</string>
     <string name="retroactive_repair_detail">Once the next word is typed, Hex rereads the word before it with its own taps, the words around it, and Smart Spanish predictions when that is on. Backspace undoes it</string>
     <string name="fast_taps">Looser fast taps</string>
