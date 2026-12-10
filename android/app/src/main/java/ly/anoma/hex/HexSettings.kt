@@ -1,5 +1,6 @@
 package ly.anoma.hex
 
+
 import android.Manifest
 import android.app.Activity
 import android.content.ClipboardManager
@@ -387,7 +388,21 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                     }
                 }
                 Spacer(Modifier.height(16.dp))
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                // Search has its own lazy list and a field fixed above it, so the whole result list is never
+                // measured while a key is being typed.
+                if (page == Page.Search) {
+                    SettingsSearchPage(
+                        query = { search },
+                        onQuery = { search = it },
+                        available = settingAvailable,
+                        onOpen = { entry ->
+                            reveal.reveal(entry.page, context.getString(entry.title))
+                            open(entry.page)
+                        },
+                        onOpenPage = { target -> open(target) },
+                        mod = Modifier.weight(1f),
+                    )
+                } else Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 CompositionLocalProvider(
                     LocalSettingsPage provides page,
@@ -1055,16 +1070,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 if (chosen) "✓" else "", { pick(); open(page.parent) })
                         }
                     }
-                    Page.Search -> SettingsSearchPage(
-                        query = { search },
-                        onQuery = { search = it },
-                        available = settingAvailable,
-                        onOpen = { entry ->
-                            reveal.reveal(entry.page, context.getString(entry.title))
-                            open(entry.page)
-                        },
-                        onOpenPage = { target -> open(target) },
-                    )
+                    Page.Search -> Unit
                     Page.Policy, Page.Licences, Page.Licence -> {
                         val asset = when (page) { Page.Policy -> "privacy-policy.txt"; Page.Licences -> "licenses/credits.txt"; else -> "licenses/$licence" }
                         val text = remember(asset) { context.assets.open(asset).bufferedReader().use { it.readText() } }

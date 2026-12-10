@@ -277,7 +277,8 @@ internal object SettingsCatalog {
     }
 
     /** Accent- and case-insensitive, token by token; exact titles first. Empty when the query is blank. */
-    fun search(context: Context, query: String): List<SettingsSearchHit> = searchRows(index(context).rows, query)
+    fun search(context: Context, query: String): List<SettingsSearchHit> =
+        searchRows(index(context).rows, query)
 
     /** The pure matching and ranking, over rows whose text is already normalized. */
     internal fun searchRows(rows: List<SettingsSearchRow>, query: String): List<SettingsSearchHit> {

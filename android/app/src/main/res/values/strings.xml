@@ -487,6 +487,8 @@
     <string name="settings_search">Search settings</string>
     <string name="settings_search_hint">Search settings</string>
     <string name="settings_search_placeholder">Name, page or keyword</string>
+    <string name="settings_search_loading">Searching…</string>
+    <string name="settings_search_narrow">Showing the first %1$d. Type more to narrow.</string>
     <string name="settings_search_empty">No settings match</string>
     <string name="settings_search_try">Try “vibration”, “accents” or “clipboard”</string>
     <string name="settings_search_requires">Requires: %1$s</string>

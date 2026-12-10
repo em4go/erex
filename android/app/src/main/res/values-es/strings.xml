@@ -455,6 +455,8 @@
     <string name="settings_search">Buscar ajustes</string>
     <string name="settings_search_hint">Buscar ajustes</string>
     <string name="settings_search_placeholder">Nombre, página o palabra clave</string>
+    <string name="settings_search_loading">Buscando…</string>
+    <string name="settings_search_narrow">Mostrando los primeros %1$d. Escribe más para acotar.</string>
     <string name="settings_search_empty">No hay ajustes que coincidan</string>
     <string name="settings_search_try">Prueba con «vibración», «tildes» o «portapapeles»</string>
     <string name="settings_search_requires">Requiere: %1$s</string>
