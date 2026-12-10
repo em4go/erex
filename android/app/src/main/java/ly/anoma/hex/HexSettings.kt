@@ -45,6 +45,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import ly.anoma.hex.diagnostics.DiagnosticsPage
+import ly.anoma.hex.usage.Usage
+import ly.anoma.hex.usage.UsagePage
 import ly.anoma.hex.feedback.Feedback
 import ly.anoma.hex.feedback.FeedbackForm
 import ly.anoma.hex.keyboard.ClipboardHistory
@@ -73,11 +75,11 @@ internal enum class Page(val title: Int) {
     Language(R.string.settings_dictation_language), Layout(R.string.settings_keyboard_layout), Height(R.string.settings_keyboard_height),
     Styles(R.string.settings_style),
     Policy(R.string.settings_privacy_policy), Licences(R.string.settings_licences), Licence(R.string.settings_licences),
-    Feedback(R.string.feedback_send_feedback), Diagnostics(R.string.diagnostics),
+    Feedback(R.string.feedback_send_feedback), Diagnostics(R.string.diagnostics), Usage(R.string.usage_title),
     Replacements(R.string.words_replacements), WordsFile(R.string.words_file), KeyColors(R.string.key_color),
     HoldDelays(R.string.hold_delay), CursorSpeeds(R.string.cursor_speed), Sounds(R.string.dictation_sound);
     val parent get() = when (this) {
-        Diagnostics, KeyColors, HoldDelays, CursorSpeeds, Sounds -> Labs
+        Diagnostics, Usage, KeyColors, HoldDelays, CursorSpeeds, Sounds -> Labs
         Language, Styles, Replacements, WordsFile -> Dictation
         Layout, Height -> Keyboard
         Policy, Licences -> Privacy
@@ -265,6 +267,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val keyColor = remember(revision) { typing.keyColor }
     val holdDelay = remember(revision) { typing.holdDelay }
     val testOnHome = remember(revision) { typing.testKeyboardOnHome }
+    val usageStudy = remember(revision) { typing.usageStudy }
+    val usageExamples = remember(revision) { typing.usageExamples }
+    val usagePaths = remember(revision) { typing.usageSwipePaths }
     // A hidden field or leaving Labs shows the saved line again, never an unsaved draft.
     LaunchedEffect(page, signature) { if (page != Page.Labs || !signature) signatureDraft = speech.signatureText }
     LaunchedEffect(page, learnFixes) { if (page != Page.Labs || !learnFixes) forgetting = false }
@@ -541,7 +546,8 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 R.string.clipboard_history to R.string.settings_privacy_lab_clipboard,
                                 R.string.imported_words to R.string.settings_privacy_lab_words,
                                 R.string.contact_names to R.string.settings_privacy_lab_contacts,
-                                R.string.learn_words to R.string.settings_privacy_lab_learned).forEachIndexed { i, (name, keeps) ->
+                                R.string.learn_words to R.string.settings_privacy_lab_learned,
+                                R.string.usage_study to R.string.settings_privacy_lab_usage).forEachIndexed { i, (name, keeps) ->
                                 if (i != 0) Rule()
                                 Entry(stringResource(name), stringResource(keeps), titleLines = Int.MAX_VALUE, noteLines = Int.MAX_VALUE)
                             }
@@ -560,6 +566,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                     }
                     Page.Feedback -> FeedbackForm(done = { open(Page.Home) })
                     Page.Diagnostics -> if (BuildConfig.DIAGNOSTICS) DiagnosticsPage()
+                    Page.Usage -> UsagePage(typing)
                     Page.Replacements -> WordReplacementsPage(speech, words, revision)
                     Page.WordsFile -> WordsFilePage(speech, words, revision)
                     Page.Labs -> {
@@ -952,6 +959,34 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 Rule()
                                 Toggle(stringResource(R.string.test_keyboard_on_home), stringResource(R.string.test_keyboard_on_home_detail),
                                     testOnHome) { typing.testKeyboardOnHome = it }
+                            }
+                            Label(stringResource(R.string.labs_privacy), muted = true, size = 14,
+                                mod = Modifier.padding(start = 16.dp))
+                            Card {
+                                // Labs | Local usage: off, nothing is counted. Turning it off keeps what is saved.
+                                Toggle(stringResource(R.string.usage_study), stringResource(R.string.usage_study_detail),
+                                    usageStudy) {
+                                    typing.usageStudy = it
+                                    Usage.sync(typing)
+                                }
+                                if (usageStudy) {
+                                    Rule()
+                                    Toggle(stringResource(R.string.usage_examples), stringResource(R.string.usage_examples_detail),
+                                        usageExamples) {
+                                        typing.usageExamples = it
+                                        Usage.sync(typing)
+                                    }
+                                    if (usageExamples) {
+                                        Rule()
+                                        Toggle(stringResource(R.string.usage_paths), stringResource(R.string.usage_paths_detail),
+                                            usagePaths) {
+                                            typing.usageSwipePaths = it
+                                            Usage.sync(typing)
+                                        }
+                                    }
+                                }
+                                Rule()
+                                Entry(stringResource(R.string.usage_title), value = "", action = { open(Page.Usage) })
                             }
                             // Hex Preview and debug builds only.
                             if (BuildConfig.DIAGNOSTICS) {

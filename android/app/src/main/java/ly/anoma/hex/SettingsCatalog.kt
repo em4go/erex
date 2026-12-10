@@ -115,6 +115,9 @@ internal object SettingsCatalog {
         "Labs.imported_words_import" to listOf("importar", "swiftkey", "palabras"),
         "Labs.imported_words_remove" to listOf("borrar", "importadas", "palabras"),
         "Labs.test_keyboard_on_home" to listOf("probar", "inicio", "home"),
+        "Labs.usage_study" to listOf("uso", "estadisticas", "privacidad", "local", "feedback"),
+        "Labs.usage_examples" to listOf("ejemplos", "palabras", "privacidad", "correcciones"),
+        "Labs.usage_paths" to listOf("swipe", "trazos", "depurar", "deslizar"),
         "WordsFile.words_include_learned" to listOf("exportar", "aprendidas", "palabras"),
     )
 
@@ -222,6 +225,9 @@ internal object SettingsCatalog {
         entry("Labs.cursor_speed", Page.Labs, R.string.cursor_speed, R.string.cursor_speed_detail, kind = SettingKind.Choice, section = R.string.labs_keyboard),
         entry("Labs.key_click_volume", Page.Labs, R.string.key_click_volume, R.string.key_click_volume_detail, section = R.string.labs_keyboard),
         entry("Labs.volume_in_menu", Page.Labs, R.string.volume_in_menu, R.string.volume_in_menu_detail, section = R.string.labs_keyboard),
+        entry("Labs.usage_study", Page.Labs, R.string.usage_study, R.string.usage_study_detail, section = R.string.labs_privacy),
+        entry("Labs.usage_examples", Page.Labs, R.string.usage_examples, R.string.usage_examples_detail, section = R.string.labs_privacy, requires = R.string.usage_study),
+        entry("Labs.usage_paths", Page.Labs, R.string.usage_paths, R.string.usage_paths_detail, section = R.string.labs_privacy, requires = R.string.usage_examples),
     )
 
     /** Accent- and case-insensitive, token by token; exact titles first. Empty when the query is blank. */

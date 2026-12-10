@@ -122,6 +122,18 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var incognito: Boolean
         get() = prefs.getBoolean(INCOGNITO, false)
         set(value) { prefs.edit().putBoolean(INCOGNITO, value).apply() }
+    /** Labs › Local usage: local, text-free counts. Off by default; turning it off keeps what is stored. */
+    var usageStudy: Boolean
+        get() = prefs.getBoolean(USAGE_STUDY, false)
+        set(value) { prefs.edit().putBoolean(USAGE_STUDY, value).apply() }
+    /** Labs › Local usage › Save examples: the words of decisions, written on this phone and shared only on request. */
+    var usageExamples: Boolean
+        get() = prefs.getBoolean(USAGE_EXAMPLES, false)
+        set(value) { prefs.edit().putBoolean(USAGE_EXAMPLES, value).apply() }
+    /** Labs › Local usage › Save failed swipe paths: the finger path of swipes that ended wrong. */
+    var usageSwipePaths: Boolean
+        get() = prefs.getBoolean(USAGE_SWIPE_PATHS, false)
+        set(value) { prefs.edit().putBoolean(USAGE_SWIPE_PATHS, value).apply() }
     /** Labs › Keyboard › SwiftKey words: the words imported from another keyboard's export ([ImportedWords])
      * join your own words in suggestions. Off by default; the imported list stays on the phone while off. */
     var importedWords: Boolean
@@ -362,6 +374,9 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val SPACE_HOLD_CURSOR = "spaceHoldCursor"
         const val CURSOR_SPEED = "cursorSpeed"
         const val INCOGNITO = "incognito"
+        const val USAGE_STUDY = "usageStudy"
+        const val USAGE_EXAMPLES = "usageExamples"
+        const val USAGE_SWIPE_PATHS = "usageSwipePaths"
         const val MARKS_TAKE_FIX_SPACE = "marksTakeFixSpace"
         const val MARKS_KEEP_SPACE = "marksKeepSpace"
         const val HOLD_CLICK = "holdClick"

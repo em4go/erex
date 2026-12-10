@@ -73,6 +73,7 @@ import ly.anoma.hex.typing.PersonalWords
 import ly.anoma.hex.typing.SpatialDecoder
 import ly.anoma.hex.typing.TypingModel
 import ly.anoma.hex.typing.TypingPreferences
+import ly.anoma.hex.usage.Usage
 import ly.anoma.hex.typing.UserBlockedWords
 import ly.anoma.hex.updates.Updates
 
@@ -223,6 +224,11 @@ class HexKeyboard : InputMethodService() {
             engine.incognitoChanged()
             clipKeeper.sync()
             view?.incognitoChanged()
+        }
+        if (key == TypingPreferences.USAGE_STUDY || key == TypingPreferences.USAGE_EXAMPLES ||
+            key == TypingPreferences.USAGE_SWIPE_PATHS) {
+            Usage.sync(feedback)
+            engine.usageChanged()
         }
         if (key == TypingPreferences.CURSOR_SPEED) view?.cursorSpeedChanged()
         if (key == TypingPreferences.OFFER_COPIED || key == TypingPreferences.CLIPBOARD_HISTORY ||
@@ -378,6 +384,7 @@ class HexKeyboard : InputMethodService() {
         syncContactsObserver()
         capture = MicCapture(applicationContext, LocalSpeech(applicationContext), DictationPlace.Keyboard, update = ::showStatus, meter = ::showLevel,
             insert = ::commitSpeech)
+        Usage.start(this, feedback)
         // The lab off is the keyboard it always was: never touch the system's subtype list for it.
         if (feedback.voiceOnly) VoiceOnly.setEnabled(this, true)
         collapsed = opensCollapsed()
@@ -517,6 +524,10 @@ class HexKeyboard : InputMethodService() {
         // Another type in the same box: back to its keys, as a new field opens (configureTyping draws them).
         if (typeChanged) view?.closeMenu(configure = false)
         engine.configureTyping()
+        if (engine.usageAllowed()) {
+            Usage.session(this, engine.usageField(), typingLanguage ?: layoutLanguage.layoutCode,
+                layoutLanguage.layoutCode, feedback)
+        }
         view?.status(capture.phase, idleHint())
         // Hex Preview's update line (Play builds have none); never in a password field.
         Updates.keyboardShown(this, engine.secure) { view?.notice(it) }
@@ -833,7 +844,7 @@ class HexKeyboard : InputMethodService() {
     private fun leaveEditor(fieldGone: Boolean) {
         bar?.removeCallbacks(pendingLeave)
         viewing = false; watchClipboard()
-        clearInline(); view?.reset(); view?.cancelGestures(); engine.leave(); nextEnglish = null
+        clearInline(); view?.reset(); view?.cancelGestures(); engine.leave(); Usage.endSession(); nextEnglish = null
         if (fieldGone) capture.leave() else finishSpeech()
         if (kept?.offered == true) { dropKept(); view?.notice(null) }
     }
@@ -890,7 +901,7 @@ class HexKeyboard : InputMethodService() {
         clipKeeper.stop()
         ClipboardHistory.changed = null; expiry.removeCallbacks(expire); awaitExpiry(false)
         bar?.removeCallbacks(pendingLeave)
-        view?.cancelGestures(); view = null; bar = null; engine.surface = null; capture.close(); super.onDestroy()
+        view?.cancelGestures(); view = null; bar = null; engine.surface = null; capture.close(); Usage.close(); super.onDestroy()
     }
 
     private companion object {
