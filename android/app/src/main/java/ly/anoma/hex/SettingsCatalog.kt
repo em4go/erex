@@ -1,6 +1,7 @@
 package ly.anoma.hex
 
 import android.content.Context
+import android.os.LocaleList
 import androidx.annotation.StringRes
 import java.text.Normalizer
 import java.util.Locale
@@ -25,6 +26,28 @@ internal data class SettingsEntry(
         return if (sectionTitle != null) "$pageTitle › $sectionTitle" else pageTitle
     }
 }
+
+/** A search result with its display strings already resolved, so a key press does no resource lookups. */
+internal class SettingsSearchHit(val entry: SettingsEntry, val title: String, val summary: String?, val path: String)
+
+/** One catalog row with everything the search reads, normalized once per language. */
+internal class SettingsSearchRow(
+    val entry: SettingsEntry,
+    val title: String,
+    val summary: String?,
+    val path: String,
+    val normalizedTitle: String,
+    val normalizedSummary: String,
+    val normalizedSection: String,
+    val normalizedPath: String,
+    val normalizedWords: String,
+) {
+    /** The tokens one query must all find, in the order they are checked. */
+    val haystack = "$normalizedTitle $normalizedSummary $normalizedSection $normalizedPath $normalizedWords"
+}
+
+/** The catalog's searchable text, built once and reused until the app's language changes. */
+internal class SettingsSearchIndex(val locales: LocaleList, val rows: List<SettingsSearchRow>)
 
 /** The settings and labs the search can find, grouped by page in sidebar order and then by title.
  * Add a row here whenever a setting is added; SettingsCatalogTest keeps ids unique and parents real. */
@@ -134,6 +157,8 @@ internal object SettingsCatalog {
         keywords = keywords[id].orEmpty(), requires = requires,
     )
 
+    @Volatile private var cachedIndex: SettingsSearchIndex? = null
+
     val entries: List<SettingsEntry> = listOf(
         entry("Dictation.words_file", Page.Dictation, R.string.words_file, R.string.words_file_detail, kind = SettingKind.Choice),
         entry("Dictation.dictation_format_lists", Page.Dictation, R.string.dictation_format_lists, R.string.dictation_format_lists_detail),
@@ -230,30 +255,48 @@ internal object SettingsCatalog {
         entry("Labs.usage_paths", Page.Labs, R.string.usage_paths, R.string.usage_paths_detail, section = R.string.labs_privacy, requires = R.string.usage_examples),
     )
 
+    /** Everything the search reads, resolved and normalized once per app language. The strings stay on the
+     * entry, so the keyboard's key press only compares them. */
+    @Synchronized fun index(context: Context): SettingsSearchIndex {
+        val locales = context.resources.configuration.locales
+        cachedIndex?.takeIf { it.locales == locales }?.let { return it }
+        val rows = entries.map { entry ->
+            val title = context.getString(entry.title)
+            val summary = entry.summary?.let { context.getString(it) }
+            val section = entry.section?.let { context.getString(it) }.orEmpty()
+            val page = context.getString(entry.page.title)
+            val path = if (section.isEmpty()) page else "$page › $section"
+            SettingsSearchRow(
+                entry = entry, title = title, summary = summary, path = path,
+                normalizedTitle = normalize(title), normalizedSummary = normalize(summary.orEmpty()),
+                normalizedSection = normalize(section), normalizedPath = normalize(page),
+                normalizedWords = entry.keywords.joinToString(" ") { normalize(it) },
+            )
+        }
+        return SettingsSearchIndex(locales, rows).also { cachedIndex = it }
+    }
+
     /** Accent- and case-insensitive, token by token; exact titles first. Empty when the query is blank. */
-    fun search(context: Context, query: String): List<SettingsEntry> {
+    fun search(context: Context, query: String): List<SettingsSearchHit> = searchRows(index(context).rows, query)
+
+    /** The pure matching and ranking, over rows whose text is already normalized. */
+    internal fun searchRows(rows: List<SettingsSearchRow>, query: String): List<SettingsSearchHit> {
         val q = normalize(query)
         if (q.isEmpty()) return emptyList()
-        val tokens = q.split(" ").filter { it.isNotEmpty() }
-        return entries.asSequence().mapNotNull { entry ->
-            val title = normalize(context.getString(entry.title))
-            val summary = entry.summary?.let { normalize(context.getString(it)) }.orEmpty()
-            val section = entry.section?.let { normalize(context.getString(it)) }.orEmpty()
-            val path = normalize(context.getString(entry.page.title))
-            val words = entry.keywords.joinToString(" ") { normalize(it) }
-            val haystack = "$title $summary $section $path $words"
-            if (!tokens.all { haystack.contains(it) }) return@mapNotNull null
+        val tokens = q.split(' ').filter { it.isNotEmpty() }
+        return rows.asSequence().mapNotNull { row ->
+            if (!tokens.all { row.haystack.contains(it) }) return@mapNotNull null
             val rank = when {
-                title == q -> 0
-                title.startsWith(q) -> 1
-                title.contains(q) -> 2
-                summary.contains(q) || words.contains(q) -> 3
-                path.contains(q) || section.contains(q) -> 4
+                row.normalizedTitle == q -> 0
+                row.normalizedTitle.startsWith(q) -> 1
+                row.normalizedTitle.contains(q) -> 2
+                row.normalizedSummary.contains(q) || row.normalizedWords.contains(q) -> 3
+                row.normalizedPath.contains(q) || row.normalizedSection.contains(q) -> 4
                 else -> 5
             }
-            entry to rank
-        }.sortedWith(compareBy({ it.second }, { it.first.page.ordinal }, { context.getString(it.first.title) }))
-            .map { it.first }
+            row to rank
+        }.sortedWith(compareBy({ it.second }, { it.first.entry.page.ordinal }, { it.first.title }))
+            .map { SettingsSearchHit(it.first.entry, it.first.title, it.first.summary, it.first.path) }
             .toList()
     }
 

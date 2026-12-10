@@ -43,7 +43,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import ly.anoma.hex.diagnostics.DiagnosticsPage
 import ly.anoma.hex.usage.Usage
 import ly.anoma.hex.usage.UsagePage
@@ -159,6 +161,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     // The activity and the IME write the same preferences.
     // Observe them even while trying the keyboard inside this page.
     var revision by remember { mutableIntStateOf(0) }
+    // The search's normalized catalog is small but built from resources; do it while the person is still
+    // looking at Home so the first key in Search finds it ready and never builds it on the UI thread.
+    LaunchedEffect(Unit) { withContext(Dispatchers.Default) { SettingsCatalog.index(context) } }
     DisposableEffect(context) {
         val stores = listOf("speech", "typing", AdaptiveTouchStore.FILE, ModelChoiceStore.FILE).map { context.getSharedPreferences(it, Context.MODE_PRIVATE) }
         val changed = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> revision++ }
@@ -1051,7 +1056,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                         }
                     }
                     Page.Search -> SettingsSearchPage(
-                        query = search,
+                        query = { search },
                         onQuery = { search = it },
                         available = settingAvailable,
                         onOpen = { entry ->

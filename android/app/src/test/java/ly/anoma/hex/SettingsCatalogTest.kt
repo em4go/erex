@@ -41,9 +41,37 @@ class SettingsCatalogTest {
         assertEquals("Labs.bilingual_english", SettingsCatalog.parentOf(child)?.id)
     }
 
+    @Test fun titleHitsOutrankSummaryHits() {
+        val title = row("Keyboard.vibration", Page.Keyboard, "Vibración")
+        val summary = row("Keyboard.sound", Page.Keyboard, "Sonido", summary = "Vibración suave")
+        val hits = SettingsCatalog.searchRows(listOf(summary, title), "vibracion")
+        assertEquals(listOf("Keyboard.vibration", "Keyboard.sound"), hits.map { it.entry.id })
+    }
+
+    @Test fun keywordsAndSeveralTokensMatch() {
+        val history = row("Labs.clipboard_history", Page.Labs, "Historial del portapapeles",
+            keywords = listOf("portapapeles", "copiar"), path = "Labs › Teclado")
+        assertEquals(1, SettingsCatalog.searchRows(listOf(history), "portapapeles").size)
+        assertEquals(1, SettingsCatalog.searchRows(listOf(history), "labs teclado").size)
+        assertTrue(SettingsCatalog.searchRows(listOf(history), "otro").isEmpty())
+    }
+
     @Test fun normalizeFoldsCaseAccentsAndWhitespace() {
         assertEquals("vibracion", SettingsCatalog.normalize("  Vibración  "))
         assertEquals("prediccion neuronal", SettingsCatalog.normalize("Predicción\nNeuronal"))
         assertEquals("el nino", SettingsCatalog.normalize("El Niño"))
+    }
+
+    private fun row(id: String, page: Page, title: String, summary: String? = null,
+                    keywords: List<String> = emptyList(), path: String = ""): SettingsSearchRow {
+        val entry = SettingsEntry(id = id, page = page, title = 1, summary = if (summary != null) 2 else null,
+            keywords = keywords)
+        return SettingsSearchRow(
+            entry = entry, title = title, summary = summary, path = path,
+            normalizedTitle = SettingsCatalog.normalize(title),
+            normalizedSummary = SettingsCatalog.normalize(summary.orEmpty()),
+            normalizedSection = "", normalizedPath = SettingsCatalog.normalize(path),
+            normalizedWords = keywords.joinToString(" ") { SettingsCatalog.normalize(it) },
+        )
     }
 }
