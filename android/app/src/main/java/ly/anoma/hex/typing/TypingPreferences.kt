@@ -276,10 +276,18 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var offerCopied: Boolean
         get() = prefs.getBoolean(OFFER_COPIED, false)
         set(value) { prefs.edit().putBoolean(OFFER_COPIED, value).apply() }
+    /** Labs › Keyboard › Remember my details: a complete address typed in a field Hex may learn from is
+     * remembered on this phone and offered in email fields ([RememberedEmails]), and your own profile name is
+     * offered part by part in name fields ([OwnProfile]). On by default since Erex; turning it off deletes
+     * what was remembered. */
+    var rememberEmails: Boolean
+        get() = prefs.getBoolean(REMEMBER_EMAILS, true)
+        set(value) { prefs.edit().putBoolean(REMEMBER_EMAILS, value).apply() }
     /** Labs › Keyboard › Password manager suggestions: Android's inline autofill suggestions in the
-     * strip, off by default. Hex shows the service's own chips and never reads them. */
+     * strip, on by default since Erex: the service's own chips (a login, a code, and the profile name,
+     * email, address and phone a form asks for) belong to the autofill service, and Hex never reads them. */
     var passwordManagerSuggestions: Boolean
-        get() = prefs.getBoolean(PASSWORD_MANAGER_SUGGESTIONS, false)
+        get() = prefs.getBoolean(PASSWORD_MANAGER_SUGGESTIONS, true)
         set(value) { prefs.edit().putBoolean(PASSWORD_MANAGER_SUGGESTIONS, value).apply() }
     /** Labs › Keyboard › Hex key on the left: the strip's Hex key, ✕ and the recording bar at its left end instead
      * of its right, for the other hand (#2800). Off by default. */
@@ -440,6 +448,7 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         /** How many imported words are kept, saved with them. */
         const val IMPORTED_WORDS_COUNT = "importedWordsCount"
         const val PASSWORD_MANAGER_SUGGESTIONS = "passwordManagerSuggestions"
+        const val REMEMBER_EMAILS = "rememberEmails"
         const val CLIPBOARD_HISTORY = "clipboardHistory"
         const val OFFER_COPIED = "offerCopied"
         const val VOICE_ONLY = "voiceOnly"

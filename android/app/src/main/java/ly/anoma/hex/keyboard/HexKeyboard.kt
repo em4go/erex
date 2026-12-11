@@ -65,12 +65,14 @@ import ly.anoma.hex.speech.swipeUnreadableIn
 import ly.anoma.hex.speech.typingLayout
 import ly.anoma.hex.typing.AdaptiveTouchStore
 import ly.anoma.hex.typing.ContactNames
+import ly.anoma.hex.typing.OwnProfile
 import ly.anoma.hex.typing.FastTaps
 import ly.anoma.hex.typing.ImportedWords
 import ly.anoma.hex.typing.NeuralLmStore
 import ly.anoma.hex.typing.PersonalDictionary
 import ly.anoma.hex.typing.PersonalLanguageStore
 import ly.anoma.hex.typing.PersonalWords
+import ly.anoma.hex.typing.RememberedEmailStore
 import ly.anoma.hex.typing.SpatialDecoder
 import ly.anoma.hex.typing.TypingModel
 import ly.anoma.hex.typing.TypingPreferences
@@ -154,11 +156,21 @@ class HexKeyboard : InputMethodService() {
         }
     }
     private val contactsObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
-        override fun onChange(selfChange: Boolean) { engine.personalWordsChanged() }
+        override fun onChange(selfChange: Boolean) {
+            engine.personalWordsChanged()
+            loadOwnProfile()
+        }
+    }
+    /** Reads your device profile off the main thread, then lets the strips and the personal lexicon follow. */
+    private fun loadOwnProfile() {
+        words.execute {
+            OwnProfile.load(this)
+            main.post { engine.personalWordsChanged(); engine.rememberEmailsChanged() }
+        }
     }
     private var watchingContacts = false
     private fun syncContactsObserver() {
-        val watch = feedback.contactNames &&
+        val watch = (feedback.contactNames || feedback.rememberEmails) &&
             checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
         if (watch == watchingContacts) return
         watchingContacts = watch
@@ -173,7 +185,10 @@ class HexKeyboard : InputMethodService() {
                     contentResolver,
                     it,
                     if (feedback.importedWords) ImportedWords.read(this) else emptyList(),
-                    if (feedback.contactNames) ContactNames.read(this) else emptyList(),
+                    // Contact names, and your own profile's parts when remembering your details is on: your
+                    // name's parts complete mid-word ("Ern…") as any contact word does.
+                    (if (feedback.contactNames) ContactNames.read(this) else emptyList()) +
+                        (if (feedback.rememberEmails) OwnProfile.parts() else emptyList()),
                 )
             },
             background = words,
@@ -190,7 +205,15 @@ class HexKeyboard : InputMethodService() {
                 } else null
             },
             userBlocked = { lang, word -> UserBlockedWords.isBlocked(lang, word) },
-            onBlockWord = { lang, word -> UserBlockedWords.block(this, lang, word) })
+            onBlockWord = { lang, word -> UserBlockedWords.block(this, lang, word) },
+            rememberedEmails = {
+                val stored = RememberedEmailStore.get(this)
+                stored + OwnProfile.emails().filterNot { own ->
+                    stored.any { it.equals(own, ignoreCase = true) } }
+            },
+            learnEmail = { RememberedEmailStore.add(this, it) },
+            forgetEmail = { RememberedEmailStore.remove(this, it) },
+            ownParts = { OwnProfile.parts() })
     }
     /** Labs › Keyboard › Emoji search's index, read the first time a search opens. */
     internal val emojiSearchIndex by lazy { EmojiSearchIndex(assets, words) }
@@ -215,6 +238,11 @@ class HexKeyboard : InputMethodService() {
         if (key == TypingPreferences.HEIGHT) resize()
         if (key == TypingPreferences.ADAPTIVE_TOUCH) engine.adaptiveTouchChanged()
         if (key == TypingPreferences.LEARN_PHRASES) engine.learnPhrasesChanged()
+        if (key == TypingPreferences.REMEMBER_EMAILS) {
+            if (feedback.rememberEmails) loadOwnProfile()
+            syncContactsObserver()
+            engine.rememberEmailsChanged()
+        }
         if (key == TypingPreferences.SPANISH_NEURAL_LM) {
             if (!feedback.spanishNeuralLm) NeuralLmStore.unload("es")
             engine.spanishNeuralLmChanged()
@@ -395,6 +423,7 @@ class HexKeyboard : InputMethodService() {
         getSharedPreferences("typing", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(typingChanged)
         contentResolver.registerContentObserver(UserDictionary.Words.CONTENT_URI, true, dictionaryChanged)
         syncContactsObserver()
+        if (feedback.rememberEmails) loadOwnProfile()
         capture = MicCapture(applicationContext, LocalSpeech(applicationContext), DictationPlace.Keyboard, update = ::showStatus, meter = ::showLevel,
             insert = ::commitSpeech)
         Usage.start(this, feedback)

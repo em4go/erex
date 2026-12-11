@@ -3,8 +3,11 @@ package ly.anoma.hex.typing
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.provider.ContactsContract
+import java.text.Normalizer
 import java.util.Locale
+import java.util.concurrent.Executors
 
 /** Labs › Keyboard › Contact names: reads contact display names locally into memory only when enabled
  * and READ_CONTACTS permission is granted. Never written to disk, logs, or shared anywhere. */
@@ -85,5 +88,126 @@ internal object ContactNames {
             return emptyList()
         }
         return extractWords(names.asSequence())
+    }
+}
+
+/** Your own device profile (Labs › Keyboard › Remember my details): the structured name and email addresses
+ * Android keeps for this phone's user, read into memory only when the profile permission is granted, never
+ * written to disk or shared. A profile with no name (its display name would be an email) offers none. The name
+ * is kept as its parts (given, middle, family; the cleaned display name split when no parts were stored) so a
+ * name field can offer it part by part — "Ernesto", then "Martínez", then "Gómez" — as Gboard's contacts and
+ * learned-phrase predictions do, and the user can stop at the part the field asks for. */
+internal object OwnProfile {
+    @Volatile private var profileName: String? = null
+    @Volatile private var profileParts: List<String> = emptyList()
+    @Volatile private var profileEmails: List<String> = emptyList()
+    private val loader = Executors.newSingleThreadExecutor { r -> Thread(r, "Hex own profile") }
+
+    fun name(): String? = profileName
+    fun parts(): List<String> = profileParts
+    fun emails(): List<String> = profileEmails
+
+    /** [load] on its own thread, for a permission answer that arrives on the main thread. */
+    fun loadAsync(context: Context) {
+        loader.execute { load(context.applicationContext) }
+    }
+
+    /** A profile name worth offering whole: trimmed, one space between words, letters in it, and never an
+     * email address standing in for a name. */
+    fun cleanName(raw: String?): String? {
+        val cleaned = raw?.trim()?.replace(Regex("""\s+"""), " ") ?: return null
+        if (cleaned.isEmpty() || cleaned.length > 80 || '@' in cleaned || cleaned.none { it.isLetter() }) return null
+        return cleaned
+    }
+
+    /** The name's parts in order: the structured given, middle and family names (each split on its spaces, a
+     * family name being often two words), or the cleaned whole name split when no parts were stored. */
+    fun partsOf(given: String?, middle: String?, family: String?, whole: String?): List<String> {
+        val tokens = ArrayList<String>()
+        fun add(raw: String?) {
+            cleanName(raw)?.split(' ')?.let(tokens::addAll)
+        }
+        add(given); add(middle); add(family)
+        if (tokens.isEmpty()) add(whole)
+        return tokens
+    }
+
+    /** The next part for the text before the cursor ([before]): [parts] after the parts already typed whole,
+     * matched case- and accent-insensitively ("Ernesto Martinez " still counts as the first part typed). Null
+     * mid-word (a completion, not a next part, belongs there), once every part is in, or when the typed parts
+     * are someone else's name — then the ordinary suggestions stand. */
+    fun nextPart(parts: List<String>, before: String): String? {
+        if (parts.isEmpty()) return null
+        if (before.isNotBlank() && !before.last().isWhitespace()) return null
+        val typed = before.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }
+        if (typed.size >= parts.size) return null
+        for (i in typed.indices) {
+            if (fold(typed[i]) != fold(parts[i])) return null
+        }
+        return parts[typed.size]
+    }
+
+    private fun fold(text: String): String =
+        Normalizer.normalize(text.lowercase(Locale.ROOT), Normalizer.Form.NFD)
+            .replace(Regex("""\p{M}+"""), "")
+
+    /** Profile addresses worth offering: whole addresses only ([RememberedEmails]), deduplicated, cap 5. */
+    fun cleanEmails(raw: Sequence<String?>): List<String> {
+        val seen = LinkedHashMap<String, String>()
+        for (value in raw) {
+            val email = value?.trim().orEmpty()
+            if (RememberedEmails.isAddress(email)) seen.putIfAbsent(email.lowercase(Locale.ROOT), email)
+            if (seen.size >= 5) break
+        }
+        return seen.values.toList()
+    }
+
+    /** Reads the profile (structured name first, then the display name) and its addresses. Call off the main
+     * thread; without the profile permission, or on any provider failure, nothing is offered. */
+    fun load(context: Context) {
+        if (context.checkSelfPermission("android.permission.READ_PROFILE") != PackageManager.PERMISSION_GRANTED) {
+            profileName = null; profileParts = emptyList(); profileEmails = emptyList(); return
+        }
+        var structured: String? = null
+        var given: String? = null
+        var middle: String? = null
+        var family: String? = null
+        val addresses = ArrayList<String?>()
+        try {
+            val dataUri = Uri.withAppendedPath(
+                ContactsContract.Profile.CONTENT_URI, ContactsContract.Contacts.Data.CONTENT_DIRECTORY)
+            context.contentResolver.query(dataUri,
+                arrayOf(ContactsContract.Data.MIMETYPE, ContactsContract.Data.DATA1,
+                    ContactsContract.Data.DATA2, ContactsContract.Data.DATA3, ContactsContract.Data.DATA4,
+                    ContactsContract.Data.IS_PRIMARY),
+                "${ContactsContract.Data.MIMETYPE} IN (?, ?)",
+                arrayOf(ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE,
+                    ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE),
+                "${ContactsContract.Data.IS_PRIMARY} DESC")?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    when (cursor.getString(0)) {
+                        ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE ->
+                            if (structured == null) {
+                                structured = cursor.getString(1)
+                                given = cursor.getString(2)
+                                family = cursor.getString(3)
+                                middle = cursor.getString(4)
+                            }
+                        ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE -> addresses.add(cursor.getString(1))
+                    }
+                }
+            }
+        } catch (_: RuntimeException) { /* fall through with what was read */ }
+        val display = if (structured == null) {
+            try {
+                context.contentResolver.query(ContactsContract.Profile.CONTENT_URI,
+                    arrayOf(ContactsContract.Profile.DISPLAY_NAME_PRIMARY), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+            } catch (_: RuntimeException) { null }
+        } else null
+        profileName = cleanName(structured) ?: cleanName(display)
+        profileParts = partsOf(given, middle, family, structured ?: display)
+        profileEmails = cleanEmails(addresses.asSequence())
     }
 }

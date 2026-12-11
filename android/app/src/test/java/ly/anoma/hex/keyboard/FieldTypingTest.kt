@@ -36,9 +36,21 @@ class FieldTypingTest {
             assertFalse("variation $variation", text(variation).corrects)
             assertFalse("variation $variation", text(variation).exact)
             assertFalse("variation $variation", text(variation).secure)
+            assertTrue("variation $variation", text(variation).email)
         }
+        assertFalse(text().email)
+        assertFalse(text(InputType.TYPE_TEXT_VARIATION_PASSWORD).email)
         assertFalse(text(InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
             options = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING).words)
+    }
+
+    @Test fun personNameFieldsAreNameFields() {
+        val name = text(InputType.TYPE_TEXT_VARIATION_PERSON_NAME)
+        assertTrue(name.personName)
+        assertTrue(name.words)
+        assertFalse(name.email)
+        assertFalse(text().personName)
+        assertFalse(text(InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS).personName)
     }
 
     @Test fun urlFieldsReadWordsButChangeNothingTyped() {

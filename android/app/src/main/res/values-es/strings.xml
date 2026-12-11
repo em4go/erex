@@ -272,6 +272,8 @@
     <string name="incognito_detail">Deja de aprender y guardar lo que escribes: palabras aprendidas, frases, Toque adaptable, recientes de emoji y kaomoji, e historial del portapapeles. Lo aprendido antes se sigue aplicando</string>
     <string name="learn_words">Aprender palabras nuevas</string>
     <string name="learn_words_detail">Una palabra que dejas tal como la escribes, cuando ningún diccionario la conoce, se añade a tu diccionario personal</string>
+    <string name="remember_emails">Recordar mis datos</string>
+    <string name="remember_emails_detail">Una dirección que terminas de escribir se guarda en este teléfono y se ofrece en los campos de correo. Tu nombre, de tu perfil del dispositivo, se ofrece parte a parte en los campos de nombre, y sus direcciones también en los de correo. Nunca en campos de contraseña o incógnito; al apagarlo se borra lo aprendido</string>
     <string name="learn_phrases">Aprender tus frases</string>
     <string name="learn_phrases_detail">Recuerda tus palabras y pares de palabras frecuentes de forma local en este teléfono para mejorar la predicción de la siguiente palabra</string>
     <string name="learn_phrases_reset">Restablecer frases aprendidas</string>
@@ -306,7 +308,7 @@
     <string name="offer_copied">Ofrecer lo que acabo de copiar</string>
     <string name="offer_copied_detail">Con el historial del portapapeles y las herramientas del teclado activados, un texto copiado en los últimos 2 minutos aparece una vez en la barra de sugerencias de un campo vacío. Tócalo para escribirlo, o ✕ para ocultarlo.</string>
     <string name="password_manager_suggestions">Sugerencias del gestor de contraseñas</string>
-    <string name="password_manager_suggestions_detail">Muestra inicios de sesión, códigos y tarjetas de tu servicio de autorrelleno en la barra de sugerencias</string>
+    <string name="password_manager_suggestions_detail">Muestra inicios de sesión, códigos, tarjetas y los datos de tu perfil (nombre, correo, dirección, teléfono) de tu servicio de autorrelleno en la barra de sugerencias</string>
     <string name="voice_only_mode">Modo solo voz</string>
     <string name="voice_only_detail">Te permite cambiar a Hex solo para dictar desde otro teclado y luego volver atrás</string>
     <string name="speech_requests">Responder a las solicitudes de voz de las apps</string>

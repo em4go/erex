@@ -50,6 +50,7 @@ internal object UsageSettings {
         "arabic layout" to { p -> p.arabicLayout },
         "hardware keyboard" to { p -> p.hardwareKeyboard },
         "hold space to dictate" to { p -> p.holdSpace == HoldSpace.Dictation },
+        "remember my details" to { p -> p.rememberEmails },
     )
 
     fun mask(preferences: TypingPreferences): Long {

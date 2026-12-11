@@ -64,6 +64,8 @@ import ly.anoma.hex.speech.*
 import ly.anoma.hex.typing.AdaptiveTouchModel
 import ly.anoma.hex.typing.AdaptiveTouchStore
 import ly.anoma.hex.typing.PersonalLanguageStore
+import ly.anoma.hex.typing.OwnProfile
+import ly.anoma.hex.typing.RememberedEmailStore
 import ly.anoma.hex.typing.UserBlockedWords
 import ly.anoma.hex.typing.TypingPreferences
 import ly.anoma.hex.updates.Updates
@@ -254,9 +256,13 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val hungarianQwerty = remember(revision) { typing.hungarianQwerty }
     val arabicLayout = remember(revision) { typing.arabicLayout }
     val learnWords = remember(revision) { typing.learnWords }
+    val rememberEmails = remember(revision) { typing.rememberEmails }
     val contactNames = remember(revision) { typing.contactNames }
-    val contactsPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        typing.contactNames = granted
+    val contactsPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        typing.contactNames = granted[Manifest.permission.READ_CONTACTS] == true
+    }
+    val profilePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) OwnProfile.loadAsync(context)
     }
     val learnPhrases = remember(revision) { typing.learnPhrases }
     val phrasesStored = remember(revision) { PersonalLanguageStore.stored(context) }
@@ -876,6 +882,18 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 Toggle(stringResource(R.string.learn_words), stringResource(R.string.learn_words_detail),
                                     learnWords) { typing.learnWords = it }
                                 Rule()
+                                // Labs › Keyboard › Remember my details: off deletes every remembered address at once, as its line says;
+                                // on asks for the profile permission its name and address offers read (never without asking).
+                                Toggle(stringResource(R.string.remember_emails), stringResource(R.string.remember_emails_detail),
+                                    rememberEmails, noteLines = Int.MAX_VALUE) {
+                                    typing.rememberEmails = it
+                                    if (!it) RememberedEmailStore.clear(context)
+                                    else if (context.checkSelfPermission("android.permission.READ_PROFILE") !=
+                                        PackageManager.PERMISSION_GRANTED) {
+                                        profilePermission.launch("android.permission.READ_PROFILE")
+                                    }
+                                }
+                                Rule()
                                 Toggle(stringResource(R.string.contact_names), stringResource(R.string.contact_names_detail),
                                     contactNames, noteLines = Int.MAX_VALUE) { on ->
                                     if (!on) {
@@ -883,7 +901,8 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                     } else if (context.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
                                         typing.contactNames = true
                                     } else {
-                                        contactsPermission.launch(Manifest.permission.READ_CONTACTS)
+                                        contactsPermission.launch(arrayOf(Manifest.permission.READ_CONTACTS,
+                                            "android.permission.READ_PROFILE"))
                                     }
                                 }
                                 Rule()

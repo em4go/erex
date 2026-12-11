@@ -29,6 +29,8 @@ import ly.anoma.hex.typing.PendingKeep
 import ly.anoma.hex.typing.PersonalLanguageModel
 import ly.anoma.hex.typing.SpanishQuestionMarks
 import ly.anoma.hex.typing.PersonalWords
+import ly.anoma.hex.typing.OwnProfile
+import ly.anoma.hex.typing.RememberedEmails
 import ly.anoma.hex.typing.RetroactiveRepair
 import ly.anoma.hex.typing.SelectionWrap
 import ly.anoma.hex.typing.SmartQuotes
@@ -118,6 +120,12 @@ internal class KeyboardEngine(
     /** User-blocked suggestions (long-pressed in the suggestion strip to never suggest again). */
     private val userBlocked: (String, String) -> Boolean = { _, _ -> false },
     private val onBlockWord: (String, String) -> Unit = { _, _ -> },
+    /** Labs › Keyboard › Remember my details: the remembered addresses, remembering/forgetting one, and your
+     * own profile name's parts for a person-name field. */
+    private val rememberedEmails: () -> List<String> = { emptyList() },
+    private val learnEmail: (String) -> Unit = {},
+    private val forgetEmail: (String) -> Unit = {},
+    private val ownParts: () -> List<String> = { emptyList() },
 ) {
     private companion object {
         /** The fix and the decoder's readings wait for this pause after the last key: working them out
@@ -136,6 +144,13 @@ internal class KeyboardEngine(
     // Whether the field reads words at all (suggestions, next words, swipes, tap correction) and whether it
     // also autocorrects on space and punctuation: a field asking for no suggestions keeps the words, not the fix.
     private var wordField = false
+    // An email field (FieldTyping.email): no word of the model's is read or fixed there; the strip offers the
+    // remembered addresses instead (Labs › Keyboard › Remember my details).
+    private var emailField = false
+    // A person-name field (FieldTyping.personName): its strip offers your own profile name part by part.
+    private var personNameField = false
+    // The last address handed to [learnEmail], so typing on does not hand the same one over again.
+    private var lastLearnedEmail: String? = null
     private var correctingField = false
     // A URL or web search field (FieldTyping.exact): no double-space period, text replacement or nearby letter, and
     // a picked word's space gives way to any joining mark ("github." and "github/").
@@ -366,6 +381,9 @@ internal class KeyboardEngine(
         val field = FieldTyping.of(attribute.inputType, attribute.imeOptions, feedback.searchAutocorrect)
         secure = field.secure
         wordField = field.words
+        emailField = field.email
+        personNameField = field.personName
+        lastLearnedEmail = null
         correctingField = field.corrects
         exactField = field.exact
         searchLikeField = field.searchLike
@@ -935,7 +953,47 @@ internal class KeyboardEngine(
     /** Next words for the text before the cursor, capitalised as shift would be. An empty field with
      * Keyboard tools on leaves the strip's line to the tools instead of sentence starters, and so does a
      * sentence's end with Labs › Keyboard › Keyboard tools between words on too. */
+    /** Labs › Keyboard › Remember my details: the complete address [b] ends with, in a field Hex may learn from,
+     * is remembered once (typing on in the same field hands it over no more). Never a password, incognito or
+     * TYPE_NULL field, and never while the lab is off. */
+    private fun learnCompleteEmail(b: String) {
+        if (!feedback.rememberEmails || !learnsTyping || secure || keyEventEditor) return
+        val email = RememberedEmails.completeAtEnd(b) ?: return
+        if (email.equals(lastLearnedEmail, ignoreCase = true)) return
+        lastLearnedEmail = email
+        learnEmail(email)
+    }
+
+    /** An email field's strip: the remembered addresses completing the token before the cursor (all of them,
+     * newest first, in an empty field), so a pick replaces that token — no space follows an address. */
+    private fun showEmailSuggestions(bText: String? = null) {
+        val b = bText ?: before()
+        learnCompleteEmail(b)
+        if (!feedback.rememberEmails || secure || keyEventEditor) { showStrip(emptyList()); return }
+        val token = RememberedEmails.tokenBefore(b)
+        showStrip(RememberedEmails.completions(token, rememberedEmails()).map { Suggestion(it, Suggestion.Kind.Word) })
+    }
+
+    /** Labs › Keyboard › Remember my details toggled while the keyboard is up: an email field's strip follows. */
+    fun rememberEmailsChanged() { if (emailField) showEmailSuggestions() else if (personNameField) showPredictions(before()) }
+
     private fun showPredictions(before: String?) {
+        // An email field's strip is the remembered addresses', never the model's next words; in any other
+        // field an address just ended is remembered here, where words end.
+        if (emailField) { showEmailSuggestions(before); return }
+        if (before != null) learnCompleteEmail(before)
+        // A person-name field offers your own name part by part (Labs › Keyboard › Remember my details, from
+        // your device profile): the next part after the parts already typed, so the field gets "Ernesto", then
+        // "Martínez", then "Gómez", and stops wherever the user stops — a given-name-only field never receives
+        // the surnames. Someone else's name (no match) falls through to the ordinary suggestions.
+        if (personNameField && feedback.rememberEmails) {
+            val next = OwnProfile.nextPart(ownParts(), before ?: before())
+            if (next != null) {
+                showStrip(listOf(Suggestion(next, Suggestion.Kind.Next)))
+                nextPending = usageAllowed
+                return
+            }
+        }
         val w = word
         val slots = if (w != null && before != null && !symbols && canEndWord() &&
             !KeyboardTools.showsInEmptyField(feedback.keyboardTools, before) { afterOnce() } &&
@@ -1186,6 +1244,39 @@ internal class KeyboardEngine(
      * inside a word); and a word being typed with a letter after the cursor (Gmail's Smart Compose text)
      * goes in with its space before that text rather than a tap that does nothing. */
     fun pickSuggestion(text: String) {
+        // An email field has no word of the model's: the pick replaces the address token before the cursor
+        // and is itself remembered, with no space after it.
+        if (emailField) {
+            edited()
+            if (!feedback.rememberEmails || secure || keyEventEditor || !target.connected) return
+            val token = RememberedEmails.tokenBefore(before())
+            if (replace(token, text)) {
+                recordEdit(token, text)
+                if (learnsTyping) { lastLearnedEmail = text; learnEmail(text) }
+                resetTyping()
+                showEmailSuggestions()
+                inputDone()
+            }
+            return
+        }
+        // Your own name's next part (a person-name field's offer): it goes in with its space, so the following
+        // part is offered at once, whether or not this field has a typing model.
+        if (personNameField && feedback.rememberEmails) {
+            val b = before()
+            if (text == OwnProfile.nextPart(ownParts(), b)) {
+                edited()
+                if (secure || keyEventEditor || !target.connected || hasSelection() || !canEndWord()) return
+                val inserted = if (SpaceRules.separates(afterOnce())) text else "$text "
+                if (replace("", inserted)) {
+                    recordEdit("", inserted)
+                    recordPhrase(word, b, text)
+                    resetTyping()
+                    showPredictions(before())
+                    inputDone()
+                }
+                return
+            }
+        }
         val w = word ?: return
         val insp = inspected
         if (insp != null) {
@@ -1273,6 +1364,15 @@ internal class KeyboardEngine(
     /** Long-pressing a suggestion in the strip blocks it for the active language, forgets it from the
      * personal phrase model, and refreshes the strip immediately. */
     fun blockSuggestion(suggestion: String) {
+        // An email field has no word: long-pressing an address forgets it instead.
+        if (emailField) {
+            if (RememberedEmails.isAddress(suggestion)) {
+                forgetEmail(suggestion)
+                if (suggestion.equals(lastLearnedEmail, ignoreCase = true)) lastLearnedEmail = null
+                showEmailSuggestions()
+            }
+            return
+        }
         val w = word ?: return
         if (usageAllowed) Usage.blockSuggestion()
         val lang = w.decoder.model.language
@@ -1720,7 +1820,10 @@ internal class KeyboardEngine(
             else target.sendKey(KeyEvent.KEYCODE_DEL)
             if (!track) resetTyping()
         }
-        if (w != null && w.token.isNotEmpty()) showSuggestions(w) else showStrip(emptyList())
+        if (w != null && w.token.isNotEmpty()) showSuggestions(w)
+        else if (emailField) showEmailSuggestions()
+        else if (personNameField) showPredictions(before())
+        else showStrip(emptyList())
         // Editing inside a word offers that word again, as tapping it does: the caret moved by this delete,
         // so updateSelection's external-move check never sees it.
         if (!track && !hadSelection && canInspectWordAtCursor()) inspectWordAtCursor()

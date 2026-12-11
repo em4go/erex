@@ -302,6 +302,8 @@
     <string name="arabic_layout_detail">Adds العربية to Keyboard › Keyboard layout, with Apple\'s Arabic keys; letters type as tapped (no typing model yet)</string>
     <string name="learn_words">Learn new words</string>
     <string name="learn_words_detail">A word you keep as typed, when no dictionary knows it, joins your personal dictionary</string>
+    <string name="remember_emails">Remember my details</string>
+    <string name="remember_emails_detail">An address you complete typing is kept on this phone and offered in email fields. Your own name, from your device profile, is offered part by part in name fields, and its addresses in email fields too. Never in password or incognito fields; turning this off deletes what was learned</string>
     <string name="learn_phrases">Learn your phrases</string>
     <string name="learn_phrases_detail">Remembers your frequent words and word pairs locally on this phone to improve next-word predictions</string>
     <string name="learn_phrases_reset">Reset learned phrases</string>
