@@ -154,8 +154,18 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
      * -1), by the word pairs with the unigram backoff, at most 8 letters longer (iOS
      * TypingDecoderModel.completions(of:after:), #2125). Walks only the prefix's ranges and the previous
      * word's pair row, which share their sort order. */
-    fun completionsAfter(prefix: String, previous: Int, swears: Boolean): IntArray {
+    private data class AfterPrefix(val text: String, val previous: Int, val swears: Boolean)
+    private val afterCache = object : LinkedHashMap<AfterPrefix, IntArray>(96, 0.75f, true) {
+        override fun removeEldestEntry(eldest: Map.Entry<AfterPrefix, IntArray>?) = size > 96
+    }
+    /** [completionsAfterScan], memoized like [completions]: the strip asks again with the same
+     * prefix and previous word in the early and delayed strips, and the scan re-walks the ranges. */
+    @Synchronized fun completionsAfter(prefix: String, previous: Int, swears: Boolean): IntArray {
         if (prefix.length !in 1..3) return IntArray(0)
+        return afterCache.getOrPut(AfterPrefix(prefix, previous, swears)) { completionsAfterScan(prefix, previous, swears) }
+    }
+
+    private fun completionsAfterScan(prefix: String, previous: Int, swears: Boolean): IntArray {
         val ranges = foldedRanges(prefix)
         if (ranges.isEmpty()) return IntArray(0)
         val end = if (previous >= 0) int(rows + 4 * (previous + 1)) else 0
@@ -192,13 +202,17 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
     // exp(-cost) for each stored unigram cost byte (cost = byte / 8 nats).
     private val frequency = DoubleArray(256) { kotlin.math.exp(-it / 8.0) }
     @Volatile private var wordStart: DoubleArray? = null
-    @Volatile private var lastContinuation: Pair<String, DoubleArray?>? = null
+    /** Recent non-empty prefixes' continuations: likelier-key asks with the growing token, so a
+     * one-entry cache missed on every key of a word; the prefixes of one word are few and stay. */
+    private val continuationCache = object : LinkedHashMap<String, DoubleArray?>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: Map.Entry<String, DoubleArray?>?) = size > 96
+    }
     /** How much of the word list's frequency goes on from `prefix` with each letter, by letter code
      * (iOS TypingDecoderModel.continuations): null when no word starts with it, or every one ends
-     * there. The word start's, the costliest (every word), and the last prefix's are kept. */
+     * there. The word start's, the costliest (every word), and recent prefixes' are kept. */
     fun continuations(prefix: String): DoubleArray? {
         if (prefix.isEmpty()) wordStart?.let { return it }
-        lastContinuation?.let { if (it.first == prefix) return it.second }
+        else if (continuationCache.containsKey(prefix)) return continuationCache[prefix]
         val ranges = if (prefix.isEmpty()) longArrayOf(words.toLong()) else foldedRanges(prefix)
         val mass = if (ranges.isEmpty()) null else {
             val depth = prefix.length
@@ -214,7 +228,7 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
             }
             out.takeIf { any }
         }
-        if (prefix.isEmpty()) wordStart = mass else lastContinuation = prefix to mass
+        if (prefix.isEmpty()) wordStart = mass else continuationCache[prefix] = mass
         return mass
     }
     internal fun foldedRanges(prefix: String, lexicon: Lexicon = this, maxFolds: Int = 2): LongArray {
