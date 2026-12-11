@@ -13,6 +13,8 @@ import ly.anoma.hex.speech.DictationText
 import ly.anoma.hex.speech.Spoken
 import ly.anoma.hex.speech.SpokenText
 import ly.anoma.hex.typing.AdaptiveTouch
+import ly.anoma.hex.typing.BilingualConfidence
+import ly.anoma.hex.typing.BilingualMode
 import ly.anoma.hex.typing.Correction
 import ly.anoma.hex.usage.FixCategory
 import ly.anoma.hex.usage.SwipeOutcome
@@ -120,6 +122,8 @@ internal class KeyboardEngine(
     /** User-blocked suggestions (long-pressed in the suggestion strip to never suggest again). */
     private val userBlocked: (String, String) -> Boolean = { _, _ -> false },
     private val onBlockWord: (String, String) -> Unit = { _, _ -> },
+    /** Labs › Keyboard › Bilingual English: the shared language confidence (engine-owned, per IME process). */
+    private val bilingualConfidence: () -> BilingualConfidence? = { null },
     /** Labs › Keyboard › Remember my details: the remembered addresses, remembering/forgetting one, and your
      * own profile name's parts for a person-name field. */
     private val rememberedEmails: () -> List<String> = { emptyList() },
@@ -182,6 +186,8 @@ internal class KeyboardEngine(
         val revised: Pair<String, String>? = null,
         /** The usage record's id, 0 when the study is off. */
         val usageId: Long = 0,
+        /** Language confidence before this correction, restored when it is undone. */
+        val confidenceBefore: Double? = null,
     ) {
         val committed get() = replacement + trailing
     }
@@ -350,7 +356,8 @@ internal class KeyboardEngine(
     }
     // Keyboard › Swipe typing (SwipeTyping.kt). The word a swipe just typed, until anything else changes the text:
     // the strip offers its other readings, any of which takes its place, and delete takes it back.
-    private data class Swiped(val word: String, val alternatives: List<String>, val usageId: Long = 0)
+    private data class Swiped(val word: String, val alternatives: List<String>, val usageId: Long = 0,
+                              val confidenceBefore: Double? = null)
     private var swiped: Swiped? = null
     // The text before the cursor right after a swiped word: a letter, digit or opening mark tapped next goes in after
     // a space, as Gboard keeps one pending; closing marks go against the word (SpaceRules.JOINERS).
@@ -390,6 +397,11 @@ internal class KeyboardEngine(
         keyEventEditor = field.keyEvents
         fieldLearns = field.learns
         learnsTyping = fieldLearns && !feedback.incognito
+        confidence = bilingualConfidence()
+        val fieldSig = attribute.packageName + "|" + (attribute.inputType and InputType.TYPE_MASK_CLASS)
+        if (lastFieldSignature != null && lastFieldSignature != fieldSig) confidence?.attenuate(0.5)
+        lastFieldSignature = fieldSig
+        syncConfidenceGate()
         resetTyping(); word = null; clearSpaces(); forgetSwipe(); toldSwipe = false
         editHistory.clear(); deletedUndo = null; surface?.undoDelete(null)
         adaptive = adaptiveTouch(); adaptive?.beginSession()
@@ -714,6 +726,7 @@ internal class KeyboardEngine(
 
     /** The study's gate for this field: on, learning, and neither private nor literal. */
     private fun configureUsage(field: FieldTyping? = null) {
+        syncConfidenceGate()
         usageAllowed = Usage.enabled && (field?.learns ?: fieldLearns) && !secure && !keyEventEditor && !feedback.incognito
         usageField = when {
             field?.exact == true || exactField -> UsageField.Url
@@ -770,12 +783,36 @@ internal class KeyboardEngine(
      * at once, and what was learned before stays readable. */
     fun incognitoChanged() {
         learnsTyping = fieldLearns && !feedback.incognito
+        syncConfidenceGate()
         configureUsage()
         if (!learnsTyping) {
             adaptive?.save(); adaptive?.forget()
             kept.drop()
         }
     }
+    // Labs › Keyboard › Bilingual English: the shared language confidence for this IME process, frozen in
+    // fields that may not be learned from (the same fence recordPhrase uses), so an incognito or secure
+    // field neither updates nor reads another field's streak.
+    private var confidence: BilingualConfidence? = null
+    private var confidenceLearningEnabled = false
+    private var lastFieldSignature: String? = null
+    private fun syncConfidenceGate() {
+        confidenceLearningEnabled = learnsTyping && !secure && !keyEventEditor && !exactField && feedback.bilingualEnglish
+        confidence?.learningEnabled = confidenceLearningEnabled
+    }
+    private fun noteBilingual(w: TypingWord?, committed: String, mode: BilingualMode) {
+        if (w == null || !confidenceLearningEnabled) return
+        w.noteBilingualCommit(committed, mode)
+    }
+    private fun bilingualSnapshot(): Double? =
+        if (confidenceLearningEnabled) confidence?.snapshot() else null
+    private fun restoreBilingual(value: Double?) {
+        if (value != null && confidenceLearningEnabled) confidence?.restore(value)
+    }
+    /** The snapshot [HexKeyboard] persists when the editor goes away (nothing when frozen here). */
+    fun bilingualPersistSnapshot(): BilingualConfidence.Stored? =
+        if (confidenceLearningEnabled) confidence?.persistSnapshot() else null
+
     private var phrases: PersonalLanguageModel? = null
     /** Labs › Keyboard › Learn your phrases was turned on or off. */
     fun learnPhrasesChanged() {
@@ -785,7 +822,10 @@ internal class KeyboardEngine(
     }
     /** Labs › Keyboard › Bilingual English was turned on or off. */
     fun bilingualEnglishChanged() {
+        confidence = bilingualConfidence()
+        syncConfidenceGate()
         val w = word ?: return
+        w.bilingualConfidence = confidence
         w.secondary = secondaryDecoder(w.decoder.model.language, w.standIn)
         showSuggestions(w)
     }
@@ -810,7 +850,9 @@ internal class KeyboardEngine(
             if (clean.isEmpty()) continue
             val lower = clean.lowercase()
             if (!w.decoder.model.neverSuggest.blocks(lower, false, -1)) {
-                p.record(lang, prev1, clean, beforePrevious = prev2, sentenceStart = starts)
+                // An exclusively English word is learned in the English bucket, not the primary's.
+                val wordLang = if (w.secondary != null && w.isExclusiveSecondary(clean)) "en" else lang
+                p.record(wordLang, prev1, clean, beforePrevious = prev2, sentenceStart = starts)
             }
             prev2 = prev1
             prev1 = lower
@@ -853,6 +895,7 @@ internal class KeyboardEngine(
         val layout = layoutLanguage()
         val language = typing ?: layout.layoutCode
         val standIn = typing == null
+        confidence?.attach(language)
         literalLayout = typing == null && !layout.hasModel
         val active = word
         if (active != null && active.decoder.model.language != language) repair.resetForLanguage()
@@ -876,8 +919,12 @@ internal class KeyboardEngine(
                         it.personalLanguage = phrases
                         it.neuralLanguage = if (standIn) null else neuralLanguage(language)
                         it.repairMemory = repair
-                        it.userBlocked = { candidate -> userBlocked(language, candidate) }
+                        it.userBlocked = { candidate ->
+                            userBlocked(language, candidate) ||
+                                (feedback.bilingualEnglish && language != "en" && userBlocked("en", candidate))
+                        }
                         it.secondary = secondaryDecoder(language, standIn)
+                        it.bilingualConfidence = confidence
                     }
             } catch (_: java.io.IOException) { null } // The editor can still type if its assets cannot be read.
         } else null
@@ -1200,6 +1247,7 @@ internal class KeyboardEngine(
      * never corrected — and the app takes the key as its own. */
     fun hardwareFinish() {
         if (!composing) return
+        word?.token?.takeIf { it.isNotEmpty() }?.let { noteBilingual(word, it, BilingualMode.SPACE) }
         resetTyping(); clearSpaces(); showStrip(emptyList())
     }
 
@@ -1350,6 +1398,7 @@ internal class KeyboardEngine(
                 if (kind == Suggestion.Kind.Next) { Usage.nextPicked(); nextPending = false }
             }
             recordPhrase(w, if (old.isNotEmpty()) b.dropLast(old.length) else b, committed)
+            noteBilingual(w, committed, BilingualMode.PICK)
             // Looser fast taps: a correction picked for a fast word says its taps strayed further than they were read.
             if (old.isNotEmpty()) tuner?.picked(old, text, w.speed)
             resetTyping()
@@ -1507,13 +1556,14 @@ internal class KeyboardEngine(
                     cancelChip()
                     if (fix.replacement != fix.original || fix.revised != null) {
                         undo = Undo(lang, undoOriginal(fix), fix.replacement, speed, revised = fix.revised,
-                            usageId = usageFix(fix, b, lang))
+                            usageId = usageFix(fix, b, lang), confidenceBefore = bilingualSnapshot())
                         recordEdit(fix.original, fix.replacement + " ")
                     } else if (selStart >= 0) {
                         recordTypingInsertion(" ", newGroup = false, cursorBefore = selStart - 1, cursorAfter = selStart)
                     }
                     if (expectedCaret >= 0) recordExpectedCaret(expectedCaret + fix.replacement.length + 1 - fix.original.length)
                     recordPhrase(w, b.dropLast(fix.original.length.coerceAtMost(b.length)), fix.replacement)
+                    noteBilingual(w, fix.replacement, BilingualMode.SPACE)
                     teachEnd(b, fix); w.reset()
                     afterSpace(now, advanceBefore(b, fix.original.length, fix.replacement + " "))
                     if (feedback.marksTakeFixSpace) fixedAnchor = spaceAnchor
@@ -1524,6 +1574,7 @@ internal class KeyboardEngine(
         }
         if (w != null && w.token.isNotEmpty() && b.endsWith(w.token)) {
             recordPhrase(w, b.dropLast(w.token.length), w.token)
+            noteBilingual(w, w.token, BilingualMode.SPACE)
         }
         val cursorBefore = minOf(selStart, selEnd)
         teachEnd(b); learnKept(b)
@@ -1654,6 +1705,7 @@ internal class KeyboardEngine(
                             if (id > 0) Usage.fixKept(id)
                         }
                         teachEnd(text, fix)
+                        noteBilingual(w, fix.replacement, BilingualMode.SPACE)
                         return
                     }
                     val trailing = if (addSpace) "$value " else value
@@ -1663,8 +1715,9 @@ internal class KeyboardEngine(
                         teachEnd(text, fix)
                         w.reset()
                         undo = Undo(lang, undoOriginal(fix), fix.replacement, speed, trailing = trailing,
-                            revised = fix.revised, usageId = usageFix(fix, text, lang))
+                            revised = fix.revised, usageId = usageFix(fix, text, lang), confidenceBefore = bilingualSnapshot())
                         recordEdit(fix.original, fix.replacement + trailing)
+                        noteBilingual(w, fix.replacement, BilingualMode.SPACE)
                         if (caretBase >= 0) recordExpectedCaret(caretBase + fix.replacement.length + trailing.length - fix.original.length)
                         val after = advanceBefore(text, fix.original.length, fix.replacement + trailing)
                         if (addSpace) autoSpaceAnchor = after
@@ -1684,6 +1737,7 @@ internal class KeyboardEngine(
         val newGroup = w == null || w.token.isEmpty()
         val selected = if (hasSelection()) target.selected().orEmpty() else ""
         val cursorBefore = minOf(selStart, selEnd)
+        if (w != null && w.token.isNotEmpty()) noteBilingual(w, w.token, BilingualMode.SPACE)
         resetTyping()
         val inserted = if (addSpace) "$value " else value
         val ok = commitToTarget(inserted)
@@ -2123,6 +2177,7 @@ internal class KeyboardEngine(
     private fun revert(last: Undo, byDelete: Boolean): Boolean {
         val b = before()
         if (!endsWith(last.committed) || !replace(last.committed, last.original)) return false
+        restoreBilingual(last.confidenceBefore)
         if (last.usageId > 0) Usage.fixUndone(last.usageId, byDelete)
         last.revised?.let { repair.undone(last.language, it.first, it.second) }
         // The word before's repair is undone on its own; a two-word correction teaches the pair.
@@ -2135,6 +2190,7 @@ internal class KeyboardEngine(
         // Looser fast taps: an undone correction of a fast word says its taps were read too loosely.
         tuner?.undone(wrong, right, last.speed)
         val typed = last.original.substringAfterLast(' ')
+        noteBilingual(word, typed, BilingualMode.SPACE)
         val after = advanceBefore(b, last.committed.length, last.original)
         prefix = after.dropLast(typed.length).takeLast(40); word?.restored(typed, prefix)
         // Labs › Keyboard › Learn new words: kept only once the word ends unchanged ([learnKept]); one of two words a
@@ -2209,16 +2265,18 @@ internal class KeyboardEngine(
         val swipeText = if (SwipeText.needsSpace(b)) "$b " else b
         val ctxWords = NeuralContext.words(swipeText)
         val swipeSecondary = if (feedback.bilingualEnglish && feedback.bilingualSwipe) w.secondary else null
+        val prevWord = TypingWord.previousWord(swipeText).takeIf { it.isNotEmpty() }
         val reader = w.decoder.swipe.also {
             it.prepare(feedback.suggestSwearWords, swipeSecondary, w.neuralLanguage, w.personalLanguage,
-                feedback.lenientSwipe) { candidate ->
-                userBlocked(w.decoder.model.language, candidate)
+                feedback.lenientSwipe, bilingualPenalties = swipeSecondary?.let { w.penaltiesFor(prevWord) }) { candidate ->
+                userBlocked(w.decoder.model.language, candidate) ||
+                    (feedback.bilingualEnglish && w.decoder.model.language != "en" && userBlocked("en", candidate))
             }
         }
         swiping = true
         swipeUsageId = if (usageAllowed) Usage.swipeStarted() else 0
         showStrip(emptyList())
-        return SwipeContext(reader, TypingWord.previousWord(swipeText).takeIf { it.isNotEmpty() }, ctxWords)
+        return SwipeContext(reader, prevWord, ctxWords)
     }
 
     /** The swipe under way reads as [readings] so far, best first: the strip shows the first, as it would go in. */
@@ -2256,11 +2314,13 @@ internal class KeyboardEngine(
         clearSpaces(); resetTyping()
         if (!commitToTarget(inserted)) return
         recordEdit("", inserted)
+        val confBefore = bilingualSnapshot()
         recordPhrase(w, b, text)
+        noteBilingual(w, text, BilingualMode.SWIPE)
         val usageId = swipeUsageId
         if (usageAllowed) Usage.swipeCompleted(usageId, ordered, text, TypingWord.previousWord(b).takeIf { it.isNotEmpty() },
             ms, w.decoder.model.language, usageField, path, points)
-        swiped = Swiped(text, alternatives, usageId); takenBack = null
+        swiped = Swiped(text, alternatives, usageId, confBefore); takenBack = null
         swipeUsageId = 0
         swipeAnchor = advanceBefore(b, 0, inserted)
         val prefix = if (space) "$b " else b
@@ -2332,6 +2392,7 @@ internal class KeyboardEngine(
             val b = before()
             if (!sameAnchor(back.second, b) || !commitToTarget(text)) { forgetSwipe(); return false }
             takenBack = null
+            noteBilingual(word, text, BilingualMode.PICK)
             swiped = Swiped(text, emptyList()); swipeAnchor = advanceBefore(b, 0, text)
             showStrip(emptyList()); inputDone(); return true
         }
@@ -2340,8 +2401,10 @@ internal class KeyboardEngine(
         val b = before()
         if (!sameAnchor(swipeAnchor, b) || !replace(s.word, text)) { forgetSwipe(); return false }
         if (usageAllowed && s.usageId > 0) Usage.swipeOutcome(s.usageId, SwipeOutcome.Alternative, s.alternatives.indexOf(text) + 1)
+        restoreBilingual(s.confidenceBefore)
+        noteBilingual(word, text, BilingualMode.PICK)
         val alternatives = (listOf(s.word) + s.alternatives.filter { it != text }).take(3)
-        swiped = Swiped(text, alternatives); swipeAnchor = advanceBefore(b, s.word.length, text)
+        swiped = Swiped(text, alternatives, confidenceBefore = s.confidenceBefore); swipeAnchor = advanceBefore(b, s.word.length, text)
         showStrip(alternatives.map { Suggestion(it, Suggestion.Kind.Word) })
         return true
     }
@@ -2353,6 +2416,7 @@ internal class KeyboardEngine(
         val s = swiped ?: return false
         val b = before()
         if (!SwipeText.takesBack(b, swipeAnchor, s.word, feedback.swipeDeleteLetters) || !replace(s.word, "")) return false
+        restoreBilingual(s.confidenceBefore)
         if (usageAllowed && s.usageId > 0) Usage.swipeOutcome(s.usageId, SwipeOutcome.Deleted)
         adaptive?.forget()
         if (dictated != null) offerUndo(null)

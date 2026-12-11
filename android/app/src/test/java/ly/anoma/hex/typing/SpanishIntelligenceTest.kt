@@ -182,6 +182,25 @@ class SpanishIntelligenceTest {
         assertTrue(w.type(grid, "realmen").replacement() != "real men")
         // After an English word the switch penalty drops, so English completions compete on cost alone.
         assertTrue(w.type(grid, "meeti", before = "the ").strip().any { it.text == "meeting" })
+        // Spanish grammar fixes do not fire in an English context: "menu" stays "menu" after "the",
+        // and "meeti" is not Spanish-corrected away from the English reading.
+        assertNull(w.type(grid, "menu", before = "the ").replacement())
+        assertNotEquals("metí", w.type(grid, "meeti", before = "the ").replacement())
+        // Next words after an English word are English, not Spanish starters.
+        val afterThe = w.type(grid, "the", before = "").predictions("the ")
+        assertTrue(afterThe.none { it in setOf("yo", "el", "la", "de", "que") })
+        // Three English-only commits make the context strongly secondary: a listed Spanish spelling
+        // ("album") is then vetoed rather than accent-fixed, until Spanish words take the margin back.
+        val conf = BilingualConfidence(monotonicMs = { 0L }, wallMs = { 0L }).apply { attach("es") }
+        val strong = TypingWord(SpatialDecoder(esModel), spatial = true).apply {
+            secondary = SpatialDecoder(enModel)
+            bilingualConfidence = conf
+        }
+        repeat(3) { strong.noteBilingualCommit("meeting", BilingualMode.SPACE) }
+        assertTrue(strong.stronglySecondary)
+        assertNull(strong.type(grid, "album", before = "the meeting is ").replacement())
+        repeat(2) { strong.noteBilingualCommit("gracias", BilingualMode.SPACE) }
+        assertFalse(strong.stronglySecondary)
     }
 
     @Test fun bilingualEnglishSwipeAlongsideSpanish() {

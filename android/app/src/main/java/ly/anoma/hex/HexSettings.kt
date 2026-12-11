@@ -64,6 +64,7 @@ import ly.anoma.hex.speech.*
 import ly.anoma.hex.typing.AdaptiveTouchModel
 import ly.anoma.hex.typing.AdaptiveTouchStore
 import ly.anoma.hex.typing.PersonalLanguageStore
+import ly.anoma.hex.typing.BilingualConfidenceStore
 import ly.anoma.hex.typing.OwnProfile
 import ly.anoma.hex.typing.RememberedEmailStore
 import ly.anoma.hex.typing.UserBlockedWords
@@ -733,6 +734,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                             Action(stringResource(R.string.learn_fixes_delete_action)) {
                                                 fixStore.clear(); AdaptiveTouchStore.clear(context); typing.forgetFastTapsGain()
                                                 PersonalLanguageStore.clear(context); UserBlockedWords.clear(context)
+                                                BilingualConfidenceStore.clear(context)
                                                 forgetting = false
                                             }
                                         }

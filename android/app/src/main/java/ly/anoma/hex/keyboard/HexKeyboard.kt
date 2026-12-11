@@ -64,6 +64,7 @@ import ly.anoma.hex.speech.keepAwake
 import ly.anoma.hex.speech.swipeUnreadableIn
 import ly.anoma.hex.speech.typingLayout
 import ly.anoma.hex.typing.AdaptiveTouchStore
+import ly.anoma.hex.typing.BilingualConfidenceStore
 import ly.anoma.hex.typing.ContactNames
 import ly.anoma.hex.typing.OwnProfile
 import ly.anoma.hex.typing.FastTaps
@@ -206,6 +207,7 @@ class HexKeyboard : InputMethodService() {
             },
             userBlocked = { lang, word -> UserBlockedWords.isBlocked(lang, word) },
             onBlockWord = { lang, word -> UserBlockedWords.block(this, lang, word) },
+            bilingualConfidence = { if (feedback.bilingualEnglish) BilingualConfidenceStore.get(this) else null },
             rememberedEmails = {
                 val stored = RememberedEmailStore.get(this)
                 stored + OwnProfile.emails().filterNot { own ->
@@ -929,7 +931,9 @@ class HexKeyboard : InputMethodService() {
         bar?.removeCallbacks(pendingLeave)
         viewing = false; watchClipboard()
         taken.clear()
-        clearInline(); view?.reset(); view?.cancelGestures(); engine.leave(); Usage.endSession(); nextEnglish = null
+        clearInline(); view?.reset(); view?.cancelGestures(); engine.leave()
+        if (feedback.bilingualEnglish) BilingualConfidenceStore.save(this, engine.bilingualPersistSnapshot())
+        Usage.endSession(); nextEnglish = null
         if (fieldGone) capture.leave() else finishSpeech()
         if (kept?.offered == true) { dropKept(); view?.notice(null) }
     }

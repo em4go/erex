@@ -640,6 +640,8 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
         get() = decoder.parameters
         set(value) { decoder.parameters = value }
     @Volatile private var secondary: SwipeReader? = null
+    /** The confidence penalties snapshotted for this swipe (preview and final decode must agree). */
+    @Volatile private var bilingualPenalties: BilingualPenalties? = null
     @Volatile private var neural: NeuralLanguageModel? = null
     @Volatile private var personalLm: PersonalLanguageModel? = null
     @Volatile private var blockedWord: ((String) -> Boolean)? = null
@@ -654,8 +656,10 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
         neuralLm: NeuralLanguageModel? = null,
         personalLanguage: PersonalLanguageModel? = null,
         lenient: Boolean = false,
+        bilingualPenalties: BilingualPenalties? = null,
         blocked: ((String) -> Boolean)? = null,
     ) {
+        this.bilingualPenalties = bilingualPenalties
         decoder.swears = swears
         decoder.parameters = if (lenient) SwipeDecoder.Parameters.Lenient else SwipeDecoder.Parameters()
         blockedWord = blocked
@@ -691,9 +695,11 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
         val prevInSecondaryOnly = prev != null &&
             (sec.model.index(prev) >= 0 || sec.model.known(prev)) &&
             model.index(prev) < 0 && !model.known(prev) && (spatial.personal?.index(prev) ?: -1) < 0
-        val penalty = if (prevInSecondaryOnly) BILINGUAL_CONTINUATION_PENALTY else BILINGUAL_PENALTY
+        val snap = bilingualPenalties
+        val (primPenalty, penalty) = if (snap != null) snap.primary to snap.secondary
+            else 0.0 to if (prevInSecondaryOnly) BILINGUAL_CONTINUATION_PENALTY else BILINGUAL_PENALTY
         val best = LinkedHashMap<String, SwipeDecoder.Candidate>(primary.candidates.size + extra.candidates.size)
-        for (c in primary.candidates) best[c.text.lowercase()] = c
+        for (c in primary.candidates) best[c.text.lowercase()] = SwipeDecoder.Candidate(c.text, c.cost + primPenalty)
         for (c in extra.candidates) {
             val penalized = SwipeDecoder.Candidate(c.text, c.cost + penalty)
             val key = c.text.lowercase()
@@ -717,7 +723,7 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
             if (text != text.lowercase() || text.length < 2 || (model.capitals?.percent(text) ?: -1) < 95) return false
             if (spatial.personal?.owns(text) == true) return false
             val i = model.index(text)
-            if (i < 0 && sec != null && sec.model.index(text) >= 0) return false
+            if (i < 0 && sec != null && (sec.model.index(text) >= 0 || sec.model.known(text))) return false
             return i < 0 || model.unigramCost(i) > COMMON_NAME_COST
         }
         val activeNeural = neural
@@ -735,11 +741,17 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
         val personalNext = if (reRank && activePersonal != null && prev1 != null) {
             activePersonal.nextWords(model.language, prev1, 3, prev2).map { it.lowercase() }.toSet()
         } else emptySet()
+        // In an English context the primary neural model and Spanish prior have nothing to say: applying
+        // their deltas to English candidates (or Spanish ones boosted by an English sentence) is noise.
+        val prev1Lower = prev1?.lowercase()
+        val englishContext = sec != null && prev1Lower != null &&
+            (sec.model.index(prev1Lower) >= 0 || sec.model.known(prev1Lower)) &&
+            model.index(prev1Lower) < 0 && !model.known(prev1Lower)
         fun contextDelta(idx: Int, text: String): Double {
             if (!reRank) return 0.0
             val lower = text.lowercase()
             var delta = 0.0
-            if (neuralScores != null) {
+            if (neuralScores != null && !englishContext) {
                 val lp = neuralScores[idx]
                 if (lp.isFinite()) {
                     val hextmLm = model.cost(lower, prev1)
@@ -750,7 +762,7 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
                     }
                 }
             }
-            if (model.language == "es" && prev1 != null) {
+            if (model.language == "es" && prev1 != null && !englishContext) {
                 delta += (0.5 * ContextWords.spanishPrior(lower, prev1)).coerceIn(-2.0, 2.0)
             }
             if (lower in personalNext) delta -= 1.2

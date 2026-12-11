@@ -119,6 +119,9 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     /** Labs › Keyboard › Bilingual English: secondary English decoder active alongside a non-English layout so
      * English words stay uncorrected and get English fixes/completions. */
     var secondary: SpatialDecoder? = null
+    /** Labs › Keyboard › Bilingual English: the shared language confidence (owned by the engine, which lives
+     * for the IME process; this word is recreated per field). */
+    var bilingualConfidence: BilingualConfidence? = null
     /** Words the user long-pressed in the suggestion strip to never suggest again. */
     var userBlocked: (String) -> Boolean = { false }
     /** How fast the word's taps came on average (0…1), while Looser fast taps is on; 0 without taps. */
@@ -154,7 +157,25 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     fun predictions(before: String, capitalize: Boolean? = null): List<String> {
         if (standIn) return emptyList()
         val text = if (endsBareWord(before)) "$before " else before
+        // After an exclusively English word, the next words are English (starters at a sentence break,
+        // continuations mid-sentence, the learned English phrases): a Spanish strip after "the " is wrong.
+        val sec = secondary
+        val (predPrev2, predPrev1) = previousTwoWords(text)
+        val englishPred = sec != null && predPrev1 != null && !primaryKnows(predPrev1) && knowsSecondary(predPrev1)
         val words = when {
+            englishPred -> {
+                val secModel = sec!!.model
+                val secPrev = secModel.context(predPrev1.orEmpty())
+                val learnedEn = personalLanguage?.nextWords("en", predPrev1, 3, predPrev2).orEmpty()
+                val startersEn = if (startsSentence(text))
+                    personalLanguage?.sentenceStarters("en", 3).orEmpty() + sentenceStarters["en"].orEmpty()
+                else emptyList()
+                val nextEn = if (secPrev >= 0) secModel.nextWords(secPrev, suggestSwearWords, fill = false) else emptyList()
+                (startersEn + learnedEn + nextEn + commonWords["en"].orEmpty()).filter {
+                    it.lowercase() != predPrev1 && !secModel.neverSuggest.blocks(it.lowercase(), suggestSwearWords, secPrev) &&
+                        !userBlocked(it.lowercase())
+                }.map { secShown(it) }
+            }
             startsSentence(text) -> {
                 val learnedStarters = personalLanguage?.sentenceStarters(model.language, 3).orEmpty()
                 (learnedStarters + sentenceStarters[model.language].orEmpty()).filter {
@@ -281,20 +302,44 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         // likelier what you mean than a reading's runner-up ("zor" offers "Zorbex" beside the fix "or").
         val personalCompletions = decoder.personal?.completions(lookup(token)).orEmpty()
         if (token.length >= 2) personalCompletions.firstOrNull()?.let { add(yours(it)) }
-        val learnedCompletions = if (!standIn && token.length in 1..5)
+        // A prefix the primary model does not know at all: the secondary's likeliest completion comes
+        // first, before the primary readings fill the strip — otherwise an English word being typed
+        // ("meeti") never surfaces its completion ("meeting").
+        if (!standIn && secondary != null && token.length >= 3 && model.index(lower) < 0 && !model.known(lower)) {
+            val sec = secondary!!
+            val secPrev = previousText?.let { sec.model.index(lookup(it)) } ?: -1
+            sec.model.completions(lower, suggestSwearWords, secPrev).firstOrNull()
+                ?.let { add(matchCase(token, secShown(sec.model.text(it)))) }
+        }
+        val learnedCompletions = if (!standIn && !stronglySecondary && token.length in 1..5)
             personalLanguage?.completions(model.language, lower, previousText, 2, beforePreviousText).orEmpty().map(::shown)
         else emptyList()
         if (fix == null) learnedCompletions.firstOrNull { s -> pool.none { it.equals(s, ignoreCase = true) } }?.let(::add)
         val neural = neuralLanguage?.takeIf { it.language == model.language }
-        val neuralCompletions = if (!standIn && neural != null && token.length in 1..4)
+        val neuralCompletions = if (!standIn && !stronglySecondary && neural != null && token.length in 1..4)
             neural.predict(NeuralContext.words(before), lower, 3).map(::shown)
         else emptyList()
         if (fix == null) neuralCompletions.firstOrNull { s -> pool.none { it.equals(s, ignoreCase = true) } }?.let(::add)
-        val short = if (!standIn && token.length <= 3) model.completionsAfter(lower, previous, suggestSwearWords).map { shown(model.text(it)) } else emptyList()
+        val short = if (!standIn && !stronglySecondary && token.length <= 3) model.completionsAfter(lower, previous, suggestSwearWords).map { shown(model.text(it)) } else emptyList()
         if (fix == null) short.firstOrNull { s -> pool.none { it.equals(s, ignoreCase = true) } }?.let(::add)
         val readings = nearWords && !standIn && spatial && token.length >= 2 && !protected()
         fun reading(text: String) = if (decoder.personal?.owns(text) == true) yours(text) else shown(text)
-        if (readings && token.length >= 3) for (r in decision().readings) add(reading(r.text))
+        if (readings && token.length >= 3) {
+            val secForReadings = secondary
+            if (secForReadings == null) {
+                for (r in decision().readings) add(reading(r.text))
+            } else {
+                // Both languages' tap readings in one cost-sorted list, secondary carrying the switch
+                // penalty — an English reading ("working" for taps "wroking") no prefix completion reaches.
+                val pen = penaltiesFor(previousText)
+                val scoredReadings = ArrayList<Pair<Double, String>>()
+                for (r in decision().readings) scoredReadings.add((r.cost + pen.primary) to reading(r.text))
+                secondaryDecision(secForReadings)?.readings?.forEach {
+                    scoredReadings.add((it.cost + pen.secondary) to matchCase(token, secShown(it.text)))
+                }
+                for ((_, text) in scoredReadings.sortedBy { it.first }) add(text)
+            }
+        }
         for (s in learnedCompletions) add(s)
         for (s in neuralCompletions) add(s)
         for (s in short) add(s)
@@ -310,13 +355,13 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
                 // position or filling spare slots. A known primary word's own completions (cheaper, no
                 // penalty) outrank the secondary's; an English word typed in a Spanish layout still enters
                 // when its cost genuinely wins.
+                val pen = penaltiesFor(previousText)
                 val scored = ArrayList<Pair<Double, String>>()
                 for (w in model.completions(lower, suggestSwearWords, previous))
-                    scored.add(model.languageCost(previous, w) to shown(model.text(w)))
+                    scored.add(model.languageCost(previous, w) + pen.primary to shown(model.text(w)))
                 val secPrev = previousText?.let { sec.model.index(lookup(it)) } ?: -1
-                val penalty = secondaryPenalty()
                 for (w in sec.model.completions(lower, suggestSwearWords, secPrev))
-                    scored.add(sec.model.languageCost(secPrev, w) + penalty to matchCase(token, secShown(sec.model.text(w))))
+                    scored.add(sec.model.languageCost(secPrev, w) + pen.secondary to matchCase(token, secShown(sec.model.text(w))))
                 for ((_, text) in scored.sortedBy { it.first }) add(text)
             }
         }
@@ -429,7 +474,19 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     // [token] is the word right before the cursor, or null; [rest] is the text before it.
     private fun likelierKey(token: String?, rest: String, hit: Char, near: Map<Char, Double>,
                             keys: Collection<Char>): Char {
-        val continuations = model.continuations(lookup((token ?: "").lowercase())) ?: return hit
+        var continuations = model.continuations(lookup((token ?: "").lowercase()))
+        if (continuations == null) {
+            // No primary continuation for this prefix: the secondary's masses, remapped by letter onto
+            // this model's codes, still say which neighbour the touch likely meant.
+            val sec = secondary ?: return hit
+            val secCont = sec.model.continuations(lookup((token ?: "").lowercase())) ?: return hit
+            val remapped = DoubleArray(model.alphabet + 1)
+            for (code in 1 until secCont.size) if (secCont[code] > 0) {
+                val pc = model.code(sec.model.character(code).lowercaseChar())
+                if (pc > 0) remapped[pc] += secCont[code]
+            }
+            continuations = remapped
+        }
         val keyed = keys.mapTo(HashSet()) { model.code(it.lowercaseChar()) }
         val mass = DoubleArray(continuations.size)
         for (code in 1 until continuations.size) if (continuations[code] > 0)
@@ -500,8 +557,12 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         personal?.index(lookup(token))?.takeIf { it >= 0 }?.let { return yours(personal.text(it)).takeIf { s -> s != token } }
         val lower = lookup(token.lowercase(Locale.ROOT))
         val allCaps = token.length >= 2 && token.all { it.isUpperCase() }
+        // English context (previous word exclusively English, or this word known only in English): the
+        // primary language's grammar and accent fixes must not fire on an English sentence.
+        val engCtx = englishContext(lower)
+        val strongSec = stronglySecondary
         if (literalOnly) {
-            if (!allCaps && model.language == "es" && lower == "tí" && !blocked(token)) {
+            if (!allCaps && !engCtx && model.language == "es" && lower == "tí" && !blocked(token)) {
                 return spanishFixes["tí"]?.takeUnless(::blocked)?.let(::cased)
             }
             // A held accent is an explicit spelling, not a reason to lose the name's capital:
@@ -512,14 +573,20 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         if (token.drop(1).any { it.isUpperCase() } && !allCaps) return null
         if (model.language == "en" && lower in shorthand) return null
         if (model.language == "es" && lower in spanishShorthand) return null
-        if (model.language == "es" && !allCaps) {
+        if (model.language == "es" && !allCaps && !engCtx) {
             SpanishGrammar.fixCurrent(token, before, ending, model)?.takeUnless(::blocked)?.let { return it }
         }
         // A Portuguese verb after a word that says a verb follows stays the verb ("ela pratica", not "prática").
-        if (ContextWords.keepsVerb(model.language, lower, previousText)) return null
-        // A word the same letters spell with an apostrophe or an accent, or one that sounds alike,
-        // chosen by the word before when it says so clearly ("yes id" -> "yes I'd", "the id" stays).
-        if (!allCaps && '\'' !in token && '\u2019' !in token) ContextWords.choice(
+        if (!engCtx && ContextWords.keepsVerb(model.language, lower, previousText)) return null
+        // In an English context, English's own context words decide ("its" after "the" -> "it's");
+        // otherwise the primary language's choice stands ("yes id" -> "yes I'd", "the id" stays).
+        val secNow = secondary
+        if (!allCaps && '\'' !in token && '\u2019' !in token && engCtx && secNow != null) {
+            ContextWords.choice(
+                secNow.model, token, previousText, null, sentenceStart,
+            )?.takeUnless(::blocked)?.let { return cased(it) }
+        }
+        if (!allCaps && '\'' !in token && '\u2019' !in token && !engCtx) ContextWords.choice(
             model, token, previousText, null, sentenceStart,
             neural = neuralLanguage, sentenceContext = NeuralContext.words(before),
         )?.takeUnless(::blocked)?.let { return capitalised(it) ?: it }
@@ -528,7 +595,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
                 if (token.length >= 3) it.uppercase(Locale.ROOT) else null
             } else cased(it) }
         }
-        if (model.language == "es") {
+        if (model.language == "es" && !engCtx) {
             spanishFixes[lower]?.takeUnless(::blocked)?.let { return if (allCaps) {
                 if (token.length >= 3) it.uppercase(Locale.ROOT) else null
             } else capitalised(it) ?: cased(it) }
@@ -546,14 +613,13 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         val sec = secondary
         val primaryKnown = model.index(lower) >= 0
         if (sec != null && !primaryKnown) {
-            if (lower.length >= 3) {
-                englishFixes[lower]?.takeUnless(::blocked)?.let { return if (allCaps) {
-                    it.uppercase(Locale.ROOT)
-                } else cased(it) }
-            }
-            // English recognition vetoes the primary spatial reading only when the primary model does not
-            // list the word either: a word known in both languages is arbitrated by cost below.
-            if (knowsSecondary(lower) && !model.known(lower)) {
+            englishFixes[lower]?.takeUnless(::blocked)?.let { return if (allCaps) {
+                if (token.length >= 3) it.uppercase(Locale.ROOT) else null
+            } else cased(it) }
+            // English recognition vetoes the primary spatial reading when the primary model does not list
+            // the word either — or when recent words are strongly English: a word known in both languages
+            // is otherwise arbitrated by cost below.
+            if (knowsSecondary(lower) && (!model.known(lower) || strongSec)) {
                 if (allCaps) return null
                 sec.model.spellings?.of(lower)?.let { return it.takeIf { s -> s != token } }
                 return null
@@ -567,21 +633,25 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         // A name, day or place typed in lowercase takes its capital ("mary" -> "Mary", "paros" -> "Paris"),
         // a German noun takes its capital ("haus" -> "Haus"), English "i'm"/"i'll" take "I", and a word with
         // a spelling of its own takes it ("github" -> "GitHub", "Chatgpt" -> "ChatGPT").
-        val primaryFix = decision().replace?.takeUnless(::blocked)
-            ?: if (model.language == "es" && !primaryKnown && !model.known(lower)) spanishSmartSplit(lower)?.takeUnless(::blocked) else null
-        // The secondary spatial reading fixes only a word the primary model does not know at all: a listed
-        // spelling here ("realmen") is a word of this language, however rare, and English readings of its
-        // taps ("real men") must not replace it. The fixed English corrections above still apply. Within
-        // that, the English reading must also beat the primary's best reading on cost, switch penalty
-        // included: both decoders score the same taps in comparable nats, as the swipe merge assumes.
-        if (primaryFix == null && sec != null && !primaryKnown && !model.known(lower)) {
+        val primDec = decision()
+        // In an English context a primary spatial reading of a word the primary does not know never
+        // corrects on space (it stays a strip candidate): "meeti" after "the" must not become "metí".
+        val primaryFix = (if (engCtx && !primaryKnows(lower)) null else primDec.replace?.takeUnless(::blocked))
+            ?: if (model.language == "es" && !primaryKnown && !model.known(lower) && !strongSec && !engCtx) spanishSmartSplit(lower)?.takeUnless(::blocked) else null
+        // The secondary spatial reading competes on cost, switch penalties included (both decoders score
+        // the same taps in comparable nats, as the swipe merge assumes): it wins only by beating the
+        // primary reading that produced the primary fix. A listed primary spelling ("realmen") keeps its
+        // protection outside an English context; the fixed English corrections above still apply.
+        if (sec != null && !primaryKnown) {
             val secDec = secondaryDecision(sec)
             val secFix = secDec?.replace?.takeUnless(::blocked)
-            if (secFix != null && secDec != null) {
-                val primBest = decision().readings.firstOrNull()?.cost ?: Double.POSITIVE_INFINITY
+            if (secFix != null && secDec != null && (!model.known(lower) || engCtx)) {
+                val primBest = primDec.readings.firstOrNull { primaryFix != null && it.text.equals(primaryFix, ignoreCase = true) }?.cost
+                    ?: primDec.readings.firstOrNull()?.cost ?: Double.POSITIVE_INFINITY
                 val secCost = secDec.readings.firstOrNull { it.text.equals(secFix, ignoreCase = true) }?.cost
                     ?: secDec.readings.firstOrNull()?.cost ?: Double.POSITIVE_INFINITY
-                if (secCost + secondaryPenalty() < primBest) return cased(secFix)
+                val pen = penaltiesFor(previousText)
+                if (secCost + pen.secondary < primBest + pen.primary) return cased(secFix)
             }
         }
         val fix = primaryFix?.let { if (decoder.personal?.owns(it) == true) yours(it) else cased(it) } ?: return capitalised(token)
@@ -644,8 +714,26 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
      * it — a name or a brand with its own spelling, a capital typed kept — or null to leave it exactly as typed. */
     private fun spellingFix(): String? {
         physicalFix?.let { if (it.first == token) return it.second }
-        val now = HardwareFixes.fix(model, decoder.personal, lookup(token.lowercase(Locale.ROOT)), previousText,
-            suggestSwearWords) { blocked(it) }?.let { capitalised(it) ?: cased(it) }
+        val lower = lookup(token.lowercase(Locale.ROOT))
+        val prim = HardwareFixes.fixScored(model, decoder.personal, lower, previousText,
+            suggestSwearWords) { blocked(it) }
+        val sec = secondary
+        val now = if (sec == null) prim?.let { capitalised(it.first) ?: cased(it.first) }
+        else {
+            // Both languages' one-edit candidates compete on cost (switch penalty included): an English
+            // fragment typed on a Spanish layout is fixed in English, not into the nearest Spanish word.
+            val secFix = HardwareFixes.fixScored(sec.model, sec.personal, lower, previousText,
+                suggestSwearWords) { blocked(it) }
+            val pen = penaltiesFor(previousText)
+            when {
+                prim != null && secFix != null ->
+                    if (secFix.second + pen.secondary < prim.second + pen.primary) secShown(secFix.first)
+                    else capitalised(prim.first) ?: cased(prim.first)
+                secFix != null -> secShown(secFix.first)
+                prim != null -> capitalised(prim.first) ?: cased(prim.first)
+                else -> null
+            }
+        }
         physicalFix = token to now
         return now
     }
@@ -662,11 +750,11 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         val lower = reading.lowercase(Locale.ROOT)
         modelCased(lower, previous, allowDeterminer = true)?.let { return it }
         val sec = secondary?.model
-        if (sec != null && model.index(lower) < 0) {
+        if (sec != null) {
             if (sec.language == "en" && lower.startsWith("i'")) return "I" + lower.drop(1)
-            sec.spellings?.of(lower)?.let { return it }
             val share = sec.capitals?.percent(lower) ?: -1
-            if (share >= 95 && lower.length >= 2) {
+            if (model.index(lower) < 0 || share >= 95) sec.spellings?.of(lower)?.let { return it }
+            if ((model.index(lower) < 0 || share >= 95) && share >= 95 && lower.length >= 2) {
                 val first = lower.first().uppercase(Locale.ROOT)
                 if (first.length == 1) return first + lower.drop(1)
             }
@@ -726,6 +814,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
             val now = fix ?: token
             // Retroactive merge of accidentally split Spanish words (e.g. "tam bien" -> "también").
             val joinedSpan = if (fix == null && model.language == "es" && word != null &&
+                !isExclusiveSecondary(word.text) && !isExclusiveSecondary(now) &&
                 repair?.allowed == true && !repair.selection &&
                 before.endsWith("${word.text} ")) {
                 val rest = before.dropLast(word.text.length + 1)
@@ -751,7 +840,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
             else null
             val swipeRevised = if (word == null) repair?.swipe?.let { s ->
                 val rest = before.dropLast((s.word.length + 1).coerceAtMost(before.length))
-                if (rest == s.before)
+                if (rest == s.before && !isExclusiveSecondary(s.word))
                     repairMemory?.reviseSwipe(s, now, repair, decoder, neuralLanguage, suggestSwearWords)
                 else null
             } else null
@@ -799,6 +888,8 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         val key = lookup(text)
         // Typed in capitals, left alone; one capital letter is a sentence's start ("E andato" -> "È andato").
         if (text.length >= 2 && text == text.uppercase() && text != text.lowercase() && !key.startsWith("I'")) return null
+        // An exclusively English word is never revised with Spanish evidence.
+        if (isExclusiveSecondary(key)) return null
         val rest = before.dropLast(text.length + 1)
         val (prev2, prev) = previousTwoWords(rest)
         val nextWord = next.substringBefore(' ')
@@ -830,13 +921,76 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     private fun primaryKnows(word: String): Boolean =
         model.index(word) >= 0 || model.known(word) || (decoder.personal?.index(word) ?: -1) >= 0
 
-    /** The switch penalty a secondary candidate carries (the swipe merge's constants): small when the word
-     * before is exclusively the secondary language's, the layout's usual bias otherwise. */
-    private fun secondaryPenalty(): Double {
-        if (secondary == null) return 0.0
-        val prev = previousText ?: return SwipeReader.BILINGUAL_PENALTY
-        return if (!primaryKnows(prev) && knowsSecondary(prev)) SwipeReader.BILINGUAL_CONTINUATION_PENALTY
-        else SwipeReader.BILINGUAL_PENALTY
+    /** Whether recent committed words are strongly the secondary language's (see [BilingualConfidence]). */
+    val stronglySecondary: Boolean get() = bilingualConfidence?.stronglySecondary() == true
+
+    /** Whether [word] is known only in the secondary language (core, listed, own spelling or personal). */
+    fun isExclusiveSecondary(word: String): Boolean =
+        secondary != null && knowsSecondary(word) && !primaryKnows(lookup(word.lowercase(Locale.ROOT)))
+
+    /** Whether this word sits in an English context: the word before is exclusively English, or the word
+     * itself is known only in English with no primary-known word before it (after "el", "album" is Spanish
+     * and takes its accent). Spanish grammar and accent fixes must not fire in an English context. */
+    private fun englishContext(lower: String): Boolean {
+        if (secondary == null) return false
+        val prev = previousText
+        if (prev != null && primaryKnows(prev)) return false
+        if (prev != null && knowsSecondary(prev)) return true
+        return knowsSecondary(lower) && !primaryKnows(lower)
+    }
+
+    /** The switch penalties for a candidate after [previous] (the word before, lowercase or null): the
+     * shared confidence's split when present, else the legacy binary rule (full bias, halved after an
+     * exclusively secondary previous word). */
+    fun penaltiesFor(previous: String?): BilingualPenalties {
+        if (secondary == null) return BilingualPenalties(0.0, 0.0)
+        val prev = previous?.let { lookup(it.lowercase(Locale.ROOT)) }
+        val cls = when {
+            prev == null -> BilingualPrevClass.OTHER
+            !primaryKnows(prev) && knowsSecondary(prev) -> BilingualPrevClass.SECONDARY_ONLY
+            primaryKnows(prev) && !knowsSecondary(prev) -> BilingualPrevClass.PRIMARY_ONLY
+            else -> BilingualPrevClass.OTHER
+        }
+        bilingualConfidence?.let { return it.penalties(cls) }
+        return BilingualPenalties(
+            primary = 0.0,
+            secondary = if (cls == BilingualPrevClass.SECONDARY_ONLY) SwipeReader.BILINGUAL_CONTINUATION_PENALTY
+            else SwipeReader.BILINGUAL_PENALTY,
+        )
+    }
+
+    /** The switch penalty a secondary candidate carries after the word before this one. */
+    private fun secondaryPenalty(): Double = penaltiesFor(previousText).secondary
+
+    /** Records [committed] as language evidence (see [BilingualConfidence.note]): each word's core
+     * membership in each model decides its delta; protected tokens (all-caps, internal capitals,
+     * one-letter and non-letter tokens) count for nothing. */
+    fun noteBilingualCommit(committed: String, mode: BilingualMode) {
+        val conf = bilingualConfidence ?: return
+        val sec = secondary ?: return
+        for (part in committed.split(' ')) {
+            val clean = part.trim()
+            if (clean.isEmpty()) continue
+            val lower = lookup(clean.lowercase(Locale.ROOT))
+            if (lower.count { it.isLetter() } < 2 || lower.any { !it.isLetter() && it != '\'' }) continue
+            if (clean.any { it.isUpperCase() } &&
+                !(clean.first().isUpperCase() && clean.drop(1).none { it.isUpperCase() })) continue
+            val primCore = model.index(lower) >= 0 || (decoder.personal?.index(lower) ?: -1) >= 0
+            val secCore = sec.model.index(lower) >= 0 || (sec.personal?.index(lower) ?: -1) >= 0
+            val delta = when {
+                secCore && !primCore -> 0.80
+                primCore && !secCore -> -1.10
+                else -> 0.0
+            }
+            conf.note(delta, mode)
+        }
+    }
+
+    /** The confidence snapshot an undo/snapshot restore returns to (null without the lab). */
+    fun bilingualSnapshot(): Double? = bilingualConfidence?.snapshot()
+
+    fun restoreBilingual(value: Double?) {
+        if (value != null) bilingualConfidence?.restore(value)
     }
 
     /** A secondary word as the secondary model writes it: its own spelling ("GitHub") or capital ("Friday"),
@@ -856,14 +1010,16 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     private fun knowsSecondary(spelling: String): Boolean {
         val sec = secondary ?: return false
         val low = lookup(spelling.lowercase(Locale.ROOT))
-        return sec.model.index(low) >= 0 || sec.model.known(low) || low in shorthand
+        return sec.model.index(low) >= 0 || sec.model.known(low) || low in shorthand ||
+            sec.model.spellings?.of(low) != null || (sec.personal?.index(low) ?: -1) >= 0
     }
 
     private fun secondaryDecision(sec: SpatialDecoder): SpatialDecoder.Decision? {
         val grid = pointGrid ?: return null
         if (points.size != token.length) return null
         val secTaps = points.indices.map { i -> sec.score(grid, points[i].x, points[i].y, loosening.getOrElse(i) { 1.0 }) }
-        return sec.decide(lookup(token.lowercase(Locale.ROOT)), secTaps, -1, suggestSwearWords, letterSpaces = false)
+        val secPrev = previousText?.let { sec.model.index(lookup(it)) } ?: -1
+        return sec.decide(lookup(token.lowercase(Locale.ROOT)), secTaps, secPrev, suggestSwearWords, letterSpaces = false)
     }
 
     /** Whether a dictionary has this spelling: the model's words, its spellings list, its shorthand or your own words. */
@@ -885,7 +1041,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         val reach = if (spaceTap != null) decoder.rowCost(grid!!, space!!.x, space.y) else Double.POSITIVE_INFINITY
         val owned = decoder.personal?.owns(text) == true || text.lowercase(Locale.ROOT) in shorthand ||
             (model.language == "es" && text.lowercase(Locale.ROOT) in spanishShorthand) ||
-            userBlocked(text.lowercase(Locale.ROOT))
+            knowsSecondary(text) || userBlocked(text.lowercase(Locale.ROOT))
         val snapshot = if (repair?.allowed == true && result == null && sameLetters && wordTaps != null && !owned) {
             repairMemory?.snapshot(
                 typed = text,
@@ -917,8 +1073,9 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     fun alternativesFor(wordText: String, beforeWord: String): List<String> {
         if (standIn || wordText.length !in 2..MAX_LENGTH) return emptyList()
         val lower = lookup(wordText.lowercase(Locale.ROOT))
+        val exclusiveEn = isExclusiveSecondary(lower)
         val prev = previousWord(beforeWord).takeIf { it.isNotEmpty() }
-        val prevIndex = model.context(prev.orEmpty())
+        val prevIndex = if (exclusiveEn) (secondary?.model?.context(prev.orEmpty()) ?: -1) else model.context(prev.orEmpty())
         val out = ArrayList<String>(Suggestion.SLOTS)
         fun offer(cand: String) {
             if (out.size >= Suggestion.SLOTS) return
@@ -928,18 +1085,19 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
             if (out.any { it == shown }) return
             val low = lookup(cand.lowercase(Locale.ROOT))
             if (userBlocked(low)) return
-            if (model.neverSuggest.blocks(low, suggestSwearWords, prevIndex) &&
+            val ns = if (exclusiveEn) secondary?.model?.neverSuggest else model.neverSuggest
+            if (ns != null && ns.blocks(low, suggestSwearWords, prevIndex) &&
                 decoder.personal?.owns(cand) != true) return
             out.add(shown)
         }
 
-        for (sib in ContextWords.siblings(model.language, lower)) offer(sib)
+        for (sib in ContextWords.siblings(if (exclusiveEn) "en" else model.language, lower)) offer(sib)
 
-        if (model.language == "es") {
+        if (model.language == "es" && !exclusiveEn) {
             spanishFixes[lower]?.let(::offer)
             spanishSplits[lower]?.let(::offer)
             SpanishEnclitics.fix(lower, model)?.let(::offer)
-        } else if (model.language == "en") {
+        } else if (model.language == "en" || exclusiveEn) {
             englishFixes[lower]?.let(::offer)
             suggestOnly[lower]?.let(::offer)
         }
@@ -953,9 +1111,10 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
                 else -> it
             }
         }.joinToString("")
-        if (unaccented != lower && model.index(unaccented) >= 0) offer(unaccented)
+        if (!exclusiveEn && unaccented != lower && model.index(unaccented) >= 0) offer(unaccented)
         val marks = mapOf('a' to "áàâ", 'e' to "éèê", 'i' to "íìî", 'o' to "óòô", 'u' to "úüù", 'n' to "ñ", 'c' to "ç")
         for (i in unaccented.indices) {
+            if (exclusiveEn) continue
             val alts = marks[unaccented[i]] ?: continue
             for (m in alts) {
                 if (model.code(m) == 0) continue

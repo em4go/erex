@@ -29,7 +29,12 @@ internal object HardwareFixes {
      * (the model's spellings are lowercase; casing comes back in [TypingWord]); [before] is the text before it, so the
      * word before can say which of two candidates was meant; [blocked] is a correction turned down before. */
     fun fix(model: TypingModel, personal: PersonalWords?, typed: String, before: String?, swears: Boolean,
-            blocked: (String) -> Boolean = { false }): String? {
+            blocked: (String) -> Boolean = { false }): String? =
+        fixScored(model, personal, typed, before, swears, blocked)?.first
+
+    /** [fix] with its cost, for arbitrating between two languages' candidates on comparable nats. */
+    fun fixScored(model: TypingModel, personal: PersonalWords?, typed: String, before: String?, swears: Boolean,
+            blocked: (String) -> Boolean = { false }): Pair<String, Double>? {
         if (typed.length !in SHORTEST..LONGEST || typed.any { !it.isLetter() }) return null
         // A spelling a dictionary, a list or your own words has is what was meant: never changed.
         if (model.index(typed) >= 0 || model.known(typed) || (personal?.index(typed) ?: -1) >= 0) return null
@@ -53,7 +58,7 @@ internal object HardwareFixes {
             if (cost < bestCost) { bestCost = cost; best = candidate }
         }
         val typedCost = UNKNOWN_COST * LM_WEIGHT
-        return best?.takeIf { bestCost <= typedCost - MARGIN }
+        return best?.takeIf { bestCost <= typedCost - MARGIN }?.let { it to bestCost }
     }
 
     /** Every spelling one edit from [typed], the first letter kept: a letter and its neighbour swapped (the first two
