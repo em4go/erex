@@ -19,6 +19,9 @@ internal class PersonalLanguageModel(private val clockMs: () -> Long = System::c
     }
 
     private val buckets = HashMap<String, Bucket>()
+    /** Bumped on every mutation, so swipe candidate lists can tell cheaply that the learned words changed. */
+    @Volatile var version: Int = 0
+        private set
     private var dirty = false
     @Volatile var onSave: ((String) -> Unit)? = null
     private var unsavedUpdates = 0
@@ -68,8 +71,23 @@ internal class PersonalLanguageModel(private val clockMs: () -> Long = System::c
             }
         }
         dirty = true
+        version++
         unsavedUpdates++
         if (unsavedUpdates >= SAVE_EVERY) save()
+    }
+
+    /** Your most-used words in [language] (decayed unigram score, at least [MIN_UNIGRAM_COUNT] commits),
+     * most used first: the words swipe typing may read beside the model's, so a word you keep typing
+     * with the keys can also be swiped. */
+    @Synchronized fun frequentWords(language: String, limit: Int = 300): List<String> {
+        val bucket = buckets[language] ?: return emptyList()
+        val day = today()
+        return bucket.unigrams.entries.asSequence()
+            .filter { it.value.count >= MIN_UNIGRAM_COUNT }
+            .sortedWith(compareByDescending<Map.Entry<String, Entry>> { score(it.value, day) }.thenBy { it.key })
+            .take(limit)
+            .map { it.key }
+            .toList()
     }
 
     /** Likeliest next words you have used after ([beforePrevious], [previous]) in [language],
@@ -222,6 +240,7 @@ internal class PersonalLanguageModel(private val clockMs: () -> Long = System::c
         }
         if (removed) {
             dirty = true
+            version++
             save()
         }
     }
@@ -261,6 +280,7 @@ internal class PersonalLanguageModel(private val clockMs: () -> Long = System::c
         }
         if (removed) {
             dirty = true
+            version++
             save()
         }
     }
@@ -277,6 +297,7 @@ internal class PersonalLanguageModel(private val clockMs: () -> Long = System::c
         buckets.clear()
         dirty = false
         unsavedUpdates = 0
+        version++
     }
 
     @Synchronized fun serialize(): String = buildString {

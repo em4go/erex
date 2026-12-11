@@ -84,6 +84,15 @@ class PersonalLanguageModelTest {
         assertEquals(0.0, model.personalBonus("es", "está", "todo"), 1e-9)
     }
 
+    @Test fun frequentWordsAreTheSwipeCandidatesLearned() {
+        val model = PersonalLanguageModel { 100L * 86_400_000L }
+        repeat(5) { model.record("es", "los", "subagentes") }
+        repeat(3) { model.record("es", null, "ayer") }
+        model.record("es", null, "oso") // once: below the swipe-candidate bar
+        assertEquals(listOf("subagentes", "ayer"), model.frequentWords("es"))
+        assertEquals(emptyList<String>(), model.frequentWords("en"))
+    }
+
     @Test fun previousTwoWordsStopsAtPunctuationAndNewlines() {
         assertEquals("qué" to "tal", TypingWord.previousTwoWords("Hola qué tal "))
         assertEquals("a" to "lo", TypingWord.previousTwoWords("a lo "))

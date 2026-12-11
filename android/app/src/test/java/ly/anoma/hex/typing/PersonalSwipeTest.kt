@@ -84,6 +84,28 @@ class PersonalSwipeTest {
         assertEquals("él", reader.ranked(reading.candidates, emptyList()).first())
     }
 
+    /** Labs › Keyboard › Learn your phrases (on by default in Erex): a word you keep committing with the
+     * keys ("subagentes", absent from the model) joins the swipe candidates beside your own words, priced
+     * by habit — before this it completed in the tap strip but could never be swiped. */
+    @Test fun aWordLearnedFromYourPhrasesCanBeSwiped() {
+        val grid = swipeGrid("es")
+        val learned = PersonalLanguageModel { 100L * 86_400_000L }.apply {
+            repeat(5) { record("es", "los", "subagentes") }
+        }
+        val reader = SpatialDecoder(esModel).swipe.apply { prepare(false, null, null, learned) }
+        assertEquals("subagentes", reader.read("subagentes", grid).first())
+    }
+
+    @Test fun learnedWordsRebuildWhenTheModelChanges() {
+        val grid = swipeGrid("es")
+        val learned = PersonalLanguageModel { 100L * 86_400_000L }
+        val reader = SpatialDecoder(esModel).swipe.apply { prepare(false, null, null, learned) }
+        assertTrue("subagentes" !in reader.read("subagentes", grid))
+        repeat(5) { learned.record("es", "los", "subagentes") }
+        reader.prepare(false, null, null, learned)
+        assertEquals("subagentes", reader.read("subagentes", grid).first())
+    }
+
     @Test fun withoutYourWordsTheSameSwipeDoesNotReadIt() {
         val grid = swipeGrid("es")
         val reader = SpatialDecoder(esModel).swipe.apply { prepare(swears = false) }

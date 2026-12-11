@@ -646,6 +646,7 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
     @Volatile private var personalLm: PersonalLanguageModel? = null
     @Volatile private var blockedWord: ((String) -> Boolean)? = null
     private var builtFrom: PersonalWords? = null
+    private var builtFromVersion = Int.MIN_VALUE
     private var built = false
 
     /** Swear words as Suggest swear words says, and the extra words again when your own words changed. */
@@ -667,8 +668,9 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
         neural = neuralLm?.takeIf { it.language == model.language }
         personalLm = personalLanguage
         val personal = spatial.personal
-        if (built && personal === builtFrom) return
-        built = true; builtFrom = personal
+        val learnedVersion = personalLanguage?.version ?: -1
+        if (built && personal === builtFrom && learnedVersion == builtFromVersion) return
+        built = true; builtFrom = personal; builtFromVersion = learnedVersion
         // Words with a spelling of their own ("github" -> "GitHub") that the main list lacks, as the tap
         // suggestions show them. Without this, a brand like GitHub can be typed but not swiped.
         val spelled = model.spellings?.entries.orEmpty()
@@ -676,8 +678,13 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
             .map { (lower, spelling) ->
                 SwipeDecoder.ExtraWords.Word(spelling, model.validCost(lower) ?: SwipeDecoder.OWN_WORD_COST)
             }
+        // Words you keep committing (Labs › Learn your phrases) read beside the model's too, priced by
+        // habit: without this a word learned by tapping ("subagentes") completes in the strip but has
+        // no swipe candidate at all, however often you wrote it.
+        val learned = personalLanguage?.frequentWords(model.language).orEmpty()
+            .map { SwipeDecoder.ExtraWords.Word(it, SwipeDecoder.OWN_WORD_COST - (personalLanguage?.personalBonus(model.language, it, null) ?: 0.0)) }
         val words = (if (model.language == "en") contractions.map { SwipeDecoder.ExtraWords.Word(it, SwipeDecoder.costOfContraction(it), true) }
-            else emptyList()) + personal?.words.orEmpty().map { SwipeDecoder.ExtraWords.Word(it, SwipeDecoder.OWN_WORD_COST) } + spelled
+            else emptyList()) + personal?.words.orEmpty().map { SwipeDecoder.ExtraWords.Word(it, SwipeDecoder.OWN_WORD_COST) } + learned + spelled
         decoder.extra = if (words.isEmpty()) null else SwipeDecoder.ExtraWords(model, words)
     }
 
