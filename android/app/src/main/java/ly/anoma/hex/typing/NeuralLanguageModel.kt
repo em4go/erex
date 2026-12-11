@@ -59,13 +59,26 @@ internal class NativeNeuralLm private constructor(
     @Volatile private var handle: Long,
 ) : NeuralLanguageModel, AutoCloseable {
     private val callLock = Any()
+    // The strip asks again with the same context while a word grows (early strip, delayed strip,
+    // predictions), and each native call rescans the vocabulary under this lock. Results are a pure
+    // function of (context, prefix/candidates, limit), so memoize boundedly; copies keep callers honest.
+    private val predictMemo = object : LinkedHashMap<Triple<List<String>, String, Int>, List<String>>(16, 0.75f, true) {
+        override fun removeEldestEntry(e: Map.Entry<Triple<List<String>, String, Int>, List<String>>?) = size > 64
+    }
+    private val scoreMemo = object : LinkedHashMap<Pair<List<String>, List<String>>, FloatArray>(16, 0.75f, true) {
+        override fun removeEldestEntry(e: Map.Entry<Pair<List<String>, List<String>>, FloatArray>?) = size > 64
+    }
 
     override fun predict(contextWords: List<String>, prefix: String, limit: Int): List<String> {
         if (limit <= 0) return emptyList()
         synchronized(callLock) {
             val ptr = handle
             if (ptr == 0L) return emptyList()
-            return nativePredict(ptr, contextWords.toTypedArray(), prefix, limit).toList()
+            val key = Triple(contextWords.toList(), prefix, limit)
+            predictMemo[key]?.let { return ArrayList(it) }
+            val result = nativePredict(ptr, contextWords.toTypedArray(), prefix, limit).toList()
+            predictMemo[key] = result
+            return ArrayList(result)
         }
     }
 
@@ -74,7 +87,11 @@ internal class NativeNeuralLm private constructor(
         synchronized(callLock) {
             val ptr = handle
             if (ptr == 0L) return FloatArray(candidates.size) { Float.NaN }
-            return nativeScoreWords(ptr, contextWords.toTypedArray(), candidates.toTypedArray())
+            val key = contextWords.toList() to candidates.toList()
+            scoreMemo[key]?.let { return it.clone() }
+            val result = nativeScoreWords(ptr, contextWords.toTypedArray(), candidates.toTypedArray())
+            scoreMemo[key] = result
+            return result.clone()
         }
     }
 
@@ -98,9 +115,12 @@ internal class NativeNeuralLm private constructor(
             val ptr = runCatching { nativeLoadAsset(assets, assetPath) }.getOrDefault(0L)
             if (ptr == 0L) return null
             return NativeNeuralLm(language, ptr).also { loaded ->
-                // Warm the first prediction's code paths and sentence state here, on the loader's thread,
-                // so the first strip after the model is ready does not pay for them.
-                runCatching { loaded.predict(emptyList(), "", 1) }
+                // Warm the first prediction's and scoring's code paths here, on the loader's thread,
+                // so the first strip or swipe ranking after the model is ready does not pay for them.
+                runCatching {
+                    loaded.predict(emptyList(), "", 1)
+                    loaded.scoreWords(emptyList(), listOf(""))
+                }
             }
         }
 

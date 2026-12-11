@@ -3,6 +3,7 @@ package ly.anoma.hex.keyboard
 import android.content.Context
 import android.media.AudioManager
 import android.provider.Settings
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.pow
 
 /** The key click each key plays as it goes down. With Labs › Keyboard › Key click volume off ([percent] null) it is
@@ -18,11 +19,18 @@ internal object KeyClick {
 
     fun clamp(percent: Int) = percent.coerceIn(MIN, MAX)
 
+    /** The system has one audio service; looking it up on every key press is pure overhead. */
+    @Volatile private var audioService: AudioManager? = null
+    private val scalars = ConcurrentHashMap<Int, Float>()
+
     /** The raw amplitude scalar [AudioManager.playSoundEffect] takes for [percent]: 1 at 100%, 3 dB less per 10%. */
-    fun scalar(percent: Int): Float = 10f.pow((clamp(percent) - MAX) / 10f * DB_PER_TEN / 20f)
+    fun scalar(percent: Int): Float {
+        val clamped = clamp(percent)
+        return scalars.getOrPut(clamped) { 10f.pow((clamped - MAX) / 10f * DB_PER_TEN / 20f) }
+    }
 
     fun play(context: Context, sound: Int, percent: Int?) {
-        val audio = context.getSystemService(AudioManager::class.java) ?: return
+        val audio = audioService ?: context.getSystemService(AudioManager::class.java)?.also { audioService = it } ?: return
         if (percent == null) { audio.playSoundEffect(sound); return }
         if (touchSounds(context)) audio.playSoundEffect(sound, scalar(percent))
     }

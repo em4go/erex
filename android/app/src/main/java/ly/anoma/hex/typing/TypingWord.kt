@@ -300,7 +300,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
             add(matchCase(token, elision))
         // Your own word, completed once two letters match, before the dictionary's: a word you added is
         // likelier what you mean than a reading's runner-up ("zor" offers "Zorbex" beside the fix "or").
-        val personalCompletions = decoder.personal?.completions(lookup(token)).orEmpty()
+        val personalCompletions = if (pool.size < size) decoder.personal?.completions(lookup(token)).orEmpty() else emptyList()
         if (token.length >= 2) personalCompletions.firstOrNull()?.let { add(yours(it)) }
         // A prefix the primary model does not know at all: the secondary's likeliest completion comes
         // first, before the primary readings fill the strip — otherwise an English word being typed
@@ -311,16 +311,16 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
             sec.model.completions(lower, suggestSwearWords, secPrev).firstOrNull()
                 ?.let { add(matchCase(token, secShown(sec.model.text(it)))) }
         }
-        val learnedCompletions = if (!standIn && !stronglySecondary && token.length in 1..5)
+        val learnedCompletions = if (!standIn && !stronglySecondary && token.length in 1..5 && pool.size < size)
             personalLanguage?.completions(model.language, lower, previousText, 2, beforePreviousText).orEmpty().map(::shown)
         else emptyList()
         if (fix == null) learnedCompletions.firstOrNull { s -> pool.none { it.equals(s, ignoreCase = true) } }?.let(::add)
         val neural = neuralLanguage?.takeIf { it.language == model.language }
-        val neuralCompletions = if (!standIn && !stronglySecondary && neural != null && token.length in 1..4)
+        val neuralCompletions = if (!standIn && !stronglySecondary && neural != null && token.length in 1..4 && pool.size < size)
             neural.predict(NeuralContext.words(before), lower, 3).map(::shown)
         else emptyList()
         if (fix == null) neuralCompletions.firstOrNull { s -> pool.none { it.equals(s, ignoreCase = true) } }?.let(::add)
-        val short = if (!standIn && !stronglySecondary && token.length <= 3) model.completionsAfter(lower, previous, suggestSwearWords).map { shown(model.text(it)) } else emptyList()
+        val short = if (!standIn && !stronglySecondary && token.length <= 3 && pool.size < size) model.completionsAfter(lower, previous, suggestSwearWords).map { shown(model.text(it)) } else emptyList()
         if (fix == null) short.firstOrNull { s -> pool.none { it.equals(s, ignoreCase = true) } }?.let(::add)
         val readings = nearWords && !standIn && spatial && token.length >= 2 && !protected()
         fun reading(text: String) = if (decoder.personal?.owns(text) == true) yours(text) else shown(text)
@@ -345,7 +345,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         for (s in short) add(s)
         // Your own words before the rest of the dictionary's (iOS lists UILexicon terms with them).
         for (w in personalCompletions) add(yours(w))
-        if (!standIn) {
+        if (!standIn && pool.size < size) {
             val sec = secondary
             if (sec == null) {
                 for (w in model.completions(lower, suggestSwearWords, previous)) add(shown(model.text(w)))

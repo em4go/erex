@@ -28,7 +28,7 @@ internal enum class Tap(private val predefined: Int, private val millis: Long, v
      * tap on a vibrator with amplitude control is this tap's pulse at [KeyVibration.amplitude] instead. Dictation's
      * cues, held Delete's words and a vibrator without amplitude control keep their usual tap. */
     fun effect(vibrator: Vibrator, strength: Int? = null): VibrationEffect {
-        val amplitude = KeyVibration.amplitude(this, strength, vibrator.hasAmplitudeControl())
+        val amplitude = KeyVibration.amplitude(this, strength, VibratorCache.hasAmplitudeControl(vibrator))
         if (amplitude != null) return VibrationEffect.createOneShot(millis, amplitude)
         return when (val play = plays(vibrator)) {
             is TapPlay.Predefined -> VibrationEffect.createPredefined(play.effect)
@@ -36,7 +36,7 @@ internal enum class Tap(private val predefined: Int, private val millis: Long, v
         }
     }
 
-    fun plays(vibrator: Vibrator) = plays(vibrator.areAllEffectsSupported(predefined) == Vibrator.VIBRATION_EFFECT_SUPPORT_YES)
+    fun plays(vibrator: Vibrator) = plays(VibratorCache.supports(vibrator, predefined))
 
     /** What this tap plays on a vibrator that does or doesn't offer its predefined effect; also what Labs › Diagnostics
      * names. */
@@ -61,16 +61,73 @@ internal fun vibrates(haptics: Boolean) = haptics
  * felt on every phone; only this path plays, so a press is never felt twice. The taps are touch feedback
  * (USAGE_TOUCH; before Android 13, sonification audio attributes, which Android maps to it), so the
  * system's touch vibration setting and Do Not Disturb apply to them as to Android's own. */
+/** The touch-feedback attributes every tap vibrates with, built once instead of per press. */
+private val touchVibrationAttributes: VibrationAttributes? by lazy {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+        VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH) else null
+}
+@Suppress("DEPRECATION")
+private val sonificationAttributes: AudioAttributes by lazy {
+    AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
+}
+
+/** The default vibrator and its capabilities, asked once: they are facts of this device, and every key
+ * press otherwise re-asks the system service, amplitude control and per-effect support. Keyed by the
+ * vibrator instance itself, so any other vibrator (tests, diagnostics) always recomputes. */
+internal object VibratorCache {
+    @Volatile private var cached: Vibrator? = null
+    @Volatile private var hasVibratorCache: Boolean? = null
+    @Volatile private var amplitudeCache: Boolean? = null
+    private val supportedEffects = HashMap<Int, Boolean>()
+
+    fun default(context: Context): Vibrator? {
+        cached?.let { return it }
+        val found = context.getSystemService(VibratorManager::class.java)?.defaultVibrator ?: return null
+        synchronized(this) {
+            if (cached !== found) {
+                cached = found
+                hasVibratorCache = null; amplitudeCache = null; supportedEffects.clear()
+            }
+            return found
+        }
+    }
+
+    fun hasVibrator(vibrator: Vibrator): Boolean {
+        if (vibrator !== cached) return vibrator.hasVibrator()
+        hasVibratorCache?.let { return it }
+        val found = vibrator.hasVibrator()
+        hasVibratorCache = found
+        return found
+    }
+
+    fun hasAmplitudeControl(vibrator: Vibrator): Boolean {
+        if (vibrator !== cached) return vibrator.hasAmplitudeControl()
+        amplitudeCache?.let { return it }
+        val found = vibrator.hasAmplitudeControl()
+        amplitudeCache = found
+        return found
+    }
+
+    fun supports(vibrator: Vibrator, effect: Int): Boolean {
+        if (vibrator !== cached) return vibrator.areAllEffectsSupported(effect) == Vibrator.VIBRATION_EFFECT_SUPPORT_YES
+        synchronized(supportedEffects) {
+            return supportedEffects.getOrPut(effect) {
+                vibrator.areAllEffectsSupported(effect) == Vibrator.VIBRATION_EFFECT_SUPPORT_YES
+            }
+        }
+    }
+}
+
 internal fun tap(context: Context, haptics: Boolean, tap: Tap, strength: Int? = null) {
     if (!vibrates(haptics)) { TapCounts.stopped.incrementAndGet(); return }
-    val vibrator = context.getSystemService(VibratorManager::class.java)?.defaultVibrator ?: return
-    if (!vibrator.hasVibrator()) return
+    val vibrator = VibratorCache.default(context) ?: return
+    if (!VibratorCache.hasVibrator(vibrator)) return
     val effect = tap.effect(vibrator, strength)
     TapCounts.asked.incrementAndGet()
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
-        vibrator.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH))
-    else @Suppress("DEPRECATION") vibrator.vibrate(effect, AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+        vibrator.vibrate(effect, touchVibrationAttributes!!)
+    else @Suppress("DEPRECATION") vibrator.vibrate(effect, sonificationAttributes)
 }
 
 /** Labs › Keyboard › Keypress vibration strength (#3319): the slider's percent as a vibration amplitude. */

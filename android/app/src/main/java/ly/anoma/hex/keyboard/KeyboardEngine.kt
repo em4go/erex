@@ -469,7 +469,9 @@ internal class KeyboardEngine(
                 canInspectWordAtCursor()) {
                 inspectWordAtCursor()
             }
-            refreshCaps()
+            // Mid-word, our own echo cannot have changed what the field asks: the shift state was settled
+            // when the word began, and re-asking costs a synchronous wait on the app's main thread per letter.
+            if (externalMove || word?.token.isNullOrEmpty()) refreshCaps()
             // The strip's Undo/Redo tools follow the edit history and autocorrection state.
             if (feedback.keyboardTools && (undo != null || editHistory.canUndo || editHistory.canRedo)) surface?.toolsChanged()
         }

@@ -1,5 +1,6 @@
 package ly.anoma.hex.typing
 
+import java.util.concurrent.Executors
 import kotlin.math.ln
 import kotlin.math.pow
 
@@ -25,6 +26,9 @@ internal class PersonalLanguageModel(private val clockMs: () -> Long = System::c
     private var dirty = false
     @Volatile var onSave: ((String) -> Unit)? = null
     private var unsavedUpdates = 0
+    /** A background save is queued: periodic saves serialize the whole model (~6,200 entries at the caps),
+     * which used to stall the keyboard's main thread every [SAVE_EVERY] committed words. */
+    @Volatile private var savePending = false
 
     private fun today(): Int = (clockMs() / DAY_MS).toInt().coerceAtLeast(1)
 
@@ -73,7 +77,7 @@ internal class PersonalLanguageModel(private val clockMs: () -> Long = System::c
         dirty = true
         version++
         unsavedUpdates++
-        if (unsavedUpdates >= SAVE_EVERY) save()
+        if (unsavedUpdates >= SAVE_EVERY) scheduleSave()
     }
 
     /** Your most-used words in [language] (decayed unigram score, at least [MIN_UNIGRAM_COUNT] commits),
@@ -82,11 +86,13 @@ internal class PersonalLanguageModel(private val clockMs: () -> Long = System::c
     @Synchronized fun frequentWords(language: String, limit: Int = 300): List<String> {
         val bucket = buckets[language] ?: return emptyList()
         val day = today()
+        // Decorate-sort-undecorate: score() (a pow) once per entry, not once per comparison.
         return bucket.unigrams.entries.asSequence()
             .filter { it.value.count >= MIN_UNIGRAM_COUNT }
-            .sortedWith(compareByDescending<Map.Entry<String, Entry>> { score(it.value, day) }.thenBy { it.key })
+            .map { score(it.value, day) to it.key }
+            .sortedWith(compareByDescending<Pair<Double, String>> { it.first }.thenBy { it.second })
             .take(limit)
-            .map { it.key }
+            .map { it.second }
             .toList()
     }
 
@@ -241,7 +247,7 @@ internal class PersonalLanguageModel(private val clockMs: () -> Long = System::c
         if (removed) {
             dirty = true
             version++
-            save()
+            scheduleSave()
         }
     }
 
@@ -281,7 +287,21 @@ internal class PersonalLanguageModel(private val clockMs: () -> Long = System::c
         if (removed) {
             dirty = true
             version++
-            save()
+            scheduleSave()
+        }
+    }
+
+    /** Queues a coalesced background save (one at a time): the periodic flush must not serialize the
+     * whole model on the caller's thread. [save] stays synchronous for the finish-input flush. */
+    private fun scheduleSave() {
+        if (onSave == null || savePending) return
+        savePending = true
+        saveExecutor.execute {
+            try {
+                save()
+            } finally {
+                savePending = false
+            }
         }
     }
 
@@ -371,6 +391,10 @@ internal class PersonalLanguageModel(private val clockMs: () -> Long = System::c
     }
 
     companion object {
+        /** One daemon thread for every instance's coalesced periodic saves. */
+        private val saveExecutor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "Hex personal language save").apply { isDaemon = true }
+        }
         private const val DAY_MS = 86_400_000L
         private const val HALF_LIFE_DAYS = 21.0
         private const val MAX_UNIGRAMS = 1_200

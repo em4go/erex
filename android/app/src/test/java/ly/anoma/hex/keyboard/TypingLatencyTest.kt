@@ -163,8 +163,9 @@ class TypingLatencyTest {
         assertEquals(sentence, typing.field.text)
     }
 
-    /** A tap reads the field twice, for the text after the cursor (whether a word may end there) and for its caps
-     * mode. A word's first letter reads it once more, for the text before it, which the word list needs. */
+    /** A tap mid-word reads the field once, for the text after the cursor (whether a word may end there); the
+     * caps mode its echo would re-ask is settled for the word in progress. A word's first letter reads it once
+     * more, for the text before it, which the word list needs. */
     @Test fun aTapReadsTheFieldTwice() {
         val out = reads(Typing(), sentence)
         val mid = out.filterIndexed { i, pair -> pair.first != ' ' && i > 0 && out[i - 1].first != ' ' }
@@ -178,13 +179,16 @@ class TypingLatencyTest {
     }
 
     /** A tap near a key's edge asks which letter it types without reading the field: the word being typed is the
-     * keyboard's own (it read the field once per such tap before, to find that word). It reads what any tap does. */
+     * keyboard's own (it read the field once per such tap before, to find that word). It reads what any tap does.
+     * Mid-word that is one read (the text after the cursor): the caps answer the echo would re-ask cannot change
+     * the shift state a word in progress already settled, so it is not re-asked until the word ends or the
+     * cursor moves from outside. */
     @Test fun aTapNearAKeysEdgeReadsNoMoreThanATapInAMiddle() {
         val typing = Typing()
         typing.whole("the qu")
         typing.field.reset()
         typing.tap('i', mapOf('o' to 3.0, 'u' to 4.5))
-        assertEquals("a tap near a key's edge: ${typing.field.reads}", 2, typing.field.reads)
+        assertEquals("a tap near a key's edge: ${typing.field.reads}", 1, typing.field.reads)
     }
 
     /** A space reads the field three times: the text before and after the cursor, and the caps mode, once for the

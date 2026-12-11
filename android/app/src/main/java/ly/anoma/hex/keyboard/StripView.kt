@@ -70,6 +70,11 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     private val dividers = List(2) { View(context) }
     private var offered = arrayOfNulls<String>(3)
     private var offeredKinds = arrayOfNulls<Suggestion.Kind>(3)
+    /** Each slot's last measured text, size and width: weigh() runs per key, but re-measuring a word
+     * that did not change only re-runs the paint. */
+    private val measuredTexts = arrayOfNulls<String>(3)
+    private val measuredSizes = FloatArray(3)
+    private val measuredWidths = FloatArray(3)
     private val menuKey = TextView(context)
     // The tools in the hint's place while the strip has nothing else to show (Labs › Keyboard ›
     // Keyboard tools): emoji, paste, Hex's Keyboard settings and undo of the last autocorrection.
@@ -360,6 +365,8 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         val next = Array(Suggestion.SLOTS) { shown[it]?.text }
         // New suggestions (a letter typed, a word picked, another field) bring them back from the tools key's swap.
         if (!next.contentEquals(offered)) toolsPinned = false
+        val prevOffered = offered
+        val prevKinds = offeredKinds.copyOf()
         offered = next
         for (i in 0..2) offeredKinds[i] = shown[i]?.kind
         var chip = -1
@@ -370,20 +377,27 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             val fix = slot?.kind == Suggestion.Kind.Fix
             val emoji = slot?.kind == Suggestion.Kind.Emoji
             if (fix) chip = i
-            this.words[i].text = when {
-                typed -> context.getString(R.string.keyboard_literal, s)
-                emoji -> EmojiSupport.render(s)
-                else -> s
+            // Per key the engine re-offers suggestions the strip already shows (words grow by a letter in
+            // one slot, the others stay): setting the same text, a fresh chip drawable and the same
+            // description again only churns layout. Emoji slots stay unguarded: their rendering can
+            // improve when the downloadable emoji font lands.
+            val unchanged = !emoji && prevOffered[i] == s && prevKinds[i] == slot?.kind
+            if (!unchanged) {
+                this.words[i].text = when {
+                    typed -> context.getString(R.string.keyboard_literal, s)
+                    emoji -> EmojiSupport.render(s)
+                    else -> s
+                }
+                this.words[i].background = if (fix) shape(key, dp(15).toFloat()) else null
+                slotViews[i].contentDescription = when {
+                    s.isEmpty() -> null
+                    typed -> context.getString(R.string.keyboard_keep, s)
+                    fix -> context.getString(R.string.keyboard_correction, s)
+                    emoji -> context.getString(R.string.keyboard_suggest_emoji, s)
+                    else -> context.getString(R.string.keyboard_suggest, s)
+                }
+                slotViews[i].isEnabled = s.isNotEmpty()
             }
-            this.words[i].background = if (fix) shape(key, dp(15).toFloat()) else null
-            slotViews[i].contentDescription = when {
-                s.isEmpty() -> null
-                typed -> context.getString(R.string.keyboard_keep, s)
-                fix -> context.getString(R.string.keyboard_correction, s)
-                emoji -> context.getString(R.string.keyboard_suggest_emoji, s)
-                else -> context.getString(R.string.keyboard_suggest, s)
-            }
-            slotViews[i].isEnabled = s.isNotEmpty()
         }
         // A divider only between two filled slots, and never beside the chip.
         val filled = (0..2).map { words[it].text.isNotEmpty() }
@@ -400,16 +414,21 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             val word = words[i]
             val params = slotViews[i].layoutParams as LinearLayout.LayoutParams
             val weight = if (word.text.isEmpty()) 0f else maxOf(
-                naturalWidth(word) + word.paddingLeft + word.paddingRight, dp(56).toFloat())
+                naturalWidth(i, word) + word.paddingLeft + word.paddingRight, dp(56).toFloat())
             if (params.weight == weight) continue
             params.weight = weight; slotViews[i].layoutParams = params
         }
     }
     /** [word]'s width at the strip's own size, whatever size it shrank to for its last slot. */
-    private fun naturalWidth(word: TextView): Float {
+    private fun naturalWidth(slot: Int, word: TextView): Float {
+        val size = dpToPx(StripText.SIZE, resources.displayMetrics)
+        val text = word.text.toString()
+        if (measuredTexts[slot] == text && measuredSizes[slot] == size) return measuredWidths[slot]
         measurePaint.set(word.paint)
-        measurePaint.textSize = dpToPx(StripText.SIZE, resources.displayMetrics)
-        return measurePaint.measureText(word.text, 0, word.text.length)
+        measurePaint.textSize = size
+        val width = measurePaint.measureText(word.text, 0, word.text.length)
+        measuredTexts[slot] = text; measuredSizes[slot] = size; measuredWidths[slot] = width
+        return width
     }
     /** Undo dictation shows in the slots' place, or goes. */
     fun undo(shown: Boolean) { undoing = shown; update() }

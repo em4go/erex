@@ -421,7 +421,9 @@ class HexKeyboard : InputMethodService() {
         setTheme(R.style.HexIme)
         super.onCreate()
         UserBlockedWords.load(this)
-        EmojiSupport.ensureInit(this)
+        // EmojiCompat's config does device-protected-storage IO and package queries: off the main thread,
+        // so creating the keyboard never waits on it. Until it lands, glyphs fall back to the system font.
+        words.execute { EmojiSupport.ensureInit(applicationContext) }
         getSharedPreferences("typing", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(typingChanged)
         contentResolver.registerContentObserver(UserDictionary.Words.CONTENT_URI, true, dictionaryChanged)
         syncContactsObserver()
