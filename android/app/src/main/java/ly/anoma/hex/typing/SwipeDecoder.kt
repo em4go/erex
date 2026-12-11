@@ -678,13 +678,19 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
     }
 
     fun decode(xs: DoubleArray, ys: DoubleArray, times: DoubleArray?, count: Int, grid: KeyGrid, previous: String?, limit: Int): SwipeDecoder.Reading {
-        val primary = decoder.read(xs, ys, times, count, grid, previous, limit)
-        val sec = secondary ?: return primary
-        val extra = sec.decode(xs, ys, times, count, grid, previous, limit)
-        if (extra.candidates.isEmpty()) return primary
+        // Each decoder shortlists a few beyond the asked limit, so a candidate ranked just below the cut in
+        // its own language still reaches the merge instead of being truncated away before it.
+        val primary = decoder.read(xs, ys, times, count, grid, previous, limit + 4)
+        val sec = secondary ?: return SwipeDecoder.Reading(primary.candidates.take(limit), primary.scored)
+        val extra = sec.decode(xs, ys, times, count, grid, previous, limit + 4)
+        if (extra.candidates.isEmpty())
+            return SwipeDecoder.Reading(primary.candidates.take(limit), primary.scored + extra.scored)
         // Slight bias toward the primary layout so ambiguous short words stay Spanish; lowered when the previous
         // word is already exclusively in the secondary language (multi-word English phrases).
-        val prevInSecondaryOnly = previous != null && model.index(previous) < 0 && sec.model.index(previous) >= 0
+        val prev = previous?.lowercase()
+        val prevInSecondaryOnly = prev != null &&
+            (sec.model.index(prev) >= 0 || sec.model.known(prev)) &&
+            model.index(prev) < 0 && !model.known(prev) && (spatial.personal?.index(prev) ?: -1) < 0
         val penalty = if (prevInSecondaryOnly) BILINGUAL_CONTINUATION_PENALTY else BILINGUAL_PENALTY
         val best = LinkedHashMap<String, SwipeDecoder.Candidate>(primary.candidates.size + extra.candidates.size)
         for (c in primary.candidates) best[c.text.lowercase()] = c

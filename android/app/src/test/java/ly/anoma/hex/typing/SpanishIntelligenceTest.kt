@@ -169,6 +169,19 @@ class SpanishIntelligenceTest {
         // Spanish words still work normally
         assertEquals("también", w.type(grid, "tambien").replacement())
         assertNotNull(w.type(grid, "meeti").strip().firstOrNull { it.text == "meeting" })
+        // A word the Spanish model already knows — core ("momento") or listed spelling ("realmen") —
+        // gets no English fix, and Spanish completions win the strip on cost: "momentos" ranks ahead of
+        // the English "momentous" (language cost plus the switch penalty), never the other way round.
+        assertNull(w.type(grid, "momento").replacement())
+        val momentoStrip = w.type(grid, "momento").strip().map { it.text }
+        assertTrue(
+            momentoStrip.none { it.equals("momentous", ignoreCase = true) } ||
+                momentoStrip.indexOfFirst { it.equals("momentos", ignoreCase = true) } <
+                    momentoStrip.indexOfFirst { it.equals("momentous", ignoreCase = true) },
+        )
+        assertTrue(w.type(grid, "realmen").replacement() != "real men")
+        // After an English word the switch penalty drops, so English completions compete on cost alone.
+        assertTrue(w.type(grid, "meeti", before = "the ").strip().any { it.text == "meeting" })
     }
 
     @Test fun bilingualEnglishSwipeAlongsideSpanish() {

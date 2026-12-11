@@ -281,10 +281,6 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         // likelier what you mean than a reading's runner-up ("zor" offers "Zorbex" beside the fix "or").
         val personalCompletions = decoder.personal?.completions(lookup(token)).orEmpty()
         if (token.length >= 2) personalCompletions.firstOrNull()?.let { add(yours(it)) }
-        if (!standIn && secondary != null && token.length >= 3 && model.index(lower) < 0 && !model.known(lower)) {
-            val sec = secondary!!.model
-            sec.completions(lower, suggestSwearWords, -1).firstOrNull()?.let { add(matchCase(token, sec.text(it))) }
-        }
         val learnedCompletions = if (!standIn && token.length in 1..5)
             personalLanguage?.completions(model.language, lower, previousText, 2, beforePreviousText).orEmpty().map(::shown)
         else emptyList()
@@ -304,10 +300,25 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         for (s in short) add(s)
         // Your own words before the rest of the dictionary's (iOS lists UILexicon terms with them).
         for (w in personalCompletions) add(yours(w))
-        if (!standIn) for (w in model.completions(lower, suggestSwearWords, previous)) add(shown(model.text(w)))
-        if (!standIn && secondary != null && token.length >= 2 && pool.size < size) {
-            val sec = secondary!!.model
-            for (w in sec.completions(lower, suggestSwearWords, -1)) add(matchCase(token, sec.text(w)))
+        if (!standIn) {
+            val sec = secondary
+            if (sec == null) {
+                for (w in model.completions(lower, suggestSwearWords, previous)) add(shown(model.text(w)))
+            } else {
+                // Bilingual English: one merged list by language cost, the secondary carrying the switch
+                // penalty the swipe merge uses, instead of secondary completions jumping the queue by
+                // position or filling spare slots. A known primary word's own completions (cheaper, no
+                // penalty) outrank the secondary's; an English word typed in a Spanish layout still enters
+                // when its cost genuinely wins.
+                val scored = ArrayList<Pair<Double, String>>()
+                for (w in model.completions(lower, suggestSwearWords, previous))
+                    scored.add(model.languageCost(previous, w) to shown(model.text(w)))
+                val secPrev = previousText?.let { sec.model.index(lookup(it)) } ?: -1
+                val penalty = secondaryPenalty()
+                for (w in sec.model.completions(lower, suggestSwearWords, secPrev))
+                    scored.add(sec.model.languageCost(secPrev, w) + penalty to matchCase(token, secShown(sec.model.text(w))))
+                for ((_, text) in scored.sortedBy { it.first }) add(text)
+            }
         }
         if (readings && token.length < 3) for (r in decision().readings) add(reading(r.text))
         if (pool.isEmpty()) return listOf(typed)
@@ -540,7 +551,9 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
                     it.uppercase(Locale.ROOT)
                 } else cased(it) }
             }
-            if (knowsSecondary(lower)) {
+            // English recognition vetoes the primary spatial reading only when the primary model does not
+            // list the word either: a word known in both languages is arbitrated by cost below.
+            if (knowsSecondary(lower) && !model.known(lower)) {
                 if (allCaps) return null
                 sec.model.spellings?.of(lower)?.let { return it.takeIf { s -> s != token } }
                 return null
@@ -556,9 +569,20 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         // a spelling of its own takes it ("github" -> "GitHub", "Chatgpt" -> "ChatGPT").
         val primaryFix = decision().replace?.takeUnless(::blocked)
             ?: if (model.language == "es" && !primaryKnown && !model.known(lower)) spanishSmartSplit(lower)?.takeUnless(::blocked) else null
-        if (primaryFix == null && sec != null && !primaryKnown) {
-            val secFix = secondaryDecision(sec)?.replace
-            if (secFix != null && !blocked(secFix)) return cased(secFix)
+        // The secondary spatial reading fixes only a word the primary model does not know at all: a listed
+        // spelling here ("realmen") is a word of this language, however rare, and English readings of its
+        // taps ("real men") must not replace it. The fixed English corrections above still apply. Within
+        // that, the English reading must also beat the primary's best reading on cost, switch penalty
+        // included: both decoders score the same taps in comparable nats, as the swipe merge assumes.
+        if (primaryFix == null && sec != null && !primaryKnown && !model.known(lower)) {
+            val secDec = secondaryDecision(sec)
+            val secFix = secDec?.replace?.takeUnless(::blocked)
+            if (secFix != null && secDec != null) {
+                val primBest = decision().readings.firstOrNull()?.cost ?: Double.POSITIVE_INFINITY
+                val secCost = secDec.readings.firstOrNull { it.text.equals(secFix, ignoreCase = true) }?.cost
+                    ?: secDec.readings.firstOrNull()?.cost ?: Double.POSITIVE_INFINITY
+                if (secCost + secondaryPenalty() < primBest) return cased(secFix)
+            }
         }
         val fix = primaryFix?.let { if (decoder.personal?.owns(it) == true) yours(it) else cased(it) } ?: return capitalised(token)
         if (' ' in fix) {
@@ -800,6 +824,33 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
             else -> choice.lowercase().takeIf { it != key } ?: return null
         }
         return Revised(word, fromSnapshot)
+    }
+
+    /** Whether the primary model or your own words know [word] (lowercase, lookup applied by the caller). */
+    private fun primaryKnows(word: String): Boolean =
+        model.index(word) >= 0 || model.known(word) || (decoder.personal?.index(word) ?: -1) >= 0
+
+    /** The switch penalty a secondary candidate carries (the swipe merge's constants): small when the word
+     * before is exclusively the secondary language's, the layout's usual bias otherwise. */
+    private fun secondaryPenalty(): Double {
+        if (secondary == null) return 0.0
+        val prev = previousText ?: return SwipeReader.BILINGUAL_PENALTY
+        return if (!primaryKnows(prev) && knowsSecondary(prev)) SwipeReader.BILINGUAL_CONTINUATION_PENALTY
+        else SwipeReader.BILINGUAL_PENALTY
+    }
+
+    /** A secondary word as the secondary model writes it: its own spelling ("GitHub") or capital ("Friday"),
+     * as [shown] does for the primary — the strip must not offer "friday" while a swipe commits "Friday". */
+    private fun secShown(word: String): String {
+        val sec = secondary?.model ?: return word
+        val lower = lookup(word.lowercase(Locale.ROOT))
+        if (lower == "i" || lower.startsWith("i'")) return "I" + word.drop(1)
+        sec.spellings?.of(lower)?.let { return it }
+        if (word == lower && (sec.capitals?.percent(lower) ?: -1) >= 95) {
+            val first = word.first().uppercase(Locale.ROOT)
+            if (first.length == 1) return first + word.drop(1)
+        }
+        return word
     }
 
     private fun knowsSecondary(spelling: String): Boolean {
