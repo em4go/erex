@@ -174,16 +174,20 @@ internal object ContextWords {
     private val esHaciaPrepositionNext = setOf(
         "el", "la", "los", "las", "un", "una", "arriba", "abajo", "delante", "atrás", "atras", "aquí", "aqui", "allí", "alli", "allá", "alla", "mí", "mi", "ti",
     )
-    // After a saber form, "qué" needs an interrogative complement next ("sé qué hacer", "sé qué hora es");
-    // before a finite verb it is the conjunction ("sé que vienes"), however the books pair them.
+    // After a saber form, "qué" is neutral only where a conjunction cannot stand: before a bare
+    // interrogative noun ("sé qué hora es") or a true infinitive ("sé qué hacer"). Before finite
+    // verbs and clitics the declarative reading wins ("sé que vienes", "sé que es verdad"); with no
+    // next word (swipe reranking) there is no adjustment at all — undecidable must not penalise.
     private val esSaberForms = setOf("sé", "se", "sabe", "sabes", "sabemos", "saben", "sabía", "supongo")
-    private val esQueInterrogativeNext = setOf(
-        "hora", "día", "dia", "tal", "pasa", "pasó", "ocurre", "ocurrió", "significa",
-        "es", "son", "era", "fue", "será", "sera", "hay", "opinas", "piensas", "prefieres",
-        "quieres", "tienes", "haces", "dices", "te", "le", "me", "nos", "se",
+    private val esQueInterrogativeNext = setOf("hora", "día", "dia")
+    private val esNonInfinitiveLike = setOf(
+        "mar", "par", "bar", "lugar", "hogar", "solar", "militar", "popular", "regular", "similar",
+        "familiar", "celular", "particular", "escolar", "mujer", "taller", "placer", "ayer",
+        "cualquier", "primer", "tercer", "super", "lider", "líder", "martir", "mártir", "elixir", "porvenir",
     )
     private fun esInfinitiveLike(word: String): Boolean =
-        word.length >= 4 && (word.endsWith("ar") || word.endsWith("er") || word.endsWith("ir"))
+        word.length >= 4 && word !in esNonInfinitiveLike &&
+            (word.endsWith("ar") || word.endsWith("er") || word.endsWith("ir"))
     private fun fold(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).filter { it !in '\u0300'..'\u036f' }
 
     /** Whether [language] has words its context decides. */
@@ -246,9 +250,8 @@ internal object ContextWords {
         if (previous == null) return 0.0
         val prev = previous.lowercase()
         if (prev in esSaberForms && (lower == "qué" || lower == "que")) {
-            val nextLower = next?.lowercase()
-            val interrogative = nextLower != null &&
-                (nextLower in esQueInterrogativeNext || esInfinitiveLike(nextLower))
+            val nextLower = next?.lowercase() ?: return 0.0
+            val interrogative = nextLower in esQueInterrogativeNext || esInfinitiveLike(nextLower)
             return if (interrogative) 0.0 else if (lower == "qué") ES_CUE_BONUS else -ES_CUE_BONUS
         }
         // "sabía" / "hacía" after subject/negation/clitic cues ("no sabia" -> "no sabía", "yo hacia" -> "yo hacía")
