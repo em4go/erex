@@ -207,21 +207,21 @@ else
   cat > "$notes" <<EOF
 # Erex $version
 
-APK para Android 12 o posterior, ARM64.
+APK for Android 12 or later, ARM64.
 
-- Paquete: dev.em4go.erex. Se instala junto a Hex oficial.
-- Firma: debug.
-- Modelo Faro NWP ES incluido.
+- Package: dev.em4go.erex. Installs beside the official Hex app.
+- Signature: debug.
+- Faro NWP ES model included.
 
-## Cambios
+## Changes
 
 $changes
 
-## Instalar
+## Install
 
-1. Descarga erex-$version.apk en el teléfono.
-2. Ábrelo y permite instalar apps desde esa fuente si Android lo pide.
-3. Instala o actualiza Erex.
+1. Download erex-$version.apk on your phone.
+2. Open it and allow installs from that source if Android asks.
+3. Install or update Erex.
 
 SHA-256: $sha
 EOF
