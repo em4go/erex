@@ -165,7 +165,7 @@ internal object ContextWords {
     // ("yo construyo" -> "construyó", "yo autentico" -> "auténtico").
     private val esPresentKeeps = setOf("construyo", "incluyo", "autentico", "debito", "credito", "merito",
         "triangulo", "angulo", "publico", "calculo", "practico", "animo", "termino", "musculo",
-        "vehiculo", "cronometro", "kilometro", "ordeno", "trafico", "soluciono", "actualizo")
+        "vehiculo", "cronometro", "kilometro", "ordeno", "trafico", "soluciono", "actualizo", "numero")
     // "mi amigo tomas" is the name; "tú tomas" is the verb. A name cue resolves the pair.
     private val esNameCues = setOf("mi", "amigo", "amiga", "se", "llama", "llamaba", "don", "doña",
         "san", "santo", "santa", "hermano", "hermana", "hijo", "hija", "primo", "prima",
@@ -174,6 +174,16 @@ internal object ContextWords {
     private val esHaciaPrepositionNext = setOf(
         "el", "la", "los", "las", "un", "una", "arriba", "abajo", "delante", "atrás", "atras", "aquí", "aqui", "allí", "alli", "allá", "alla", "mí", "mi", "ti",
     )
+    // After a saber form, "qué" needs an interrogative complement next ("sé qué hacer", "sé qué hora es");
+    // before a finite verb it is the conjunction ("sé que vienes"), however the books pair them.
+    private val esSaberForms = setOf("sé", "se", "sabe", "sabes", "sabemos", "saben", "sabía", "supongo")
+    private val esQueInterrogativeNext = setOf(
+        "hora", "día", "dia", "tal", "pasa", "pasó", "ocurre", "ocurrió", "significa",
+        "es", "son", "era", "fue", "será", "sera", "hay", "opinas", "piensas", "prefieres",
+        "quieres", "tienes", "haces", "dices", "te", "le", "me", "nos", "se",
+    )
+    private fun esInfinitiveLike(word: String): Boolean =
+        word.length >= 4 && (word.endsWith("ar") || word.endsWith("er") || word.endsWith("ir"))
     private fun fold(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).filter { it !in '\u0300'..'\u036f' }
 
     /** Whether [language] has words its context decides. */
@@ -235,6 +245,12 @@ internal object ContextWords {
     private fun spanishGrammarAdjustment(lower: String, previous: String?, next: String?): Double {
         if (previous == null) return 0.0
         val prev = previous.lowercase()
+        if (prev in esSaberForms && (lower == "qué" || lower == "que")) {
+            val nextLower = next?.lowercase()
+            val interrogative = nextLower != null &&
+                (nextLower in esQueInterrogativeNext || esInfinitiveLike(nextLower))
+            return if (interrogative) 0.0 else if (lower == "qué") ES_CUE_BONUS else -ES_CUE_BONUS
+        }
         // "sabía" / "hacía" after subject/negation/clitic cues ("no sabia" -> "no sabía", "yo hacia" -> "yo hacía")
         if ((lower == "sabía" || lower == "hacía") && prev in esImperfectVerbCues) return -ES_CUE_BONUS
         if (lower == "hacia" && next != null && next.lowercase() in esHaciaPrepositionNext) return -ES_CUE_BONUS

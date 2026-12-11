@@ -49,10 +49,52 @@ internal object SpanishGrammar {
 
     private val SE_LEFT_CUES = setOf("no", "ya", "ni")
     private val SE_VERB_FOLLOWERS = setOf(
-        "si", "qué", "que", "dónde", "donde", "cuándo", "cuando", "cómo", "como",
+        "si", "sí", "qué", "que", "dónde", "donde", "cuándo", "cuando", "cómo", "como",
         "quién", "quien", "quiénes", "quienes", "cuál", "cual", "cuáles", "cuales",
         "cuánto", "cuanto", "cuánta", "cuanta", "cuántos", "cuantos", "cuántas", "cuantas",
-        "adónde", "adonde", "nada", "por",
+        "adónde", "adonde", "nada", "por", "esto", "eso", "todo", "bien", "mal", "tampoco",
+        "ayer", "hoy", "ahora", "mañana", "manana",
+    )
+    // A preposition cannot be followed by a conjugated "está": "en esta bien" is not Spanish, "está bien" is.
+    private val ES_PREPOSITIONS = setOf(
+        "a", "de", "en", "por", "para", "con", "sin", "sobre", "entre", "hacia", "desde", "hasta", "tras", "ante",
+    )
+    private val ESTA_ADVERB_NEXT = setOf(
+        "bien", "mal", "ahí", "ahi", "aquí", "aqui", "ya", "ahora", "todavía", "todavia", "siempre", "nunca",
+        "también", "tambien", "muy", "más", "mas", "hoy", "mañana", "manana", "tarde", "temprano", "pronto",
+        "cerca", "lejos", "mejor", "peor",
+    )
+    // Common present-subjunctive next words: after them a sentence-initial interrogative is a temporal/
+    // relative conjunction instead ("Cuando llegue el momento", "Como quieras", "Donde tengas...").
+    private val SUBJUNCTIVE_NEXT = setOf(
+        "tenga", "tengas", "tengáis", "tengan", "llegue", "llegues", "lleguéis", "lleguen",
+        "pueda", "puedas", "podáis", "puedan", "sea", "seas", "seáis", "sean", "esté", "estés", "estéis", "estén",
+        "este", "estes", "vaya", "vayas", "vayáis", "vayan", "venga", "vengas", "vengáis", "vengan",
+        "haga", "hagas", "hagáis", "hagan", "quiera", "quieras", "quieran", "necesite", "necesites",
+        "diga", "digas", "digan", "vea", "veas", "vean", "salga", "salgas", "salgan", "termine", "termines",
+        "acabe", "acabes", "acaben", "empiece", "empieces", "empiecen", "vuelva", "vuelvas", "vuelvan",
+        "pase", "pases", "pasen", "ocurra", "ocurras", "ocurran", "crea", "creas", "sepa", "sepas",
+        "entienda", "entiendas", "tenga", "viva", "vivan", "quede", "queden",
+    )
+    // No pronouns here: "Que te vaya bien" (a wish) also has "te" next, and only the verb after it tells.
+    private val DIRECT_QUE_NEXT = setOf(
+        "hora", "día", "dia", "tal", "pasa", "pasó", "paso", "ocurre", "ocurrió", "significa",
+        "es", "son", "era", "fue", "será", "sera", "hay", "opinas", "piensas", "prefieres",
+        "quieres", "tienes", "haces", "dices",
+    )
+    private val COMO_DIRECT_NEXT = setOf(
+        "estás", "está", "están", "estas", "esta", "estan", "estabas", "estaban", "es", "eres", "son",
+        "era", "eras", "fue", "fueron", "estoy", "estamos", "sientes", "siente", "llamas", "llama",
+    )
+    private val CUANDO_DIRECT_NEXT = setOf(
+        "llegas", "llega", "vienes", "viene", "empiezas", "empieza", "vuelves", "vuelve", "sales", "sale",
+        "terminas", "termina", "vas", "va", "haces", "hace", "quieres", "quiere", "puedes", "puede",
+        "sabes", "sabe", "tienes", "tiene", "es", "son", "era", "está", "estás", "están", "esta", "estas",
+        "estan", "entra", "entras", "ocurre", "ocurrió", "pasa", "pasó",
+    )
+    private val CUANTO_DIRECT_NEXT = setOf(
+        "cuesta", "cuestan", "vale", "valen", "es", "son", "hace", "queda", "quedan", "falta", "faltan",
+        "tarda", "tardas", "quieres", "necesitas", "cuestas",
     )
 
     private val QUE_INTERROGATIVE_FOLLOWERS = setOf(
@@ -88,6 +130,11 @@ internal object SpanishGrammar {
     private val EL_SUBJECT_VERBS = setOf(
         "es", "era", "fue", "está", "esta", "estaba", "tiene", "tenía", "tenia", "dijo", "hizo",
         "puede", "quiere", "sabe", "viene", "me", "te", "le", "se", "nos", "no", "ya", "también", "tambien", "tampoco",
+        // Common 3rd-person preterites and presents that are not also nouns ("el llegó" is "él", never "el" + noun).
+        "llegó", "vino", "salió", "empezó", "terminó", "pasó", "entró", "volvió", "habló", "llamó", "pensó",
+        "respondió", "contestó", "miró", "vio", "oyó", "creyó", "decidió", "siguió", "llega", "sale", "entra",
+        "vuelve", "habla", "piensa", "cree", "espera", "mira", "escucha", "responde", "juega", "duerme",
+        "trabaja", "estudia", "vive", "come", "bebe", "trae", "sigue", "empieza", "abre", "cierra",
     )
     private val AUN_ADVERB_FOLLOWERS = setOf(
         "no", "así", "asi", "está", "esta", "estoy", "están", "estan", "tengo", "queda", "quedan",
@@ -96,7 +143,10 @@ internal object SpanishGrammar {
     private val TE_MODIFIERS = setOf("verde", "negro", "rojo", "blanco", "frío", "frio", "caliente", "helado")
     private val SI_REFLEXIVE_PREPS = setOf("a", "en", "por")
     private val SI_REFLEXIVE_NEXT = setOf("mismo", "misma", "mismos", "mismas", "solo", "sola", "solos", "solas")
-    private val SI_AFFIRMATIVE_NEXT = setOf("claro", "gracias", "vale", "bueno", "exacto", "totalmente", "efectivamente")
+    private val SI_AFFIRMATIVE_NEXT = setOf(
+        "claro", "gracias", "vale", "bueno", "exacto", "totalmente", "efectivamente",
+        "ayer", "hoy", "mañana", "manana", "ahora", "también", "tambien", "bien", "mucho", "siempre", "ya",
+    )
 
     private fun isIndirectTrigger(p1: String?, p2: String?): Boolean {
         if (p1 == null) return false
@@ -136,16 +186,29 @@ internal object SpanishGrammar {
         val (prev2, prev1) = TypingWord.previousTwoWords(clause)
 
         val fixed: String? = when {
-            lower == "se" && prev1 in SE_FIRST_CUES -> "sé"
+            // "yo sé"/"lo sé" on the space itself; after no/ya/ni only once the clause closes, when
+            // "no se." can no longer be the reflexive of a verb still to come ("no sé.", never "no sé").
+            lower == "se" && (prev1 in SE_FIRST_CUES ||
+                (ending in ".!?;:,)\"”" && prev1 in SE_LEFT_CUES)) -> "sé"
             lower == "de" && prev1 in DE_DATIVE_CLITICS -> "dé"
             lower == "porque" && prev1 in PORQUE_DETERMINERS -> "porqué"
             lower == "echo" && prev1 in HECHO_CUES -> "hecho"
             lower == "ay" && prev1 in HAY_CUES -> "hay"
+            // "¿Cómo estás?" closing: at the closing mark the sentence-initial "como" is the question
+            // word, so its "estas/esta" is the verb, not the demonstrative.
+            lower in setOf("esta", "estas", "estan") && prev1 in setOf("como", "cómo") && prev2 == null &&
+                ending in ".!?;:" -> when (lower) {
+                "esta" -> "está"; "estas" -> "estás"; else -> "están"
+            }
             lower == "te" && (
                 prev1 in TE_DRINK_LEFT ||
                     (prev1 in setOf("o", "y") && prev2 in setOf("café", "cafe")) ||
                     (prev1 == "de" && prev2 == "taza")
                 ) -> "té"
+            // "no sé qué." closed by a mark: a conjunction "que" needs its clause after it, a closing
+            // mark here can only close the interrogative fragment.
+            lower == "que" && prev1 in setOf("sé", "se", "sabe", "sabes", "sabemos", "saben") &&
+                ending in ".!?;:," -> "qué"
             lower == "que" && prev1 == "por" -> {
                 val trimmed = clause.trimEnd()
                 val beforePor = if (trimmed.lowercase(Locale.ROOT).endsWith("por")) {
@@ -216,7 +279,33 @@ internal object SpanishGrammar {
                     nextLower.startsWith("ho") || nextLower.startsWith("hó")
                 ) "u" else null
             }
-            lower == "se" && p in SE_LEFT_CUES && nextLower in SE_VERB_FOLLOWERS -> "sé"
+            // "no se" is "sé" before an interrogative/complement, and before an infinitive ("no sé nadar":
+            // a reflexive "se" cannot precede an infinitive either).
+            lower == "se" && p in SE_LEFT_CUES &&
+                (nextLower in SE_VERB_FOLLOWERS || isSpanishInfinitive(nextLower, model)) -> "sé"
+            // Sentence-initial direct questions, accent asked by the next word (the ¿ Lab owns this only
+            // at "?"; typed with a plain space it still needs its tilde). Subjunctive next words keep the
+            // temporal/relative conjunction reading ("Cuando llegue...", "Como quieras").
+            lower in setOf("quien", "quienes", "cual", "cuales") && startsSentence && nextLower !in SUBJUNCTIVE_NEXT -> when (lower) {
+                "quien" -> "quién"; "quienes" -> "quiénes"; "cual" -> "cuál"; else -> "cuáles"
+            }
+            lower in setOf("donde", "adonde") && startsSentence && nextLower !in SUBJUNCTIVE_NEXT ->
+                if (lower == "donde") "dónde" else "adónde"
+            lower == "que" && startsSentence &&
+                (nextLower in DIRECT_QUE_NEXT || isSpanishInfinitive(nextLower, model)) -> "qué"
+            lower == "como" && startsSentence && nextLower in COMO_DIRECT_NEXT -> "cómo"
+            lower == "cuando" && startsSentence && nextLower in CUANDO_DIRECT_NEXT -> "cuándo"
+            lower == "cuanto" && startsSentence && nextLower in CUANTO_DIRECT_NEXT -> "cuánto"
+            // A preposition cannot be followed by conjugated "está(s)", and a demonstrative cannot be
+            // followed by a gerund: "en esta bien"/"esta lloviendo" can only be "está".
+            lower in setOf("esta", "estas") && p in ES_PREPOSITIONS && nextLower in ESTA_ADVERB_NEXT ->
+                if (lower == "esta") "está" else "estás"
+            lower in setOf("esta", "estas") &&
+                ((nextLower.endsWith("ando") || nextLower.endsWith("iendo")) && model.index(nextLower) >= 0) ->
+                if (lower == "esta") "está" else "estás"
+            lower in setOf("este", "estos") && p == "que" &&
+                ((nextLower.endsWith("ando") || nextLower.endsWith("iendo")) && model.index(nextLower) >= 0) ->
+                if (lower == "este") "esté" else "estés"
             lower == "que" && isIndirectTrigger(p, p2) &&
                 (nextLower in QUE_INTERROGATIVE_FOLLOWERS || isSpanishInfinitive(nextLower, model)) -> "qué"
             lower == "como" && isIndirectTrigger(p, p2) && nextLower !in COMO_CONJUNCTION_FOLLOWERS -> "cómo"
@@ -230,7 +319,10 @@ internal object SpanishGrammar {
             lower == "te" && nextLower in TE_MODIFIERS -> "té"
             lower == "si" && (
                 (p in SI_REFLEXIVE_PREPS && nextLower in SI_REFLEXIVE_NEXT) ||
-                    (startsSentence && nextLower in SI_AFFIRMATIVE_NEXT)
+                    (startsSentence && nextLower in SI_AFFIRMATIVE_NEXT) ||
+                    // "dijo que sí ayer": after a belief verb + "que", an adverbial next word is the
+                    // affirmative, not the conditional (which takes a finite verb next).
+                    (p == "que" && p2 in SI_BELIEF_TRIGGERS && nextLower in SI_AFFIRMATIVE_NEXT)
                 ) -> "sí"
             else -> null
         }
