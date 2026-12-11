@@ -25,8 +25,8 @@ Options:
   --dry-run          Build and verify, then stop without committing or publishing.
   --help             Show this help.
 
-The APK is ARM64, Android 12 or later, and signed with the local debug key.
-It installs beside the official Hex app.
+The APK is ARM64, Android 12 or later, and signed with the Erex upload key
+(~/.config/hex-android/keystore.properties). It installs beside the official Hex app.
 EOF
 }
 
@@ -66,6 +66,9 @@ cd "$root"
 command -v gh >/dev/null || die "gh is required"
 command -v unzip >/dev/null || die "unzip is required"
 gh auth status >/dev/null 2>&1 || die "run gh auth login first"
+
+keystore_props=${HEX_ANDROID_KEYSTORE_PROPERTIES:-$HOME/.config/hex-android/keystore.properties}
+[ -f "$keystore_props" ] || die "upload keystore properties not found at $keystore_props"
 
 git remote get-url "$remote" >/dev/null 2>&1 || die "remote $remote not found"
 if [ -z "$repo" ]; then
@@ -140,12 +143,12 @@ export PATH="$JAVA_HOME/bin:$PATH"
 echo "Using Java $major from $JAVA_HOME"
 
 echo "Building Erex $version ($next_code)..."
-(cd android && ./gradlew :app:assembleDebug --console=plain)
+(cd android && ./gradlew :app:assembleRelease --console=plain)
 
 echo "Running the Android tests..."
 (cd android && ./gradlew test --rerun-tasks --console=plain)
 
-src=android/app/build/outputs/apk/debug/app-debug.apk
+src=android/app/build/outputs/apk/release/app-release.apk
 [ -f "$src" ] || die "APK not found at $src"
 out="android/build/releases/$version"
 mkdir -p "$out"
