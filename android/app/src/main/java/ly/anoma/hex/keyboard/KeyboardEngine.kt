@@ -2185,6 +2185,13 @@ internal class KeyboardEngine(
         val right = last.revised?.second ?: last.replacement
         // A no-learning field still takes the undo; only the rejection is not remembered for next time.
         if (learnsTyping) feedback.undo(last.language, wrong, right)
+        // Learn your phrases: an undone correction takes back the one recording the corrected word got
+        // when it was committed, so habit is not credited with a word you just rejected.
+        if (last.revised == null && ' ' !in right && learnsTyping && !secure && !exactField && !keyEventEditor) {
+            val beforeSpan = b.dropLast(last.committed.length.coerceAtMost(b.length))
+            val (p2, p1) = TypingWord.previousTwoWords(beforeSpan)
+            phrases?.unrecord(last.language, p1, right, p2, sentenceStart = TypingWord.startsSentence(beforeSpan))
+        }
         // Adaptive touch: the word kept as typed over the fix teaches where its taps meant to go.
         teacher?.undone(wrong)
         // Looser fast taps: an undone correction of a fast word says its taps were read too loosely.

@@ -1,5 +1,6 @@
 package ly.anoma.hex.typing
 
+import kotlin.math.ln
 import kotlin.math.pow
 
 /** Labs › Keyboard › Learn your phrases: on-device per-language unigram, bigram, trigram, and sentence-starter
@@ -159,6 +160,72 @@ internal class PersonalLanguageModel(private val clockMs: () -> Long = System::c
             .toList()
     }
 
+    /**
+     * How much cheaper [word] should score after [previous]/[beforePrevious] because you have committed
+     * it there before, in nats (0 or more, capped at [MAX_BONUS_NATS]): the decayed unigram count plus
+     * the bigram count (and trigram, when both previous words are known), each log-scaled so the first
+     * uses move the needle a little and repetition saturates. Subtraction from a candidate's cost must
+     * never beat a clear static margin: with the cap below the correction margins (3.0/1.5 nats in
+     * `ContextWords`), learned evidence only wins close calls. Unknown words and counts of one (bigram /
+     * trigram) earn nothing.
+     */
+    @Synchronized fun personalBonus(language: String, word: String, previous: String?, beforePrevious: String? = null): Double {
+        val w = normalize(word) ?: return 0.0
+        val bucket = buckets[language] ?: return 0.0
+        val day = today()
+        var bonus = 0.0
+        bucket.unigrams[w]?.let { bonus += UNIGRAM_BONUS_WEIGHT * ln(1.0 + score(it, day)) }
+        val prev = previous?.let(::normalize)
+        if (prev != null && prev != w) {
+            bucket.bigrams[prev]?.get(w)?.takeIf { it.count >= MIN_BIGRAM_COUNT }
+                ?.let { bonus += CONTEXT_BONUS_WEIGHT * ln(1.0 + score(it, day)) }
+            val prev2 = beforePrevious?.let(::normalize)
+            if (prev2 != null && prev2 != prev) {
+                bucket.trigrams["$prev2 $prev"]?.get(w)?.takeIf { it.count >= MIN_TRIGRAM_COUNT }
+                    ?.let { bonus += CONTEXT_BONUS_WEIGHT * ln(1.0 + score(it, day)) }
+            }
+        }
+        return bonus.coerceIn(0.0, MAX_BONUS_NATS)
+    }
+
+    /** Takes back one [record] of [word] after [previous] (an autocorrection the user undid): decrements
+     * the same counts [record] bumped, dropping entries that reach zero. Floors at removal, never negative. */
+    @Synchronized fun unrecord(language: String, previous: String?, word: String, beforePrevious: String? = null,
+                               sentenceStart: Boolean = false) {
+        val w = normalize(word) ?: return
+        val bucket = buckets[language] ?: return
+        fun decrement(map: MutableMap<String, Entry>, key: String): Boolean {
+            val e = map[key] ?: return false
+            if (e.count <= 1) map.remove(key) else e.count--
+            return true
+        }
+        var removed = decrement(bucket.unigrams, w)
+        if (sentenceStart) removed = decrement(bucket.starters, w) || removed
+        val prev = previous?.let(::normalize)
+        if (prev != null && prev != w) {
+            val row = bucket.bigrams[prev]
+            if (row != null && decrement(row, w)) {
+                removed = true
+                bucket.totalBigrams--
+                if (row.isEmpty()) bucket.bigrams.remove(prev)
+            }
+            val prev2 = beforePrevious?.let(::normalize)
+            if (prev2 != null && prev2 != prev) {
+                val key = "$prev2 $prev"
+                val triRow = bucket.trigrams[key]
+                if (triRow != null && decrement(triRow, w)) {
+                    removed = true
+                    bucket.totalTrigrams--
+                    if (triRow.isEmpty()) bucket.trigrams.remove(key)
+                }
+            }
+        }
+        if (removed) {
+            dirty = true
+            save()
+        }
+    }
+
     /** Removes [word] from every table in [language] (e.g. if the user explicitly forgets a word). */
     @Synchronized fun forget(language: String, word: String) {
         val w = normalize(word) ?: return
@@ -300,6 +367,11 @@ internal class PersonalLanguageModel(private val clockMs: () -> Long = System::c
         private const val TRIGRAM_WEIGHT = 4.5
         private const val BIGRAM_WEIGHT = 2.0
         private const val SAVE_EVERY = 12
+        // Personal bonus weights for autocorrect ranking (see personalBonus): log-scaled, capped well
+        // under the static correction margins so habit only settles close calls.
+        private const val UNIGRAM_BONUS_WEIGHT = 0.4
+        private const val CONTEXT_BONUS_WEIGHT = 0.6
+        const val MAX_BONUS_NATS = 2.5
 
         private fun normalize(word: String): String? {
             val clean = word.trim().lowercase().replace('\u2019', '\'')

@@ -415,8 +415,11 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         }
         token = token.dropLast(1); decision = null
     }
-    private fun decision() = decision ?: guarded(decoder.decide(lookup(token.lowercase()), taps, previous, suggestSwearWords,
-        letterSpaces, shifted())).also { decision = it }
+    private fun decision(): SpatialDecoder.Decision {
+        decoder.personalLanguage = personalLanguage
+        return decision ?: guarded(decoder.decide(lookup(token.lowercase()), taps, previous, suggestSwearWords,
+            letterSpaces, shifted())).also { decision = it }
+    }
     // The word's taps moved by one key, read on the drawn keys whether or not Adaptive touch reads [taps] on your own, made
     // only when the decoder asks; null while Whole word one key off is off or a tap's place on the keys isn't known.
     private fun shifted(): (() -> List<List<SpatialDecoder.Tap>>)? {
@@ -584,11 +587,13 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         if (!allCaps && '\'' !in token && '\u2019' !in token && engCtx && secNow != null) {
             ContextWords.choice(
                 secNow.model, token, previousText, null, sentenceStart,
+                personal = personalLanguage, beforePrevious = beforePreviousText,
             )?.takeUnless(::blocked)?.let { return cased(it) }
         }
         if (!allCaps && '\'' !in token && '\u2019' !in token && !engCtx) ContextWords.choice(
             model, token, previousText, null, sentenceStart,
             neural = neuralLanguage, sentenceContext = NeuralContext.words(before),
+            personal = personalLanguage, beforePrevious = beforePreviousText,
         )?.takeUnless(::blocked)?.let { return capitalised(it) ?: it }
         if (model.language == "en") {
             englishFixes[lower]?.takeUnless(::blocked)?.let { return if (allCaps) {
@@ -899,7 +904,8 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         val protectedByGrammar = model.language == "es" && SpanishGrammar.protects(text, rest, model)
         if (grammarChoice == null && protectedByGrammar) return null
         val contextChoice = if (grammarChoice == null && ContextWords.decides(model.language))
-            ContextWords.choice(model, key, prev, nextWord.lowercase(), startsSentence(rest))
+            ContextWords.choice(model, key, prev, nextWord.lowercase(), startsSentence(rest),
+                personal = personalLanguage, beforePrevious = prev2)
         else null
         val snapshotChoice = if (grammarChoice == null && contextChoice == null && snapshot != null && policy != null && snapshot.before == rest)
             repairMemory?.revise(snapshot, next, policy, decoder, neuralLanguage, suggestSwearWords)?.to
@@ -1015,6 +1021,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     }
 
     private fun secondaryDecision(sec: SpatialDecoder): SpatialDecoder.Decision? {
+        sec.personalLanguage = personalLanguage
         val grid = pointGrid ?: return null
         if (points.size != token.length) return null
         val secTaps = points.indices.map { i -> sec.score(grid, points[i].x, points[i].y, loosening.getOrElse(i) { 1.0 }) }

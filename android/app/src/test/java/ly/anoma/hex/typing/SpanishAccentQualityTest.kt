@@ -37,10 +37,13 @@ class SpanishAccentQualityTest {
     }
 
     /** Type a whole sentence of unaccented forms, ending each word with a space (or [ending]). */
-    private fun simulate(sentence: String, ending: Char = ' '): String {
+    private fun simulate(sentence: String, ending: Char = ' ', personal: PersonalLanguageModel? = null): String {
         val repair = RetroactiveRepair()
         val policy = RetroactiveRepair.Policy(allowed = true, selection = false, after = "", field = repair.fieldEpoch, now = 1_000L)
-        val w = TypingWord(SpatialDecoder(esModel), spatial = true).apply { repairMemory = repair }
+        val w = TypingWord(SpatialDecoder(esModel), spatial = true).apply {
+            repairMemory = repair
+            personalLanguage = personal
+        }
         val out = StringBuilder()
         val parts = sentence.split(' ')
         for ((idx, token) in parts.withIndex()) {
@@ -64,11 +67,11 @@ class SpanishAccentQualityTest {
 
     private data class Case(val typed: String, val expected: String, val ending: Char = ' ')
 
-    private fun runCategory(name: String, cases: List<Case>, hardGate: Boolean): Pair<Int, Int> {
+    private fun runCategory(name: String, cases: List<Case>, hardGate: Boolean, personal: PersonalLanguageModel? = null): Pair<Int, Int> {
         var ok = 0
         val failures = ArrayList<String>()
         for (case in cases) {
-            val got = simulate(case.typed, case.ending)
+            val got = simulate(case.typed, case.ending, personal)
             if (got == case.expected) ok++ else failures.add("typed='${case.typed}' expected='${case.expected}' got='$got'")
         }
         println("ACCENT $name: $ok/${cases.size}")
@@ -225,6 +228,38 @@ class SpanishAccentQualityTest {
             val (ok, n) = runCategory(name, cases, hard)
             totalOk += ok; total += n
         }
+        // Personal habits (mechanism check, not a quality claim): a model trained on the phrases this
+        // writer keeps committing flips the two static-model misses below and leaves the guards intact,
+        // even at maximum bonus. Without the personal model both flips stay unaccented (see probe).
+        val personal = PersonalLanguageModel { 100L * 86_400_000L }
+        fun train(sentence: String, times: Int) {
+            repeat(times) {
+                var prev2: String? = null
+                var prev: String? = null
+                var start = true
+                for (word in sentence.split(' ')) {
+                    personal.record("es", prev, word.lowercase(), beforePrevious = prev2, sentenceStart = start)
+                    prev2 = prev; prev = word.lowercase(); start = false
+                }
+            }
+        }
+        train("todo está bien", 10)
+        train("está bien", 10)
+        train("ella hacía la cama todas las mañanas", 8)
+        train("no sé qué viene mañana", 10)
+        train("no sé qué pasa aquí", 10)
+        train("el documento está listo", 6)
+        train("mi hermana está cansada", 6)
+        val (pOk, pN) = runCategory("personal habits", listOf(
+            Case("ella hacia la cama", "ella hacía la cama"),
+            Case("en esta bien", "en está bien"),
+            Case("todo esta bien", "todo está bien"),
+            Case("esta casa es grande", "esta casa es grande"),
+            Case("esta manana hace frio", "esta mañana hace frío"),
+            Case("no se puede salir", "no se puede salir"),
+            Case("se ve muy bien", "se ve muy bien"),
+        ), hardGate = true, personal = personal)
+        totalOk += pOk; total += pN
         println("ACCENT total: $totalOk/$total")
         assertTrue("overall accent accuracy $totalOk/$total", total * 100 <= 100 * totalOk + 5 * total)
     }

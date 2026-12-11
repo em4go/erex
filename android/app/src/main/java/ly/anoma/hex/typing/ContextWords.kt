@@ -291,6 +291,8 @@ internal object ContextWords {
         startsSentence: Boolean,
         neural: NeuralLanguageModel? = null,
         sentenceContext: List<String> = emptyList(),
+        personal: PersonalLanguageModel? = null,
+        beforePrevious: String? = null,
     ): String? {
         val lower = word.lowercase()
         val group = groupOf[model.language]?.get(lower) ?: return null
@@ -325,7 +327,10 @@ internal object ContextWords {
             val blended = if (neuralScores != null) {
                 NeuralContext.blendedCost(base, neuralScores[candLower] ?: Float.NaN, 0.65)
             } else base
-            return if (model.language == "es") blended + spanishGrammarAdjustment(candLower, previous, next) else blended
+            // Your own habit ([PersonalLanguageModel.personalBonus], capped): a form you keep committing
+            // in this context settles a close call — never enough alone to cross the margins below.
+            val bonus = personal?.personalBonus(model.language, candLower, previous, beforePrevious) ?: 0.0
+            return (if (model.language == "es") blended + spanishGrammarAdjustment(candLower, previous, next) else blended) - bonus
         }
         if (keepsVerb(model.language, lower, previous)) return null
         val own = score(word)

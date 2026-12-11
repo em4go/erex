@@ -48,6 +48,42 @@ class PersonalLanguageModelTest {
         assertEquals(listOf("preocupes"), model.completions("es", "preo", previous = "te", limit = 2, beforePrevious = "no"))
     }
 
+    @Test fun personalBonusGrowsCapsDecaysAndIgnoresUnknown() {
+        var day = 100L
+        val model = PersonalLanguageModel { day * 86_400_000L }
+        assertEquals(0.0, model.personalBonus("es", "está", "ella"), 1e-9)
+        repeat(3) { model.record("es", "ella", "está") }
+        val small = model.personalBonus("es", "está", "ella")
+        assertTrue(small > 0.0)
+        // A bigram seen once earns no context bonus: unigram only (0.4 * ln 2).
+        val once = PersonalLanguageModel { 100L * 86_400_000L }.apply { record("es", "ella", "está") }
+        assertEquals(0.4 * kotlin.math.ln(2.0), once.personalBonus("es", "está", "ella"), 0.01)
+        repeat(100) { model.record("es", "ella", "está") }
+        assertEquals(PersonalLanguageModel.MAX_BONUS_NATS, model.personalBonus("es", "está", "ella"), 1e-9)
+        assertEquals(0.0, model.personalBonus("es", "inexistente", "ella"), 1e-9)
+        // The same habit 60 days older (21-day half-life) is worth far less.
+        val aged = PersonalLanguageModel { day * 86_400_000L }
+        repeat(5) { aged.record("es", "ella", "está") }
+        val fresh = aged.personalBonus("es", "está", "ella")
+        day += 60
+        assertTrue(aged.personalBonus("es", "está", "ella") < fresh)
+    }
+
+    @Test fun unrecordTakesBackOneRecordedCommit() {
+        val model = PersonalLanguageModel { 100L * 86_400_000L }
+        repeat(3) { model.record("es", "todo", "está") }
+        val full = model.personalBonus("es", "está", "todo")
+        model.unrecord("es", "todo", "está")
+        val less = model.personalBonus("es", "está", "todo")
+        assertTrue(less < full)
+        model.unrecord("es", "todo", "está")
+        model.unrecord("es", "todo", "está")
+        assertEquals(0.0, model.personalBonus("es", "está", "todo"), 1e-9)
+        // Undoing a word never recorded is a no-op, never negative.
+        model.unrecord("es", "todo", "está")
+        assertEquals(0.0, model.personalBonus("es", "está", "todo"), 1e-9)
+    }
+
     @Test fun previousTwoWordsStopsAtPunctuationAndNewlines() {
         assertEquals("qué" to "tal", TypingWord.previousTwoWords("Hola qué tal "))
         assertEquals("a" to "lo", TypingWord.previousTwoWords("a lo "))

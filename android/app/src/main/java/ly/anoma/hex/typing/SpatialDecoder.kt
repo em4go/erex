@@ -28,6 +28,9 @@ internal class KeyGrid @JvmOverloads constructor(val centres: Map<Char, KeyPoint
 internal class SpatialDecoder(val model: TypingModel) {
     /** Your own words (`PersonalWords`), read beside the model's; null or empty without any. */
     @Volatile var personal: PersonalWords? = null
+    /** Your learned phrases (`PersonalLanguageModel`), when Labs › Learn your phrases is on: its capped
+     * per-word bonus settles close candidate costs in [decide], the literal word's included. */
+    @Volatile var personalLanguage: PersonalLanguageModel? = null
     /** Keyboard › Swipe typing's reader for this language, made at the first swipe. */
     val swipe by lazy { SwipeReader(this) }
     /** `spaceCost`: what reading this tap as a space the finger missed costs when it landed on
@@ -238,6 +241,11 @@ internal class SpatialDecoder(val model: TypingModel) {
         val prevAgreement = if (model.language == "es" && previous >= 0) model.text(previous) else null
         if (yours >= 0) lm = minOf(lm, USER_WORD_COST)
         if (prevAgreement != null) lm += SpanishAgreement.costDelta(prevAgreement, typed, model)
+        // Your habit: a word you keep committing after this one (and before it) is cheaper, capped —
+        // the literal word gets the same discount, so habit defends it against being corrected away.
+        val learned = personalLanguage
+        fun bonus(text: String): Double = learned?.personalBonus(model.language, text, prevAgreement, null) ?: 0.0
+        lm = (lm - bonus(typed)).coerceAtLeast(0.0)
         var cost = lmWeight * lm
         for (i in taps.indices) cost += taps[i].cost[model.code(typed[i])]
         if (!cost.isFinite()) return none
@@ -246,7 +254,8 @@ internal class SpatialDecoder(val model: TypingModel) {
         for ((w, spatial) in search(taps, 0, taps.size, 1, swears, previous).sortedWith(spatialOrder).take(5)) if (w != literal) {
             val candText = model.text(w)
             val agree = if (prevAgreement != null) SpanishAgreement.costDelta(prevAgreement, candText, model) else 0.0
-            readings.add(Reading(candText, spatial + lmWeight * (model.languageCost(previous, w) + agree), model.frequencyCost(w)))
+            val candLm = (model.languageCost(previous, w) + agree - bonus(candText)).coerceAtLeast(0.0)
+            readings.add(Reading(candText, spatial + lmWeight * candLm, model.frequencyCost(w)))
         }
         if (personal != null) for ((w, spatial) in search(taps, 0, taps.size, 1, swears, previous, personal).sortedWith(spatialOrder).take(3))
             if (w != yours) readings.add(Reading(personal.text(w), spatial + lmWeight * USER_WORD_COST, (USER_WORD_COST * 8).toInt()))
