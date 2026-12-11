@@ -308,6 +308,16 @@
     <string name="learn_phrases_detail">Remembers your frequent words and word pairs locally on this phone to improve next-word predictions</string>
     <string name="learn_phrases_reset">Reset learned phrases</string>
     <string name="learn_phrases_reset_confirm">Forget all learned words and pairs?</string>
+    <string name="backup_title">Your Erex backup</string>
+    <string name="backup_detail">One file with your settings and everything Erex learned on this phone: learned words and phrases, your own words, remembered details, blocked suggestions and usage counters. Your clipboard is never included. Keep the file private: it contains the words you type.</string>
+    <string name="backup_export">Export backup</string>
+    <string name="backup_import">Import backup</string>
+    <string name="backup_working">Working…</string>
+    <string name="backup_import_confirm">Replace this phone\'s settings and learned data with the backup\'s? The backup wins; nothing merges. Erex restarts after importing.</string>
+    <string name="backup_import_action">Import and replace</string>
+    <string name="backup_done">Backup imported. Restart Erex so it reads everything fresh; that is all there is to do.</string>
+    <string name="backup_restart">Restart Erex</string>
+    <string name="backup_error">That file could not be imported. Is it an Erex backup exported by this app?</string>
     <string name="bilingual_english">Bilingual English</string>
     <string name="bilingual_english_detail">Recognizes English words alongside another layout when tapping, keeping English words uncorrected with English suggestions</string>
     <string name="bilingual_swipe">Bilingual swipe</string>

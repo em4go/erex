@@ -115,6 +115,8 @@ internal object SettingsCatalog {
         "Labs.contact_names" to listOf("contactos", "nombres", "contact"),
         "Labs.learn_phrases" to listOf("frases", "aprender", "phrases"),
         "Labs.learn_phrases_reset" to listOf("frases", "borrar", "reset"),
+        "Privacy.backup_export" to listOf("copia", "backup", "exportar", "restaurar", "reinstalar"),
+        "Privacy.backup_import" to listOf("copia", "backup", "importar", "restaurar", "reinstalar"),
         "Labs.bilingual_english" to listOf("ingles", "bilingue", "english"),
         "Labs.bilingual_swipe" to listOf("ingles", "bilingue", "deslizar"),
         "Labs.spanish_neural_lm" to listOf("prediccion", "neuronal", "modelo", "ia"),
@@ -263,6 +265,8 @@ internal object SettingsCatalog {
         entry("Labs.usage_study", Page.Labs, R.string.usage_study, R.string.usage_study_detail, section = R.string.labs_privacy),
         entry("Labs.usage_examples", Page.Labs, R.string.usage_examples, R.string.usage_examples_detail, section = R.string.labs_privacy, requires = R.string.usage_study),
         entry("Labs.usage_paths", Page.Labs, R.string.usage_paths, R.string.usage_paths_detail, section = R.string.labs_privacy, requires = R.string.usage_examples),
+        entry("Privacy.backup_export", Page.Privacy, R.string.backup_export, R.string.backup_detail, kind = SettingKind.Action),
+        entry("Privacy.backup_import", Page.Privacy, R.string.backup_import, R.string.backup_detail, kind = SettingKind.Action),
     )
 
     /** Everything the search reads, resolved and normalized once per app language. The strings stay on the

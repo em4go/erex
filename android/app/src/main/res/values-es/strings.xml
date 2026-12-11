@@ -278,6 +278,16 @@
     <string name="learn_phrases_detail">Recuerda tus palabras y pares de palabras frecuentes de forma local en este teléfono para mejorar la predicción de la siguiente palabra</string>
     <string name="learn_phrases_reset">Restablecer frases aprendidas</string>
     <string name="learn_phrases_reset_confirm">¿Olvidar todas las palabras y pares aprendidos?</string>
+    <string name="backup_title">Tu copia de Erex</string>
+    <string name="backup_detail">Un archivo con tus ajustes y todo lo que Erex aprendió en este teléfono: palabras y frases aprendidas, tus palabras, tus datos recordados, las sugerencias bloqueadas y los contadores de uso. Tu portapapeles nunca se incluye. Guarda el archivo en privado: contiene las palabras que escribes.</string>
+    <string name="backup_export">Exportar copia</string>
+    <string name="backup_import">Importar copia</string>
+    <string name="backup_working">Trabajando…</string>
+    <string name="backup_import_confirm">¿Sustituir los ajustes y datos aprendidos de este teléfono por los de la copia? Gana la copia; no se mezcla nada. Erex se reinicia al importar.</string>
+    <string name="backup_import_action">Importar y sustituir</string>
+    <string name="backup_done">Copia importada. Reinicia Erex para que lo lea todo de nuevo; no hay nada más que hacer.</string>
+    <string name="backup_restart">Reiniciar Erex</string>
+    <string name="backup_error">No se pudo importar ese archivo. ¿Es una copia de Erex exportada por esta app?</string>
     <string name="bilingual_english">Inglés bilingüe</string>
     <string name="bilingual_english_detail">Reconoce palabras en inglés junto a otra distribución al teclear, sin autocorregirlas y ofreciendo sugerencias en inglés</string>
     <string name="bilingual_swipe">Deslizamiento bilingüe</string>
