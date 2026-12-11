@@ -207,9 +207,11 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         get() = prefs.getBoolean(LEARN_WORDS, false)
         set(value) { prefs.edit().putBoolean(LEARN_WORDS, value).apply() }
     /** Labs › Keyboard › Learn your phrases: remembers your own frequent words and word pairs locally on this phone
-     * ([PersonalLanguageModel]) to improve next-word predictions and completions. Off by default. */
+     * ([PersonalLanguageModel]) to improve next-word predictions, completions and close autocorrect calls.
+     * On by default in Erex (upstream ships it off): local, bounded, never from secure/incognito fields,
+     * and erasable from the same Labs page; an explicit off choice is kept. */
     var learnPhrases: Boolean
-        get() = prefs.getBoolean(LEARN_PHRASES, false)
+        get() = prefs.getBoolean(LEARN_PHRASES, true)
         set(value) { prefs.edit().putBoolean(LEARN_PHRASES, value).apply() }
     /** Labs › Keyboard › Bilingual English: recognizes English words alongside a non-English layout so English words
      * stay uncorrected and get English completions/fixes without switching keyboards. Off by default. */
