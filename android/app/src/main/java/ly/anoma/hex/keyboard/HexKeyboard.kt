@@ -791,10 +791,7 @@ class HexKeyboard : InputMethodService() {
     /** A dictation ended without text going in (failure, no speech, discarded): its in-field preview, if
      * any, comes back out. Inserted dictations already consumed their preview state in the engine. */
     private fun dictationCompleted(job: Long, inserted: Boolean) {
-        if (!inserted) {
-            engine.cancelDictationPreview(job)
-            view?.preview("")
-        }
+        if (!inserted) engine.cancelDictationPreview(job)
     }
 
     /** The bar records as it appears, with [beginSpeech]'s guards: a field or microphone that can't dictate
@@ -874,18 +871,13 @@ class HexKeyboard : InputMethodService() {
         }
         view?.status(phase, spoken ?: idleHint(), note != null)
     }
-    /** Fase 2 steps 2-3: segments decoded so far, shown where dictation happens (strip preview or voice bar
-     * line) and as composing text in the field, only while the field spoken in is still the field open.
-     * The composing preview is replaced whole by the final insertion; cancelling takes it back out. */
+    /** Fase 2 step 3: segments decoded so far, as composing text in the field itself — the one place
+     * partial text is shown (never over the strip's waveform or the voice bar: the waveform stays the
+     * clean “it hears you” signal). Only while the field spoken in is still the field open. The composing
+     * preview is replaced whole by the final insertion; cancelling takes it back out. */
     private fun showPartial(text: String, spokenIn: Int, language: String?, job: Long) {
         if (!field.takes(spokenIn, currentInputConnection != null, engine.secure)) return
         engine.dictationPreview(text, language, job)
-        val voice = bar
-        if (voice != null) {
-            voice.preview(text)
-            return
-        }
-        view?.preview(text)
     }
     /** The bar's line for [phase] when there is no note. */
     private fun barText(phase: SpeechPhase) = getString(when (phase) {

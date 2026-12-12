@@ -92,12 +92,6 @@ internal class VoiceBarView(context: Context, private val tap: () -> Unit, priva
     /** [message] in the well, with the level while [phase] records and a spinner while it transcribes.
      * ✓ waits only while transcribing: idle it starts a dictation, so a blocked or failed start can retry. */
     fun status(phase: SpeechPhase, message: String) {
-        // A preview (below) weighted the well toward its text; a status line takes the old layout back.
-        (statusText.layoutParams as LayoutParams).apply { width = LayoutParams.WRAP_CONTENT; weight = 0f }
-        (scope.layoutParams as LayoutParams).weight = 1f
-        statusText.ellipsize = TextUtils.TruncateAt.END
-        statusText.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        requestLayout()
         statusText.text = message
         statusText.contentDescription = message
         val recording = phase == SpeechPhase.Opening || phase == SpeechPhase.Listening
@@ -112,20 +106,6 @@ internal class VoiceBarView(context: Context, private val tap: () -> Unit, priva
             else -> R.string.keyboard_hex
         })
         spinner.visibility = if (phase == SpeechPhase.Transcribing) VISIBLE else GONE
-    }
-
-    /** Fase 2 step 2: segments decoded so far, in the well beside a compressed waveform. Never a live
-     * region and never a content description: per-segment cumulative text must not be announced whole
-     * again and again; Recording/Transcribing remain the announcements, as in the strip. The tail of
-     * the text is what matters, so it ellipsizes at the start. */
-    fun preview(text: String) {
-        (statusText.layoutParams as LayoutParams).apply { width = 0; weight = 0.6f }
-        (scope.layoutParams as LayoutParams).weight = 0.4f
-        requestLayout()
-        statusText.ellipsize = TextUtils.TruncateAt.START
-        statusText.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_NONE
-        statusText.contentDescription = null
-        statusText.text = text
     }
 
     fun setLevel(value: Float) = scope.push(value)

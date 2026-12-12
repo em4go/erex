@@ -112,8 +112,6 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
 
     private val well = FrameLayout(context)
     private val scope = DotScopeView(context)
-    /** Fase 2 step 2: what the segments decoded so far say, over the waveform well while recording. */
-    private val preview = TextView(context)
     private val cancelKey = FrameLayout(context)
     private val hexKey = FrameLayout(context)
     private val hexFace = View(context)
@@ -274,21 +272,6 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         // a pane title would stay behind as the keyboard window's name).
         scope.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
         scope.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        // Fase 2 step 2: segments already decoded, over the waveform. Solid sheet behind the words so the
-        // dots stay out of the text; visual only (not a live region: the finished insertion is the event).
-        preview.apply {
-            useInter(500); setTextColor(ink); gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), 0, dp(12), 0)
-            // No solid background: the waveform stays visible around the words (a sheet-coloured halo
-            // keeps the text readable over it), because the level is still the "it hears you" signal.
-            setShadowLayer(dp(6).toFloat(), 0f, 0f, color(R.color.sheet))
-            maxLines = 2; ellipsize = TextUtils.TruncateAt.START; includeFontPadding = false
-            setLineSpacing(0f, 0.85f)
-            setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, TypedValue.COMPLEX_UNIT_DIP)
-            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-            visibility = GONE
-        }
-        well.addView(preview, LayoutParams(-1, -1))
         addView(well, LayoutParams(-1, pill, Gravity.CENTER_VERTICAL))
 
         cancelKey.apply {
@@ -662,18 +645,6 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         val state = context.getString(if (processing) R.string.keyboard_transcribing else R.string.keyboard_recording)
         if (idle) scope.contentDescription = null else scope.postDelayed({ if (!this.idle) scope.contentDescription = state }, 200)
         if (idle || phase == SpeechPhase.Opening) scope.clear()
-        if (idle || phase == SpeechPhase.Opening) clearPreview()
-    }
-
-    /** Fase 2 step 2: show the text decoded so far over the waveform. Blank hides it again. */
-    fun preview(text: String) {
-        preview.text = text
-        preview.visibility = if (text.isBlank()) GONE else VISIBLE
-    }
-
-    private fun clearPreview() {
-        preview.text = null
-        preview.visibility = GONE
     }
     /** Before [status]: this phase's hint and whether it is idle, so the caller can close the menu first. */
     fun prepare(phase: SpeechPhase, hint: String) { this.hint = hint; idle = phase == SpeechPhase.Idle }
