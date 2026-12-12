@@ -1991,17 +1991,6 @@ internal class KeyboardEngine(
      * repeats letters as before. */
     fun deleteWord(): Int {
         if (emojiQuery != null || !feedback.deleteWords || secure || keyEventEditor || selStart < 0 || selStart != selEnd || !target.connected) return -1
-        return deleteWordCore()
-    }
-
-    /** Voice command ("borra la última palabra"): the same deletion as [deleteWord] without its Labs gate —
-     * the person just asked for it out loud. */
-    fun deleteSpokenWord(): Boolean {
-        if (emojiQuery != null || secure || keyEventEditor || selStart < 0 || selStart != selEnd || !target.connected) return false
-        return deleteWordCore() > 0
-    }
-
-    private fun deleteWordCore(): Int {
         val before = target.before(2000) ?: return -1
         val length = DeleteSlide.wordLengths(before).firstOrNull() ?: return 0
         val removed = before.takeLast(length)
@@ -2016,33 +2005,6 @@ internal class KeyboardEngine(
             length
         } else -1
     }
-    /** Voice command ("borra la última frase"): deletes from just after the previous sentence break (or
-     * the start of the text) to the cursor, the sentence the cursor sits in included. */
-    fun deleteSpokenSentence(): Boolean {
-        if (emojiQuery != null || secure || keyEventEditor || selStart < 0 || selStart != selEnd || !target.connected) return false
-        val before = target.before(4000) ?: return false
-        if (before.isEmpty()) return false
-        var end = before.length
-        while (end > 0 && before[end - 1] == ' ') end--
-        // The sentence to delete ends at its closing mark (or at the cursor): find the break before it.
-        var i = if (end > 0 && before[end - 1] in ".!?…") end - 1 else end
-        var boundary = -1
-        while (i > 0) {
-            i--
-            if (before[i] in ".!?…\n") { boundary = i; break }
-        }
-        val length = before.length - (boundary + 1)
-        if (length <= 0) return false
-        val removed = before.takeLast(length)
-        val cursorBefore = selStart
-        tracker.keyboardRemoved()
-        edited(); adaptive?.forget(); resetTyping(); clearSpaces(); showStrip(emptyList())
-        if (!deleteBeforeTarget(length)) return false
-        recordTypingDeletion(removed, cursorBefore, cursorBefore - length)
-        if (feedback.keyboardTools) surface?.toolsChanged()
-        return true
-    }
-
     /** The delete slide lifted with words selected: they go, and the strip offers Undo. */
     @JvmOverloads
     fun deleteSelection(deleted: String = "") {

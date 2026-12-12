@@ -235,17 +235,6 @@ class DictationPreviewTest {
         assertEquals("Hi ", h.editor.text.toString())
     }
 
-    @Test fun spokenDeleteWordAndSentenceActOnTheField() {
-        val words = Harness(initial = "Hola mundo cruel")
-        assertTrue(words.engine.deleteSpokenWord())
-        // Like the keyboard's own word delete, the space before the word goes with it and the one
-        // after the previous word stays.
-        assertEquals("Hola mundo ", words.editor.text.toString())
-        val sentence = Harness(initial = "Hola mundo. Adios cruel mundo")
-        assertTrue(sentence.engine.deleteSpokenSentence())
-        assertEquals("Hola mundo.", sentence.editor.text.toString())
-    }
-
     @Test fun withoutAPreviewInsertionIsUnchanged() {
         val h = Harness(initial = "Hi ")
         h.engine.insertDictation("there friend.", "en")

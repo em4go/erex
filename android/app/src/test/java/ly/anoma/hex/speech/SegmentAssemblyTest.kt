@@ -23,16 +23,6 @@ class SegmentAssemblyTest {
         assertEquals(DictationLanguage.English, segmentOptions(base, listOf(Heard("hello"))).spoken)
     }
 
-    @Test fun editingCommandsMatchOnlyAsTheWholeDictation() {
-        assertEquals(DictationCommand.UndoLast, DictationCommands.detect("Borra eso."))
-        assertEquals(DictationCommand.UndoLast, DictationCommands.detect("¡Deshaz eso!"))
-        assertEquals(DictationCommand.DeleteWord, DictationCommands.detect("borra la última palabra"))
-        assertEquals(DictationCommand.DeleteSentence, DictationCommands.detect("Borra la ultima frase."))
-        assertEquals(null, DictationCommands.detect("borra eso de la lista y sigue"))
-        assertEquals(null, DictationCommands.detect("ayer borre eso sin querer"))
-        assertEquals(null, DictationCommands.detect("Hola mundo."))
-    }
-
     @Test fun aSegmentsPreviewFormatsLikeTheFinalText() {
         // The preview is SpokenText.format over joinedSegments: same words, same finishing period.
         val options = SpeechOptions(Style.Polished, DictationLanguage.Spanish, false, false)
