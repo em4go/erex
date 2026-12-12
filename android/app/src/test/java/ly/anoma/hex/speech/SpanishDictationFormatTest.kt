@@ -62,9 +62,18 @@ class SpanishDictationFormatTest {
     @Test fun newSpanishSpokenPunctuation() {
         assertEquals("[nota importante]", format("Abre corchetes nota importante cierra corchetes"))
         assertEquals("Ejemplo/ruta.", format("Ejemplo barra ruta"))
-        assertEquals("Esto — aquello.", format("Esto raya aquello"))
         assertEquals("Te escribo mañana. Pasado mañana quedamos.",
             format("Te escribo mañana punto pasado mañana quedamos"))
+    }
+
+    @Test fun spanishEmailsSpokenInWordsJoinUp() {
+        assertEquals("Escribe a juan@gmail.com.", format("Escribe a juan arroba gmail punto com"))
+        assertEquals("El correo es juan.garcia@gmail.com.",
+            format("El correo es juan punto garcia arroba gmail punto com"))
+        // An address the model already wrote joined stays exactly as it is.
+        assertEquals("Mi correo es juan@gmail.com.", format("Mi correo es juan@gmail.com"))
+        // A lone "arroba" without a domain is not an address: symbols leaves it alone.
+        assertEquals("la arroba del teclado", SpokenCleanup.symbols("la arroba del teclado", "es"))
     }
 
     @Test fun spanishCountsStayWordsInSpanish() {

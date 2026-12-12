@@ -537,8 +537,6 @@ internal object SpokenPunctuation {
                 c("cierra corchetes", Close(Bracket.Bracket), Family.Paren),
                 c("corchetes de cierre", Close(Bracket.Bracket), Family.Paren),
                 c("puntos suspensivos", Attach("…"), Family.Ellipsis),
-                c("raya", Spaced("—"), Family.Dash),
-                c("guion largo", Spaced("—"), Family.Dash),
                 c("barra", Join("/"), Family.Slash),
                 c("guion", Join("-"), Family.Hyphen),
                 c("arroba", Join("@"), Family.At),

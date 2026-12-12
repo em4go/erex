@@ -1,5 +1,6 @@
 package ly.anoma.hex.speech
 
+import java.text.Normalizer
 import java.util.Locale
 
 /** Deletion-only repairs. ES/DE/NO mirror SpokenCleanupRules; English uses explicit
@@ -213,10 +214,19 @@ internal object SpokenCleanup {
     }
     private fun english(lang: String?) = (lang ?: "en").substringBefore('-').lowercase(Locale.ROOT) == "en"
 
+    fun symbols(text: String, lang: String?): String = when {
+        english(lang) -> symbolsEnglish(text)
+        spanish(lang) -> symbolsSpanish(text)
+        else -> text
+    }
+
+    private fun spanish(lang: String?) =
+        (lang ?: "en").substringBefore('-').substringBefore('_').lowercase(Locale.ROOT) == "es"
+
     /** "at the rate" (India's name for @) before a domain, and "at sign" anywhere, become "@"; an
      * address said around it joins up in lowercase: "John at the rate Gmail dot com" -> "john@gmail.com". */
-    fun symbols(text: String, lang: String?): String {
-        if (!english(lang) || !text.contains("at", ignoreCase = true)) return text
+    private fun symbolsEnglish(text: String): String {
+        if (!text.contains("at", ignoreCase = true)) return text
         val tokens = gluedDomains(tokens(text), text)
         val edits = mutableListOf<Triple<Int, Int, String>>()
         var consumedUntil = -1
@@ -252,6 +262,98 @@ internal object SpokenCleanup {
             } else i = end + 1
         }
         return splice(text, edits)
+    }
+
+    /** Spanish addresses said in words join up like English ones: "juan punto garcia arroba gmail
+     * punto com" -> "juan.garcia@gmail.com", accents folded (addresses are ASCII). Only a complete
+     * arroba + domain pattern converts; a lone "arroba" is left for spoken punctuation's join. This is
+     * a safety net for engines that write the words out — when the model already writes the address
+     * itself (Cohere usually does), nothing here matches and nothing changes. */
+    private fun symbolsSpanish(text: String): String {
+        if (!text.contains("arroba", ignoreCase = true)) return text
+        val tokens = tokens(text)
+        val edits = mutableListOf<Triple<Int, Int, String>>()
+        var consumedUntil = -1
+        var i = 0
+        while (i < tokens.size) {
+            if (foldEs(bare(tokens[i].word)) != "arroba") { i++; continue }
+            val domain = spanishDomain(tokens, i + 1)
+            if (domain == null) { i++; continue }
+            var start = i
+            val local = mutableListOf<String>()
+            if (i - 1 > consumedUntil) {
+                tokens.getOrNull(i - 1)?.let { localPartEs(it.word) }?.let { part ->
+                    local += part; start = i - 1
+                    while (start - 2 > consumedUntil && start >= 2 && foldEs(bare(tokens[start - 1].word)) == "punto") {
+                        val before = localPartEs(tokens[start - 2].word) ?: break
+                        local.add(0, before); start -= 2
+                    }
+                }
+            }
+            var end = domain.second
+            var trailing = domain.third
+            val path = StringBuilder()
+            while (true) {
+                val sep = tokens.getOrNull(end + 1)
+                if (sep == null || foldEs(bare(sep.word)) != "barra") break
+                val segTok = tokens.getOrNull(end + 2) ?: break
+                val seg = esLabel(segTok.word) ?: break
+                path.append('/').append(seg)
+                end += 2
+                trailing = segTok.word.drop(core(segTok.word).length)
+                while (true) {
+                    val dot = tokens.getOrNull(end + 1)
+                    val sub = tokens.getOrNull(end + 2)
+                    if (dot == null || foldEs(bare(dot.word)) != "punto" || sub == null) break
+                    val subLabel = esLabel(sub.word) ?: break
+                    path.append('.').append(subLabel)
+                    end += 2
+                    trailing = sub.word.drop(core(sub.word).length)
+                }
+            }
+            val address = (local.joinToString(".") + "@" + domain.first.joinToString(".") + path)
+                .lowercase(Locale.ROOT) + trailing
+            edits += Triple(tokens[start].start, tokens[end].end, address)
+            consumedUntil = end
+            i = end + 1
+        }
+        return splice(text, edits)
+    }
+
+    private fun foldEs(s: String): String =
+        Normalizer.normalize(s.lowercase(Locale.ROOT), Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "").replace('’', '\'')
+
+    /** A domain label token, folded to ASCII ("José" -> "jose"); dotted tokens split per label. */
+    private fun esLabel(word: String): String? {
+        val folded = foldEs(core(word))
+        if (folded.isEmpty() || !folded.split('.').all(::isLabel)) return null
+        return folded
+    }
+
+    private fun localPartEs(word: String): String? {
+        val folded = foldEs(core(word))
+        if (folded.isEmpty() || !folded.first().isLetterOrDigit() || !folded.last().isLetterOrDigit() ||
+            !folded.all { it.code < 128 && (it.isLetterOrDigit() || it in "._-+") }) return null
+        return folded.takeIf { quoted -> quoted.split('.').all(::isLabel) }
+    }
+
+    /** Domain labels joined by "punto" or "." (at least two, ending in letters), its end, trailing marks. */
+    private fun spanishDomain(tokens: List<Token>, from: Int): Triple<List<String>, Int, String>? {
+        val labels = mutableListOf<String>()
+        var position = from
+        var trailing = ""
+        while (position < tokens.size) {
+            val chunk = esLabel(tokens[position].word) ?: return null
+            labels += chunk.split('.')
+            trailing = tokens[position].word.drop(core(tokens[position].word).length)
+            val following = tokens.getOrNull(position + 2)
+            if (trailing.isNotEmpty() || foldEs(bare(tokens.getOrNull(position + 1)?.word ?: "")) != "punto" ||
+                following == null || esLabel(following.word) == null) break
+            position += 2
+        }
+        val top = labels.lastOrNull() ?: return null
+        if (labels.size < 2 || top.length < 2 || !top.all(Char::isLetter)) return null
+        return Triple(labels, position, trailing)
     }
 
     // Apple's recognizer glued the domain to the marker ("at the rategmail.com"); Whisper small
