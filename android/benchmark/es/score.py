@@ -136,6 +136,7 @@ def score_run(refs, rows, formatted=None):
             "errors_plain": cohere.wer(ref_plain, hyp_plain),
             "char_edits": lev(ref_chars, norm_chars(row["text"])),
             "ref_chars": len(ref_chars),
+            "number_words": count_number_words(row["text"]),
             "hypothesis": row["text"],
         }
         if formatted is not None:
@@ -143,6 +144,7 @@ def score_run(refs, rows, formatted=None):
         if formatted is not None and cid in formatted:
             fmt_tok = cohere.tokens(formatted[cid])
             entry["formatted"] = formatted[cid]
+            entry["number_words_formatted"] = count_number_words(formatted[cid])
             entry["errors_formatted"] = cohere.wer(ref_tok, fmt_tok)
             # Words the formatter damaged: paired correctly in raw, paired wrongly (or not at all) formatted.
             _, paired_raw = align(ref_tok, hyp_tok)
@@ -153,6 +155,25 @@ def score_run(refs, rows, formatted=None):
                 and not (paired_fmt[k] is not None and fmt_tok[paired_fmt[k]] == w))
         per_clip.append(entry)
     return per_clip
+
+
+NUMBER_WORDS_ES = {
+    "cero", "uno", "una", "un", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve",
+    "diez", "once", "doce", "trece", "catorce", "quince", "dieciseis", "diecisiete", "dieciocho",
+    "diecinueve", "veinte", "veintiuno", "veintidos", "veintitres", "veinticuatro", "veinticinco",
+    "veintiseis", "veintisiete", "veintiocho", "veintinueve", "treinta", "cuarenta", "cincuenta",
+    "sesenta", "setenta", "ochenta", "noventa", "cien", "ciento", "doscientos", "trescientos",
+    "cuatrocientos", "quinientos", "seiscientos", "setecientos", "ochocientos", "novecientos",
+    "mil", "millon", "millones",
+}
+
+
+def count_number_words(text):
+    """Spoken-number words left in a hypothesis, accent-folded. The WER tokenizer folds these to digits
+    on both sides (so the headline WER cannot see them); this is the delivered-text metric that can."""
+    folded = "".join(c if c.isalnum() else " " for c in unicodedata.normalize("NFC", text).lower())
+    folded = "".join(c for c in unicodedata.normalize("NFD", folded) if unicodedata.category(c) != "Mn")
+    return sum(1 for tok in folded.split() if tok in NUMBER_WORDS_ES)
 
 
 def variant_of(cid):
@@ -190,6 +211,7 @@ def summarize(per_clip):
         "audio_s": round(sum(c["audio_s"] for c in per_clip), 2),
         "wer": rate("errors", "ref_words"), "wer_ci": [round(100 * bw[125], 2), round(100 * bw[-126], 2)],
         "wer_plain": rate("errors_plain", "ref_words_plain"), "cer": rate("char_edits", "ref_chars"),
+        "number_words_per_100_ref": round(100 * sum(c["number_words"] for c in per_clip) / max(1, sum(c["ref_words"] for c in per_clip)), 2),
         "by_variant": by_variant,
         "rtf_median": round(statistics.median(rtf), 3), "rtf_p95": round(p95(rtf), 3),
         "wall_p50_ms": round(statistics.median(walls), 1), "wall_p95_ms": round(p95(walls), 1),
@@ -199,6 +221,9 @@ def summarize(per_clip):
     if any("errors_formatted" in c for c in per_clip):
         formatted_clips = [c for c in per_clip if "errors_formatted" in c]
         out["wer_formatted"] = rate("errors_formatted", "ref_words", formatted_clips)
+        out["number_words_formatted_per_100_ref"] = round(
+            100 * sum(c.get("number_words_formatted", 0) for c in formatted_clips)
+            / max(1, sum(c["ref_words"] for c in formatted_clips)), 2)
         out["damaged_words"] = sum(c.get("damaged_words", 0) for c in formatted_clips)
         out["formatted_missing"] = sum(1 for c in per_clip if c.get("formatted_missing"))
     return out

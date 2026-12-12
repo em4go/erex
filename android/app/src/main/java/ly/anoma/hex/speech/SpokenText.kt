@@ -1,6 +1,7 @@
 package ly.anoma.hex.speech
 
 import java.util.Locale
+import ly.anoma.hex.typing.SpanishQuestionMarks
 
 /** iOS's DictationPipeline and TranscriptFormatter: string rules and Labs › Learn from my fixes' local word
  * pairs, no remote rewriting. */
@@ -18,10 +19,16 @@ internal object SpokenText {
         val spelled = VocabularySpelling.apply(options.vocabulary, fixed)
         if (options.style == Style.Verbatim || raw.isBlank()) return finished(style(spelled, options.style, language), options, language)
         val spoken = SpokenCleanup.counts(SpokenCleanup.symbols(spelled.trim(), language), language)
-        val cleaned = if (options.clean) SpokenCleanup.clean(spoken, language) else spoken
+        // Spanish numbers in words become digits before cleanup/style (so "tres coma cinco" reaches the
+        // punctuation guards as a decimal, not as a blocked "coma"); English numbers already arrive as
+        // digits from today's model or were converted at decode for the faster engines.
+        val numbered = if (language == "es") SpokenNumbersSpanish.digits(spoken, options.recognitionHints) else spoken
+        val cleaned = if (options.clean) SpokenCleanup.clean(numbered, language) else numbered
         val styled = style(cleaned, options.style, language, options.endWithPeriod, options.formatLists, options.spokenPunctuation)
+        // A Spanish question the model punctuated but did not open gets its ¿/¡ and accent back.
+        val marked = if (language == "es") SpanishQuestionMarks.applyToDictation(styled) else styled
         // French spacing goes last, since every style takes the spaces before marks out; Verbatim keeps the model's.
-        return FrenchSpacing.apply(finished(styled, options, language), language)
+        return FrenchSpacing.apply(finished(marked, options, language), language)
     }
 
     /** Lowercase follows the language's own case: Turkish İ is i and I is ı. */

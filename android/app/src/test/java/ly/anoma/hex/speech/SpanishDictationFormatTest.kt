@@ -29,6 +29,44 @@ class SpanishDictationFormatTest {
         assertEquals("Te digo que no puedo ir.", format("Te digo que no puedo ir.", clean = true))
     }
 
+    @Test fun spanishNumbersBecomeDigits() {
+        assertEquals("Tengo 25 años.", format("Tengo veinticinco años"))
+        assertEquals("El resultado es 3,5.", format("El resultado es tres coma cinco"))
+        assertEquals("Cuesta 15,40 €.", format("Cuesta quince euros con cuarenta"))
+        assertEquals("Solo el 20% vino.", format("Solo el veinte por ciento vino"))
+        assertEquals("Hay 3 perros.", format("Hay tres perros"))
+        assertEquals("Fue en 2026.", format("Fue en dos mil veintiséis"))
+        assertEquals("El tren cuesta 15.000 €.", format("El tren cuesta quince mil euros"))
+    }
+
+    @Test fun spanishTimesAndDatesBecomeDigits() {
+        assertEquals("Quedamos a las 3:30.", format("Quedamos a las tres y media"))
+        assertEquals("Quedamos a las 2:45.", format("Quedamos a las tres menos cuarto"))
+        assertEquals("Quedamos a las 3:30.", format("Quedamos a las tres dos puntos treinta"))
+        assertEquals("Es el 1 de mayo.", format("Es el primero de mayo"))
+    }
+
+    @Test fun smallSpanishNumbersStayWordsWhenSingular() {
+        assertEquals("Tengo uno nuevo.", format("Tengo uno nuevo"))
+        assertEquals("Es una casa.", format("Es una casa"))
+        assertEquals("Marca el 555.", format("Marca el cinco cinco cinco"))
+    }
+
+    @Test fun unopenedSpanishQuestionsGetTheirMarksBack() {
+        assertEquals("¿Qué hora es?", format("Que hora es?", Style.Polished))
+        assertEquals("¿Dónde vives?", format("Donde vives?", Style.Polished))
+        assertEquals("¡Que tengas buen día!", format("Que tengas buen día!", Style.Polished))
+        assertEquals("¿Qué tal?", format("¿Qué tal?", Style.Polished))
+    }
+
+    @Test fun newSpanishSpokenPunctuation() {
+        assertEquals("[nota importante]", format("Abre corchetes nota importante cierra corchetes"))
+        assertEquals("Ejemplo/ruta.", format("Ejemplo barra ruta"))
+        assertEquals("Esto — aquello.", format("Esto raya aquello"))
+        assertEquals("Te escribo mañana. Pasado mañana quedamos.",
+            format("Te escribo mañana punto pasado mañana quedamos"))
+    }
+
     @Test fun spanishCountsStayWordsInSpanish() {
         // SpokenCleanup.counts is English-only by design (InsertionTest pins the Spanish passthrough):
         // recorded here so a future Spanish numbers module flips this test deliberately, not by accident.

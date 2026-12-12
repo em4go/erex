@@ -81,6 +81,13 @@ def main():
             check(ratio <= cfg["long_clip_max_error_ratio"],
                   f"long clip {c['id']} ({c['audio_s']} s) error ratio {ratio:.2f} <= {cfg['long_clip_max_error_ratio']}")
 
+    # Delivered numbers: spoken number words still left in the text (the folded WER cannot see them).
+    max_number_words = cfg.get("max_number_words_per_100_ref_words")
+    if max_number_words is not None:
+        delivered = cand_sum.get("number_words_formatted_per_100_ref", cand_sum.get("number_words_per_100_ref"))
+        check(delivered is not None and delivered <= max_number_words,
+              f"delivered number words {delivered} per 100 ref words <= {max_number_words}")
+
     if formatted is not None:
         missing_fmt = cand_sum.get("formatted_missing", 0)
         check(missing_fmt == 0,

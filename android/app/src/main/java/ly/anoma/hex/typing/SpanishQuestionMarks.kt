@@ -112,6 +112,31 @@ internal object SpanishQuestionMarks {
         return Rewrite(original = clause, replacement = replacement)
     }
 
+    /** Dictation (Fase 3): every clause in a finished text that ends in `?`/`!` without its opening mark
+     * gets `¿`/`¡` and the interrogative accent, via the same [rewrite] typing uses when the mark is
+     * typed — the model heard the question but often drops the opening mark (and the accent). Clauses
+     * the model already opened correctly are left alone ([rewrite] returns null for them). */
+    fun applyToDictation(text: String): String {
+        var result = text
+        var searchFrom = 0
+        while (true) {
+            var idx = -1
+            for (i in searchFrom until result.length) {
+                if (result[i] == '?' || result[i] == '!') { idx = i; break }
+            }
+            if (idx < 0) return result
+            val before = result.substring(0, idx)
+            val rewrite = rewrite(before, result[idx])
+            if (rewrite == null) {
+                searchFrom = idx + 1
+                continue
+            }
+            val clauseStart = before.length - rewrite.original.length
+            result = result.substring(0, clauseStart) + rewrite.replacement + result.substring(idx + 1)
+            searchFrom = clauseStart + rewrite.replacement.length
+        }
+    }
+
     private fun findSentenceStart(before: String): Int {
         var i = before.length - 1
         while (i >= 0) {
