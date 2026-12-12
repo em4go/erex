@@ -53,6 +53,8 @@ import ly.anoma.hex.speech.LOW_MEMORY_NOTE
 import ly.anoma.hex.speech.MIC_MUTED_NOTE
 import ly.anoma.hex.speech.LocalSpeech
 import ly.anoma.hex.speech.DictationFixStore
+import ly.anoma.hex.speech.DictationCommand
+import ly.anoma.hex.speech.DictationCommands
 import ly.anoma.hex.speech.DictationPlace
 import ly.anoma.hex.speech.MicCapture
 import ly.anoma.hex.speech.Signature
@@ -914,7 +916,19 @@ class HexKeyboard : InputMethodService() {
     /** A dictation's text, for the field it was spoken in ([spokenIn]): typed there even with the keyboard hidden, or
      * dropped when that field is gone. */
     private fun commitSpeech(text: String, heard: String, options: SpeechOptions, spokenIn: Int, job: Long) {
-        if (field.takes(spokenIn, currentInputConnection != null, engine.secure)) {
+        // A whole-dictation editing command ("borra eso", "borra la última palabra") acts on the field
+        // instead of being inserted; if it cannot act (nothing to undo/delete), the dictation is kept
+        // as usual rather than vanishing.
+        val command = DictationCommands.detect(text)
+        if (command != null && field.takes(spokenIn, currentInputConnection != null, engine.secure)) {
+            engine.cancelDictationPreview(job)
+            val done = when (command) {
+                DictationCommand.UndoLast -> engine.undoDictation()
+                DictationCommand.DeleteWord -> engine.deleteSpokenWord()
+                DictationCommand.DeleteSentence -> engine.deleteSpokenSentence()
+            }
+            if (!done) keep(text, heard, options, field.appOf(spokenIn))
+        } else if (field.takes(spokenIn, currentInputConnection != null, engine.secure)) {
             if (!insertSpoken(text, heard, options)) {
                 // The editor refused the commit: keep the dictation (offered here once) instead of
                 // losing it silently, exactly as when its field went away.

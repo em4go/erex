@@ -11,6 +11,7 @@ import ly.anoma.hex.typing.TypingModel
 import ly.anoma.hex.typing.TypingPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Fase 2 step 3: segments decoded so far preview as composing text in the field, replaced whole by the
@@ -232,6 +233,17 @@ class DictationPreviewTest {
         assertFalse(h.engine.insertDictation("there friend today.", "en"))
         // The verified-refusal path deletes the preview rather than stranding it composing.
         assertEquals("Hi ", h.editor.text.toString())
+    }
+
+    @Test fun spokenDeleteWordAndSentenceActOnTheField() {
+        val words = Harness(initial = "Hola mundo cruel")
+        assertTrue(words.engine.deleteSpokenWord())
+        // Like the keyboard's own word delete, the space before the word goes with it and the one
+        // after the previous word stays.
+        assertEquals("Hola mundo ", words.editor.text.toString())
+        val sentence = Harness(initial = "Hola mundo. Adios cruel mundo")
+        assertTrue(sentence.engine.deleteSpokenSentence())
+        assertEquals("Hola mundo.", sentence.editor.text.toString())
     }
 
     @Test fun withoutAPreviewInsertionIsUnchanged() {

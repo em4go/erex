@@ -76,6 +76,14 @@ class SpanishDictationFormatTest {
         assertEquals("la arroba del teclado", SpokenCleanup.symbols("la arroba del teclado", "es"))
     }
 
+    @Test fun spellingOutLettersWritesTheWord() {
+        assertEquals("pas", format("Deletrea pe a ese"))
+        assertEquals("pase", format("Deletrea pe a ese e"))
+        assertEquals("jvñ", format("deletrea jota uve eñe"))
+        // Anything that is not only letter names is ordinary dictation, untouched.
+        assertEquals("Deletrea pe a ese medico.", format("Deletrea pe a ese medico"))
+    }
+
     @Test fun spanishCountsStayWordsInSpanish() {
         // SpokenCleanup.counts is English-only by design (InsertionTest pins the Spanish passthrough):
         // recorded here so a future Spanish numbers module flips this test deliberately, not by accident.
