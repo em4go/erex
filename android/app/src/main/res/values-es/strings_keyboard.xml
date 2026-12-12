@@ -16,6 +16,8 @@
     <string name="keyboard_note_mic_muted">El teléfono silenció el micrófono. Revisa sus Modos y el acceso al micrófono</string>
     <string name="keyboard_note_model">Modelo de voz no disponible</string>
     <string name="keyboard_note_minute">Detenido en 1 minuto</string>
+    <string name="keyboard_note_interrupted">Grabación interrumpida: lo escrito es lo que se oyó.</string>
+    <string name="keyboard_note_segment">No se pudo transcribir una parte. El resto está ahí.</string>
     <string name="keyboard_note_swipe">La escritura deslizando aún no está disponible en %1$s</string>
     <string name="keyboard_note_dismiss">Descartar</string>
     <string name="keyboard_note_learned">Se añadió “%1$s” a tu diccionario. Toca para quitarla</string>

@@ -2179,9 +2179,11 @@ internal class KeyboardEngine(
      * usual, with the signature on a line of its own. The next dictation starts on a new line below that
      * signature while the signed text is still right before the cursor, so it is never lowercased or
      * spaced onto the signature line. */
+    /** Whether the text went in. An editor that refuses the commit reports false here so the caller can
+     * keep the dictation instead of losing it silently. */
     fun insertDictation(text: String, language: String?, signature: Boolean = false, heard: String? = null,
-                        learn: Boolean = false) {
-        if (!target.connected) return
+                        learn: Boolean = false): Boolean {
+        if (!target.connected) return false
         // Fase 2 step 3: our in-field preview may still be composing at the cursor (verified: the text
         // right before it is exactly it), already finished into real text ([dictationPreviewLost]), or
         // gone with its field. Verified: shape against the anchors the preview used and let the commit
@@ -2260,6 +2262,7 @@ internal class KeyboardEngine(
             if (hasPreview && selStart >= 0) recordExpectedCaret(selStart)
             scheduleDictationCheck()
         }
+        return committed
     }
 
     /** Keeps the tracker's clock while it follows a dictation or holds one for a redictation. */

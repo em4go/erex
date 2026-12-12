@@ -10,6 +10,7 @@ import ly.anoma.hex.typing.Suggestion
 import ly.anoma.hex.typing.TypingModel
 import ly.anoma.hex.typing.TypingPreferences
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 /** Fase 2 step 3: segments decoded so far preview as composing text in the field, replaced whole by the
@@ -59,6 +60,7 @@ class DictationPreviewTest {
         var composingStart = -1
         var composingEnd = -1
         val composed = ArrayList<String>()
+        var rejectCommits = false
         override val connected = true
 
         override fun before(length: Int) = text.substring(0, cursorStart).takeLast(length)
@@ -68,6 +70,7 @@ class DictationPreviewTest {
         override fun capsMode(mask: Int) = mask
 
         override fun commit(value: String): Boolean {
+            if (rejectCommits) return false
             val lo = if (composingStart >= 0) composingStart else minOf(cursorStart, cursorEnd)
             val hi = if (composingStart >= 0) composingEnd else maxOf(cursorStart, cursorEnd)
             text.replace(lo, hi, value)
@@ -218,6 +221,17 @@ class DictationPreviewTest {
         h.engine.dictationPreview("again.", "en", owner = 7L)
         assertEquals("Hello world", h.editor.text.toString())
         assertEquals(emptyList<String>(), h.editor.composed)
+    }
+
+    @Test fun arefusedCommitReportsFalseAndTakesThePreviewOut() {
+        val h = Harness(initial = "Hi ")
+        h.engine.dictationPreview("there friend.", "en", owner = 7L)
+        assertEquals("Hi there friend", h.editor.text.toString())
+        h.editor.rejectCommits = true
+        // The caller (HexKeyboard) keeps the dictation instead of losing it silently.
+        assertFalse(h.engine.insertDictation("there friend today.", "en"))
+        // The verified-refusal path deletes the preview rather than stranding it composing.
+        assertEquals("Hi ", h.editor.text.toString())
     }
 
     @Test fun withoutAPreviewInsertionIsUnchanged() {

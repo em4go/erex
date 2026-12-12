@@ -132,6 +132,12 @@ internal const val SILENCED_MS = 1000
 /** Said instead of "No speech heard" when [Silenced] ends a dictation. */
 internal const val MIC_MUTED_NOTE = "The phone muted the microphone"
 
+/** A read error cut the capture short after some audio: what was heard still transcribes, and says so. */
+internal const val RECORDING_INTERRUPTED_NOTE = "Recording interrupted"
+
+/** One sealed segment failed to decode while the rest did: the text has a hole there, and says so. */
+internal const val SEGMENT_FAILED_NOTE = "A segment couldn't be transcribed"
+
 /** Whether a recording has so far read only exact zeros for [SILENCED_MS], fed its samples in order (leaving out the
  * head Labs › Dictation sounds zeroes itself). Once one sample isn't 0 it never is. */
 internal class Silenced(private val rate: Int = 16_000) {
@@ -257,7 +263,18 @@ internal class MicCapture(
         var segLoaded = false
     }
     private val main = Handler(Looper.getMainLooper())
-    private val recorder = Executors.newSingleThreadExecutor { Thread(it, "Hex dictation") }
+    // The recorder runs at urgent-audio priority: since Fase 2 segments decode while recording, its
+    // 40 ms reads must win over the decode workers or audio is lost silently. The transcriber stays at
+    // default priority on purpose: the ggml pool it spawns inherits its creator's priority, and decode
+    // speed matters more than preempting a recorder that mostly blocks on read anyway.
+    private val recorder = Executors.newSingleThreadExecutor { runnable ->
+        object : Thread(runnable, "Hex dictation") {
+            override fun run() {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
+                super.run()
+            }
+        }
+    }
     private val transcriber = Executors.newSingleThreadExecutor { Thread(it, "Hex transcription") }
     /** The dictation holding the microphone. */
     private var active: Ticket? = null
@@ -433,6 +450,22 @@ internal class MicCapture(
             if (inserted != 0L) ms(inserted) else null, spent.cpuMs, spent.timings, spent.ran, spent.threads, spent.choice)
     }
 
+    /** The final decode failed: whatever segments already decoded still go in (with the failure as their
+     * note) instead of taking the whole dictation down with the last segment. */
+    private fun completeWithPriorOrFail(ticket: Ticket, failedNote: String) {
+        val prior = synchronized(ticket.segmentHeards) { ticket.segmentHeards.toList() }
+        val joined = joinedSegments(prior)
+        if (joined.isBlank()) {
+            complete(ticket, failedNote, failed = true)
+            return
+        }
+        val options = segmentOptions(ticket.options, prior)
+        val text = SpokenText.format(joined, options)
+        if (text.isEmpty()) complete(ticket, "No speech heard")
+        else complete(ticket, dictationNote(SEGMENT_FAILED_NOTE, prior.firstNotNullOfOrNull { it.note }),
+            text, joined, options)
+    }
+
     /** Recording stopped with audio to transcribe: queue it behind earlier dictations. [note] goes with its text.
      * [skipFinal]: the final segment held no voiced block (the dictation ended right after a seal), so there
      * is nothing in it to decode — decoding silence only risks a hallucinated word joining the text. */
@@ -451,8 +484,10 @@ internal class MicCapture(
                 val pending = synchronized(ticket) { ticket.pendingChunks.toList().also { ticket.pendingChunks.clear() } }
                 for (chunk in pending) {
                     if (ticket.cancelled) return@execute
-                    val heardChunk = recognizer.decode(chunk, chunk.size, ticket.options, ticket.job)
+                    val decodedChunk = recognizer.decode(chunk, chunk.size, ticket.options, ticket.job)
                     accumulateSpent(ticket, recognizer.spent(ticket.job))
+                    val heardChunk = if (decodedChunk.text == null)
+                        Heard(null, decodedChunk.note ?: SEGMENT_FAILED_NOTE, decodedChunk.spoken) else decodedChunk
                     synchronized(ticket.segmentHeards) { ticket.segmentHeards += heardChunk }
                     synchronized(ticket) { ticket.backlogSamples -= chunk.size }
                 }
@@ -485,9 +520,9 @@ internal class MicCapture(
                 else complete(ticket, dictationNote(note, heard.note ?: prior.firstNotNullOfOrNull { it.note }),
                     text, joined, options)
             } catch (_: UnsatisfiedLinkError) {
-                complete(ticket, "Speech model unavailable", failed = true)
+                completeWithPriorOrFail(ticket, "Speech model unavailable")
             } catch (_: Exception) {
-                complete(ticket, "Couldn’t transcribe. Try again.", failed = true)
+                completeWithPriorOrFail(ticket, "Couldn’t transcribe. Try again.")
             } finally {
                 decoding = null
             }
@@ -520,8 +555,9 @@ internal class MicCapture(
             .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
             .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_IN_MONO)
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-            // Two seconds, so the reader can fall behind while an earlier dictation transcribes.
-            .setBufferSizeInBytes(maxOf(minBuffer, rate * 2 * 2)).build()
+            // Four seconds, so the reader can fall behind while an earlier dictation (or a sealed
+            // segment) transcribes on the fast cores.
+            .setBufferSizeInBytes(maxOf(minBuffer, rate * 4 * 2)).build()
         // Fase 2: the buffer holds one segment at a time (sealed at a pause, below), so its 60 s is a
         // per-segment bound, not a dictation cap. [edges]/count-for-end stay over the whole dictation;
         // segEdges/segCount reset per segment.
@@ -535,6 +571,7 @@ internal class MicCapture(
         var recordingStarted = 0L
         val silence = Silenced(rate)
         var silenced = false
+        var interrupted = false
         var spoke = false
         try {
             check(record.state == AudioRecord.STATE_INITIALIZED)
@@ -574,11 +611,11 @@ internal class MicCapture(
                 val n = record.read(pcm, segCount, minOf(block, pcm.size - segCount), AudioRecord.READ_BLOCKING)
                 if (n == 0) {
                     if (++emptyReads <= 10) continue
-                    if (totalCount > 0) break
+                    if (totalCount > 0) { interrupted = true; break }
                     error("AudioRecord returned 0")
                 }
                 if (n < 0) {
-                    if (totalCount > 0) break
+                    if (totalCount > 0) { interrupted = true; break }
                     error("AudioRecord read error: $n")
                 }
                 emptyReads = 0
@@ -632,8 +669,11 @@ internal class MicCapture(
                                 decoding = ticket
                                 try {
                                     if (ticket.cancelled) return@execute
-                                    val heardSeg = recognizer.decode(segmentPcm, paddedSeg, ticket.options, ticket.job)
+                                    val decodedSeg = recognizer.decode(segmentPcm, paddedSeg, ticket.options, ticket.job)
                                     accumulateSpent(ticket, recognizer.spent(ticket.job))
+                                    // A failed segment must say so in the result, never vanish silently.
+                                    val heardSeg = if (decodedSeg.text == null)
+                                        Heard(null, decodedSeg.note ?: SEGMENT_FAILED_NOTE, decodedSeg.spoken) else decodedSeg
                                     synchronized(ticket.segmentHeards) { ticket.segmentHeards += heardSeg }
                                     // Fase 2 step 2: publish what is decoded so far, while recording continues.
                                     // Formatted exactly as the final text will be; the surface decides whether
@@ -657,7 +697,7 @@ internal class MicCapture(
                                         }
                                     }
                                 } catch (_: Throwable) {
-                                    synchronized(ticket.segmentHeards) { ticket.segmentHeards += Heard(null) }
+                                    synchronized(ticket.segmentHeards) { ticket.segmentHeards += Heard(null, SEGMENT_FAILED_NOTE) }
                                 } finally {
                                     synchronized(ticket) { ticket.backlogSamples -= paddedSeg }
                                     decoding = null
@@ -740,6 +780,6 @@ internal class MicCapture(
         val padded = maxOf(kept, rate + rate / 10)
         val trimmed = ShortArray(padded)
         pcm.copyInto(trimmed, 0, span.first, span.last + 1)
-        transcribe(ticket, trimmed, padded, null, skipFinal)
+        transcribe(ticket, trimmed, padded, if (interrupted) RECORDING_INTERRUPTED_NOTE else null, skipFinal)
     }
 }

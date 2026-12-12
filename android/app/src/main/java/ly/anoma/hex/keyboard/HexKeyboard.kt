@@ -23,6 +23,7 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import android.inputmethodservice.InputMethodService
+import android.net.Uri
 import android.util.Size
 import android.util.TypedValue
 import android.view.KeyEvent
@@ -93,6 +94,8 @@ internal fun Context.speechNote(note: String?) = when (note) {
     MIC_MUTED_NOTE -> getString(R.string.keyboard_note_mic_muted)
     "Speech model unavailable" -> getString(R.string.keyboard_note_model)
     "Stopped at 1 minute" -> getString(R.string.keyboard_note_minute)
+    "Recording interrupted" -> getString(R.string.keyboard_note_interrupted)
+    "A segment couldn't be transcribed" -> getString(R.string.keyboard_note_segment)
     LOW_MEMORY_NOTE -> getString(R.string.keyboard_note_low_memory)
     else -> note
 }
@@ -870,6 +873,22 @@ class HexKeyboard : InputMethodService() {
             return
         }
         view?.status(phase, spoken ?: idleHint(), note != null)
+        // No microphone permission: the hint line is the way out (a dead end otherwise — the IME cannot
+        // ask for the permission itself, and the strip's idle hint is not clickable today).
+        if (phase == SpeechPhase.Idle && spoken == null &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+            view?.permissionHint { openMicSettings() }
+    }
+
+    /** The microphone permission's way out from the keyboard: this app's system settings page (where the
+     * permission toggle lives), falling back to Erex's own pages if that intent is refused. */
+    private fun openMicSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", packageName, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+            openKeyboardSettings()
+        }
     }
     /** Fase 2 step 3: segments decoded so far, as composing text in the field itself — the one place
      * partial text is shown (never over the strip's waveform or the voice bar: the waveform stays the
@@ -895,21 +914,27 @@ class HexKeyboard : InputMethodService() {
     /** A dictation's text, for the field it was spoken in ([spokenIn]): typed there even with the keyboard hidden, or
      * dropped when that field is gone. */
     private fun commitSpeech(text: String, heard: String, options: SpeechOptions, spokenIn: Int, job: Long) {
-        if (field.takes(spokenIn, currentInputConnection != null, engine.secure)) insertSpoken(text, heard, options)
-        else {
+        if (field.takes(spokenIn, currentInputConnection != null, engine.secure)) {
+            if (!insertSpoken(text, heard, options)) {
+                // The editor refused the commit: keep the dictation (offered here once) instead of
+                // losing it silently, exactly as when its field went away.
+                engine.cancelDictationPreview(job)
+                keep(text, heard, options, field.appOf(spokenIn))
+            }
+        } else {
             // Not going into the field it was spoken in: its preview must not linger there as composing text.
             engine.cancelDictationPreview(job)
             keep(text, heard, options, field.appOf(spokenIn))
         }
         leaveVoiceOnly()
     }
-    private fun insertSpoken(text: String, heard: String, options: SpeechOptions) {
+    private fun insertSpoken(text: String, heard: String, options: SpeechOptions): Boolean {
         // Read now, so a toggle or text changed while it transcribed applies to this dictation. Hex's own
         // fields, such as Settings' practice box, never get the signature.
         val own = currentInputEditorInfo?.packageName == packageName
         val signed = if (own) null else Signature.append(text, preferences.signatureText, preferences.signature,
             preferences.signatureSameLine)
-        engine.insertDictation(signed ?: text, if (options.translate) "en" else options.spoken.code, signed != null,
+        return engine.insertDictation(signed ?: text, if (options.translate) "en" else options.spoken.code, signed != null,
             heard, options.learnFixes && preferences.learnFixes && !options.translate)
     }
 

@@ -144,6 +144,8 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard, val 
         if (idle) keys.refreshSpace()
         strip.update()
     }
+    /** The hint line is a way out (no microphone permission): tapping it runs [action]. */
+    fun permissionHint(action: () -> Unit) = strip.permissionHint(action)
     /** iPhone Hex's light tap as dictation starts; as the microphone closes (done, cancelled or failed), a
      * lighter tick that iPhone Hex doesn't have, so someone using TalkBack, which is quiet while Hex records,
      * feels both ends: a click and a tick, as Android's own pair for a gesture's start and end. */

@@ -648,6 +648,13 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     }
     /** Before [status]: this phase's hint and whether it is idle, so the caller can close the menu first. */
     fun prepare(phase: SpeechPhase, hint: String) { this.hint = hint; idle = phase == SpeechPhase.Idle }
+
+    /** The hint line is a way out (no microphone permission): tapping it runs [action] — except while the
+     * Hex menu is open, where the same tap goes back a page, as always. Call after [status]. */
+    fun permissionHint(action: () -> Unit) {
+        statusText.isClickable = true
+        statusText.setOnClickListener { if (choosing) host.backInMenu() else action() }
+    }
     fun setLevel(value: Float) = scope.push(value)
 
     /** Idle: suggestions and the Hex mark. Dictating: the mark is ✓ and the well grows out of it, leftwards (or
