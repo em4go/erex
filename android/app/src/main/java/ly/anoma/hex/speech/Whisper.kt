@@ -141,10 +141,15 @@ internal object SpeechModel {
     /** The last decode stopped by [abort]: its empty result says nothing about the model. */
     @Volatile private var abandoned = 0L
 
+    /** The job whose quick engine already failed once: later segments of the same dictation go straight
+     * to today's model instead of paying a doomed quick try (and possibly a model reload) per segment. */
+    private var quickFailedJob = -1L
+
     @Synchronized fun decode(app: Context, pcm: ShortArray, count: Int, options: SpeechOptions, job: Long): Decoded {
         val before = opened
         decodeAt = 0L; decodeCpu = -1L; whisperRan = false
-        val engine = engineFor(options)
+        val requested = engineFor(options)
+        val engine = if (requested != Engine.Standard && job == quickFailedJob) Engine.Standard else requested
         val decoded = transcribe(engine, pcm, count, { abandoned == job },
             english = { audio, n ->
                 openParakeet(app, engine) ?: if (engine == Engine.Ultra)
@@ -154,6 +159,8 @@ internal object SpeechModel {
             },
             standard = { audio, n -> decodeStandard(app, audio, n, options.languages.joinToString(",") { it.code }, options.translate,
                 whisperPrompt(options.recognitionHints), job) })
+        if (requested != Engine.Standard && decoded.ran != RanOn.Standard &&
+            decoded.ran != if (requested == Engine.Ultra) RanOn.Ultra else RanOn.Faster) quickFailedJob = job
         val ended = System.nanoTime()
         val started = if (decodeAt != 0L) decodeAt else ended
         val processor = cpuMs().let { if (it < 0 || decodeCpu < 0) -1L else it - decodeCpu }
@@ -192,7 +199,7 @@ internal object SpeechModel {
                     Log.w("HexSpeech", "numbers as digits skipped: ${e.javaClass.simpleName}")
                     text
                 }
-            }?.trim()
+            }?.let { PromptEcho.drop(it, vocabulary) }?.trim()
             ?.let(EnglishResult::Text) ?: EnglishResult.Failed
     }
 
@@ -210,7 +217,7 @@ internal object SpeechModel {
                     Log.w("HexSpeech", "numbers as digits skipped: ${e.javaClass.simpleName}")
                     text
                 }
-            }?.trim()
+            }?.let { PromptEcho.drop(it, vocabulary) }?.trim()
             ?.let(EnglishResult::Text) ?: EnglishResult.Failed
     }
 
@@ -233,7 +240,12 @@ internal object SpeechModel {
             ModelStore.small.delete(app)
             if (open(app, null)) { whisperRan = true; bytes = Whisper.decode(handle, false, pcm, count, threads, language, translate, prompt, job) }
         }
-        return bytes?.decodeToString()?.trim()
+        // The short path already re-decodes without its prompt when the native echo check fires
+        // (againWhy); the long-form path (timestamps, >30 s) has no such retry, so its echo clauses
+        // are dropped here instead, as desktop drops them (prompt_echo.rs).
+        return bytes?.decodeToString()?.trim()?.let { text ->
+            if (prompt.isNullOrEmpty()) text else PromptEcho.drop(text, prompt.split(','))
+        }
     }
 
     /** Labs › Diagnostics' speed test: decodes [pcm] as English on [threads] threads, as a dictation does, the model
@@ -242,7 +254,8 @@ internal object SpeechModel {
      * every graph, ggml's default). Each run makes its own pool on the calling thread (the test's), so its workers take
      * that thread's name, which is how the core sampler finds them, and frees it afterwards: no worker the test made,
      * pinned or not, outlives the run, and dictation makes its own pool again on its own thread when it next starts. */
-    @Synchronized fun measure(app: Context, pcm: ShortArray, threads: Int, pool: Int, mask: Long, job: Long): Measured? {
+    @Synchronized fun measure(app: Context, pcm: ShortArray, threads: Int, pool: Int, mask: Long, job: Long,
+                              language: String = "en"): Measured? {
         val small = load(app)
         if (handle == 0L) return null
         try {
@@ -250,7 +263,7 @@ internal object SpeechModel {
             if (pool > 0 && !Whisper.threadPool(handle, pool, mask)) return null
             val cpu = android.os.Process.getElapsedCpuTime()
             val started = System.nanoTime()
-            val bytes = Whisper.decode(handle, small, pcm, pcm.size, threads, "en", false, null, job)
+            val bytes = Whisper.decode(handle, small, pcm, pcm.size, threads, language, false, null, job)
             val wall = (System.nanoTime() - started) / 1_000_000
             val processor = android.os.Process.getElapsedCpuTime() - cpu
             val timings = Whisper.timings()
@@ -277,11 +290,12 @@ internal object SpeechModel {
         return (result as? EnglishResult.Text)?.let { Measured(true, wall, processor, LongArray(0), it.text) }
     }
     /** Labs › Diagnostics' speed test with the multilingual model (Cohere Nano), once downloaded. */
-    @Synchronized fun measureUltra(app: Context, pcm: ShortArray, job: Long): Measured? {
+    @Synchronized fun measureUltra(app: Context, pcm: ShortArray, job: Long,
+                                   language: DictationLanguage = DictationLanguage.English): Measured? {
         if (ModelStore.ultra.installed(app) == null || openParakeet(app, Engine.Ultra) != null) return null
         val cpu = android.os.Process.getElapsedCpuTime()
         val started = System.nanoTime()
-        val result = decodeUltra(pcm, pcm.size, DictationLanguage.English, emptyList(), DictationLanguage.English.code, job)
+        val result = decodeUltra(pcm, pcm.size, language, emptyList(), language.code, job)
         val wall = (System.nanoTime() - started) / 1_000_000
         val processor = android.os.Process.getElapsedCpuTime() - cpu
         keep()

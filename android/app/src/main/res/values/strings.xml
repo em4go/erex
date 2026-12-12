@@ -489,6 +489,8 @@
     <!-- Labs › Dictate from Quick Settings: the Labs row, the tile's label and the sheet's lines. -->
     <string name="quick_dictation">Dictate from Quick Settings</string>
     <string name="speech_recognizer">Speech recognizer for apps</string>
+    <string name="auto_stop_dictation">Stop when I stop talking</string>
+    <string name="auto_stop_dictation_detail">Dictation you start with a tap (or in the voice bar) ends by itself after about three seconds of silence, and gives up after eight seconds if you never speak. Holding the Hex key to talk is never stopped this way.</string>
     <string name="speech_recognizer_detail">Apps that use Android’s speech recognizer, such as a voice assistant or the app for your smart glasses, can use Hex instead of Google. Hex listens until you stop talking, through your Bluetooth headset when one is connected, even with the screen off, and sends back the text. Choose Hex in that app, or as the phone’s voice input where Android offers it. Gboard’s mic doesn’t ask Android, so it keeps Google’s voice typing: to dictate with Hex while Gboard types, turn on Voice-only mode in Keyboard below.</string>
     <string name="quick_dictation_detail">Adds a Hex tile to Quick Settings. Tap it in any app, speak, and Hex copies the text for you to paste. For apps where Hex can’t be your keyboard, such as work apps.</string>
     <!-- Labs › Dictation sounds: desktop Hex's sound sets, with its names. -->

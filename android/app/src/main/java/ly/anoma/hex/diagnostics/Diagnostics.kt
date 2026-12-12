@@ -31,6 +31,7 @@ import ly.anoma.hex.keyboard.TapCounts
 import ly.anoma.hex.keyboard.TapPlay
 import ly.anoma.hex.keyboard.tap
 import ly.anoma.hex.keyboard.vibrates
+import ly.anoma.hex.speech.DictationLanguage
 import ly.anoma.hex.speech.DictationPlace
 import ly.anoma.hex.speech.DictationTimes
 import ly.anoma.hex.speech.Engine
@@ -56,6 +57,10 @@ import ly.anoma.hex.typing.TypingPreferences
 internal object Diagnostics {
     /** The speed test's clip: whisper.cpp's samples/jfk.wav (public domain), 11 s of English, never anything recorded. */
     private const val CLIP = "speed-test.wav"
+    /** The speed test's Spanish clip (Fase 0, B6): a 5 s FLEURS es_419 clip (CC BY 4.0; see
+     * speed-test-es.NOTICE in the diagnostics assets), so streaming a Spanish dictation's decode time on this
+     * phone needs no laboratory. Optional: a build without it still runs the English clip alone. */
+    private const val CLIP_ES = "speed-test-es.wav"
     /** Names the test's thread; the native threads it starts inherit the name, which is how the core sampler finds them. */
     private const val THREAD = "Hex speed test"
     private const val RUNS = 2
@@ -90,7 +95,8 @@ internal object Diagnostics {
         /** Run in the keyboard was tapped: the test starts the next time the keyboard opens in another app. */
         data object Waiting : Speed
         data class Running(val done: Int, val total: Int) : Speed
-        data class Done(val runs: List<Run>, val clipSeconds: Double) : Speed
+        /** [clipSeconds] is the English clip's length; [clipSecondsEs] the Spanish one's (0: not run). */
+        data class Done(val runs: List<Run>, val clipSeconds: Double, val clipSecondsEs: Double = 0.0) : Speed
         data object Failed : Speed
     }
 
@@ -177,27 +183,41 @@ internal object Diagnostics {
         c.getString(R.string.diagnostics_tap_default_strength), c.getString(R.string.diagnostics_tap_strength))
 
     private fun speedTest(c: Context, into: MutableStateFlow<Speed>) {
-        val pcm = runCatching { c.assets.open(CLIP).use { wavSamples(it.readBytes()) } }.getOrNull()
-        if (pcm == null) { into.value = Speed.Failed; return }
+        fun clip(name: String) = runCatching { c.assets.open(name).use { wavSamples(it.readBytes()) } }.getOrNull()
+        val english = clip(CLIP)
+        if (english == null) { into.value = Speed.Failed; return }
+        val clips = buildList {
+            add("en" to english)
+            clip(CLIP_ES)?.let { add("es" to it) }
+        }
         val runs = mutableListOf<Run>()
         val modes = modes(c)
-        // Each mode once, then each again, so warming up and heating up don't favour one.
-        for (number in 1..RUNS) for (mode in modes) {
-            into.value = Speed.Running(runs.size, RUNS * modes.size)
+        // Each mode once per clip, then each again, so warming up and heating up don't favour one. Clips
+        // interleave per mode (neither clip systematically measured hotter), each clip decodes in its own
+        // language (the Spanish clip as Spanish, as a real dictation would), and the English-only Faster
+        // model never runs on Spanish audio.
+        val total = RUNS * clips.sumOf { (label, _) -> modes.count { label == "en" || !it.english } }
+        for (number in 1..RUNS) for (mode in modes) for ((clipLabel, pcm) in clips) {
+            if (clipLabel == "es" && mode.english) continue
+            into.value = Speed.Running(runs.size, total)
             val before = sched()
             val sampler = CoreSampler(THREAD, cores(), parseCpuList(before.allowed)).also { it.start() }
             // Negative jobs: no dictation's ✕ (MicCapture counts up from 1) can stop this decode.
+            val spanish = clipLabel == "es"
             val measured = when {
-                mode.ultra -> SpeechModel.measureUltra(c, pcm, -(++jobs))
+                mode.ultra -> SpeechModel.measureUltra(c, pcm, -(++jobs),
+                    if (spanish) DictationLanguage.Spanish else DictationLanguage.English)
                 mode.english -> SpeechModel.measureEnglish(c, pcm, -(++jobs))
-                else -> SpeechModel.measure(c, pcm, mode.threads, mode.pool, mode.mask, -(++jobs))
+                else -> SpeechModel.measure(c, pcm, mode.threads, mode.pool, mode.mask, -(++jobs),
+                    if (spanish) "es" else "en")
             }
             val (cores, clocks) = sampler.stop()
             if (measured == null) { into.value = Speed.Failed; return }
             runs += Run(mode.label, number, measured.downloaded, measured.wallMs, measured.cpuMs, measured.timings, measured.text,
-                before, sched(), cores, clocks, if (mode.english || mode.ultra) SpeechModel.threads else 0)
+                before, sched(), cores, clocks, if (mode.english || mode.ultra) SpeechModel.threads else 0, clipLabel)
         }
-        into.value = Speed.Done(runs, pcm.size / 16_000.0)
+        into.value = Speed.Done(runs, english.size / 16_000.0,
+            clips.firstOrNull { it.first == "es" }?.second?.size?.div(16_000.0) ?: 0.0)
     }
 
     private fun collect(c: Context): List<String> {
@@ -265,7 +285,7 @@ internal fun read(path: String) = runCatching { File(path).readText().trim() }.g
 /** One speed test run: wall and processor time in ms, and whisper.cpp's timings (Whisper.timings). */
 internal class Run(val mode: String, val number: Int, val downloaded: Boolean, val wallMs: Long, val cpuMs: Long,
                    val timings: LongArray, val text: String, val before: Sched, val after: Sched, val cores: String?,
-                   val clocks: String? = null, val threads: Int = 0)
+                   val clocks: String? = null, val threads: Int = 0, val clip: String = "en")
 
 /** Where the test's thread was scheduled: its cpuset, the process's cgroups, the cores it may use and its nice value. */
 internal data class Sched(val cpuset: String?, val cgroup: String?, val allowed: String?, val nice: Int?)
@@ -548,6 +568,7 @@ internal fun frequency(khz: Long): String? = when {
 
 /** One run on one line, then where it was scheduled and the cores it ran on. */
 internal fun runLines(run: Run, shared: Set<String> = emptySet()): String = buildString {
+    if (run.clip != "en") append("${run.clip} · ")
     append("${run.mode}, run ${run.number}: ${run.wallMs} ms, processor ${run.cpuMs} ms")
     val t = run.timings
     if (t.size >= 7) {
@@ -663,21 +684,30 @@ internal fun report(facts: List<String>?, app: Diagnostics.Speed, keyboard: Diag
             Diagnostics.Speed.Failed -> append("the speech model didn't load\n")
             is Diagnostics.Speed.Done -> {
                 val first = speed.runs.first()
-                append(String.format(Locale.ROOT, "bundled %.1f s English clip, ", speed.clipSeconds))
+                append(String.format(Locale.ROOT, "bundled %.1f s English clip", speed.clipSeconds))
+                if (speed.clipSecondsEs > 0.0)
+                    append(String.format(Locale.ROOT, " and %.1f s Spanish clip", speed.clipSecondsEs))
+                append(", ")
                 append(if (first.downloaded) "downloaded model\n" else "bundled model\n")
                 // Scheduling that every run shares, at its start and end, is said once; a run lists only what differs.
                 val all = speed.runs.flatMap { listOf(schedParts(it.before), schedParts(it.after)) }
                 val shared = all.first().filter { (name, value) -> all.all { it[name] == value } }
                 if (shared.isNotEmpty()) append("  same for every run: ").append(schedLine(shared)).append('\n')
                 speed.runs.forEach { append("  ").append(runLines(it, shared.keys)).append('\n') }
-                // Each model's text once: the faster model's punctuation needn't match today's.
-                val standard = speed.runs.filter { it.mode != FASTER_MODE && it.mode != ULTRA_MODE }
-                val faster = speed.runs.filter { it.mode == FASTER_MODE }
-                val ultra = speed.runs.filter { it.mode == ULTRA_MODE }
-                for ((label, runs) in listOf("text" to standard, "$FASTER_MODE text" to faster, "$ULTRA_MODE text" to ultra)) {
-                    if (runs.isEmpty()) continue
-                    append("  ").append(label).append(": ").append(runs.first().text)
-                    append(if (runs.all { it.text == runs.first().text }) " (every run)\n" else " (runs differ)\n")
+                // Each model's text once per clip: the faster model's punctuation needn't match today's.
+                for (clip in listOf("en", "es")) {
+                    val inClip = speed.runs.filter { it.clip == clip }
+                    if (inClip.isEmpty()) continue
+                    val prefix = if (clip == "en") "" else "$clip "
+                    val groups = listOf(
+                        "text" to inClip.filter { it.mode != FASTER_MODE && it.mode != ULTRA_MODE },
+                        "$FASTER_MODE text" to inClip.filter { it.mode == FASTER_MODE },
+                        "$ULTRA_MODE text" to inClip.filter { it.mode == ULTRA_MODE })
+                    for ((label, runs) in groups) {
+                        if (runs.isEmpty()) continue
+                        append("  ").append(prefix).append(label).append(": ").append(runs.first().text)
+                        append(if (runs.all { it.text == runs.first().text }) " (every run)\n" else " (runs differ)\n")
+                    }
                 }
             }
         }

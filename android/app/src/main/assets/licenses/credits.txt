@@ -107,6 +107,10 @@ each word the Brazilian counts write with a capital first letter. The validity l
 spellings outside the model and Portugal's own spellings from the Portuguese counts, each word's
 count quantized to a cost. Hex's own chat words (such as vc, pra and tá) were written for Hex.
 
+Diagnostics speed-test Spanish clip: FLEURS es_419 test sample 1755 by Google, CC BY 4.0:
+https://creativecommons.org/licenses/by/4.0/ https://huggingface.co/datasets/google/fleurs
+Converted to 16 kHz mono PCM16 WAV by android/benchmark/es/make-corpus.py. Diagnostics builds only.
+
 C++ neural inference reader (nwp_model): OpenSwipe (https://github.com/itsdestin/openswipe), MIT.
 
 Faro NWP ES Spanish next-word model, ODC-BY 1.0. See faro-nwp-es-license.txt and faro-nwp-es-notice.txt.

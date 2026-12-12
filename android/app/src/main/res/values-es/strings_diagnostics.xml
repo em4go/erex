@@ -9,7 +9,7 @@
     <string name="diagnostics_none">Toca Comprobar este teléfono o una prueba para crear el informe.</string>
     <string name="diagnostics_copy">Copiar informe</string>
     <string name="diagnostics_speed">Prueba de velocidad</string>
-    <string name="diagnostics_speed_detail">Transcribe un clip en inglés de 11 segundos incluido en la app, dos veces de cada forma en que Hex puede ejecutarlo. Puede tardar unos minutos.</string>
+    <string name="diagnostics_speed_detail">Transcribe unos clips en inglés y en español incluidos en la app, dos veces de cada forma en que Hex puede ejecutarlos. Puede tardar unos minutos.</string>
     <string name="diagnostics_run_app">Ejecutar en la app</string>
     <string name="diagnostics_run_keyboard">Ejecutar en el teclado</string>
     <string name="diagnostics_run_keyboard_detail">Luego abre un campo de texto en otra app</string>

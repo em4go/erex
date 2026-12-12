@@ -2,6 +2,7 @@ package ly.anoma.hex.usage
 
 import java.time.LocalDate
 import java.util.Locale
+import ly.anoma.hex.speech.DictationOutcome
 import ly.anoma.hex.speech.Spoken
 import org.json.JSONArray
 import org.json.JSONObject
@@ -26,6 +27,11 @@ internal class UsageReport(
     val nextDismissed: Long,
     val dictations: Long,
     val dictationUndos: Long,
+    val dictationChangedWords: Long,
+    val dictationOutcomes: Map<DictationOutcome, Long>,
+    val dictationsByLanguage: Map<String, Long>,
+    val decodeP50: Long,
+    val decodeP95: Long,
     val fixKept: Long,
     val fixAbandoned: Long,
     val swipeKept: Long,
@@ -74,6 +80,14 @@ internal class UsageReport(
     val swipeDeletedRate get() = percent(swipeDeleted, committed)
     val swipeNoReadingRate get() = percent(swipeNoReading, swipesStarted)
     val dictationUndoRate get() = percent(dictationUndos, dictations)
+    /** Dictations the tracker settled (some were never followed: switched fields, opt-out fields, resets). */
+    val dictationSettled get() = dictationOutcomes.values.sum()
+    private val dictationEdited get() = (dictationOutcomes[DictationOutcome.Edited] ?: 0L) +
+        (dictationOutcomes[DictationOutcome.Rewritten] ?: 0L) +
+        (dictationOutcomes[DictationOutcome.Redictated] ?: 0L)
+    /** Settled dictations the person then changed, rewrote or redid: the closest thing here to "it came out wrong". */
+    val dictationEditedRate get() = percent(dictationEdited, dictationSettled)
+    val dictationChangedWordsPerSettled get() = if (dictationSettled == 0L) 0.0 else dictationChangedWords * 1.0 / dictationSettled
 
     fun json(): JSONObject = JSONObject()
         .put("v", 1)
@@ -85,13 +99,15 @@ internal class UsageReport(
             .put("sessions", sessions).put("words", words).put("keys", keys).put("picks", picks)
             .put("fixes", fixes).put("fixesUndone", fixesUndone).put("swipesStarted", swipesStarted)
             .put("swipesCommitted", swipes).put("nextShown", nextShown).put("nextPicked", nextPicked)
-            .put("dictations", dictations).put("dictationUndos", dictationUndos))
+            .put("dictations", dictations).put("dictationUndos", dictationUndos)
+            .put("dictationChangedWords", dictationChangedWords))
         .put("rates", JSONObject()
             .put("pickRate", round(pickRate)).put("fixPer100Words", round(fixPer100))
             .put("fixUndoRate", round(fixUndoRate)).put("nextPickRate", round(nextPickRate))
             .put("swipeKeptRate", round(swipeKeptRate)).put("swipeAlternativeRate", round(swipeAlternativeRate))
             .put("swipeDeletedRate", round(swipeDeletedRate)).put("swipeNoReadingRate", round(swipeNoReadingRate))
-            .put("dictationUndoRate", round(dictationUndoRate)))
+            .put("dictationUndoRate", round(dictationUndoRate)).put("dictationEditedRate", round(dictationEditedRate))
+            .put("dictationChangedWordsPerSettled", round(dictationChangedWordsPerSettled)))
         .put("outcomes", JSONObject()
             .put("fix", counts(FixOutcome.entries.map { it.name to when (it) {
                 FixOutcome.Kept -> fixKept
@@ -105,8 +121,10 @@ internal class UsageReport(
                 SwipeOutcome.Abandoned -> swipeAbandoned
                 SwipeOutcome.NoReading -> swipeNoReading
                 SwipeOutcome.Cancelled -> swipeCancelled
-            } })))
+            } }))
+            .put("dictation", counts(dictationOutcomes.entries.map { it.key.name to it.value })))
         .put("languages", counts(languages.entries.map { it.key to it.value }))
+        .put("dictationsByLanguage", counts(dictationsByLanguage.entries.map { it.key to it.value }))
         .put("wordsByLanguage", counts(wordsByLanguage.entries.map { it.key to it.value }))
         .put("picksByLanguage", counts(picksByLanguage.entries.map { it.key to it.value }))
         .put("fixesByLanguage", counts(fixesByLanguage.entries.map { it.key to it.value }))
@@ -117,7 +135,8 @@ internal class UsageReport(
         .put("latencyMs", JSONObject()
             .put("commitP50", commitP50).put("commitP95", commitP95)
             .put("stripP50", stripP50).put("stripP95", stripP95)
-            .put("swipeP50", swipeP50).put("swipeP95", swipeP95))
+            .put("swipeP50", swipeP50).put("swipeP95", swipeP95)
+            .put("decodeP50", decodeP50).put("decodeP95", decodeP95))
         .put("settings", JSONArray(settings))
         .put("examples", JSONObject()
             .put("bytes", examples.bytes).put("files", examples.files).put("records", examples.records)
@@ -142,6 +161,12 @@ internal class UsageReport(
         append(n(swipeDeletedRate)).append("%, no reading ").append(n(swipeNoReadingRate)).append("%\n")
         append("  decode p50 ").append(swipeP50).append(" ms, p95 ").append(swipeP95)
         append(" ms; commit p50 ").append(commitP50).append(" ms, p95 ").append(commitP95).append(" ms\n")
+        if (dictations > 0L) {
+            append("Dictation ").append(dictations).append(" inserted, ").append(dictationSettled)
+                .append(" settled, ").append(n(dictationEditedRate)).append("% edited, ")
+                .append(dictationChangedWords).append(" words changed; speech decode p50 ")
+                .append(decodeP50).append(" ms, p95 ").append(decodeP95).append(" ms\n")
+        }
         if (languages.isNotEmpty()) {
             append("Languages ").append(languages.entries.sortedByDescending { it.value }
                 .joinToString(", ") { it.key + " " + n(percent(it.value, languages.values.sum())) + "%" }).append('\n')
@@ -196,6 +221,13 @@ internal class UsageReport(
                 nextShown = counter(Counter.NextShown), nextPicked = counter(Counter.NextPicked),
                 nextDismissed = counter(Counter.NextDismissed), dictations = counter(Counter.Dictations),
                 dictationUndos = counter(Counter.DictationUndos),
+                dictationChangedWords = counter(Counter.DictationChangedWords),
+                dictationOutcomes = DictationOutcome.entries.mapIndexedNotNull { i, outcome ->
+                    histogram(Histogram.DictationOutcomes).getOrNull(i)?.takeIf { it > 0 }?.let { outcome to it }
+                }.toMap(),
+                dictationsByLanguage = byLanguage(Histogram.DictationsByLanguage),
+                decodeP50 = percentile(histogram(Histogram.DecodeMs), 0.50, DECODE_MS),
+                decodeP95 = percentile(histogram(Histogram.DecodeMs), 0.95, DECODE_MS),
                 fixKept = outcome(Histogram.FixOutcomes, FixOutcome.Kept.ordinal),
                 fixAbandoned = outcome(Histogram.FixOutcomes, FixOutcome.Abandoned.ordinal),
                 swipeKept = outcome(Histogram.SwipesByOutcome, SwipeOutcome.Kept.ordinal),
@@ -219,16 +251,16 @@ internal class UsageReport(
             )
         }
 
-        private fun percentile(histogram: LongArray, p: Double): Long {
+        private fun percentile(histogram: LongArray, p: Double, edges: LongArray = LATENCY_MS): Long {
             val total = histogram.sum()
             if (total <= 0L) return -1
             val target = maxOf(1L, (total * p).toLong())
             var seen = 0L
             for (i in histogram.indices) {
                 seen += histogram[i]
-                if (seen >= target) return LATENCY_MS.getOrElse(i) { LATENCY_MS.last() }
+                if (seen >= target) return edges.getOrElse(i) { edges.last() }
             }
-            return LATENCY_MS.last()
+            return edges.last()
         }
 
         private fun percent(value: Long, total: Long) = if (total <= 0L) 0.0 else value * 100.0 / total

@@ -64,6 +64,7 @@ internal class UsageCounters(private val today: () -> Long = { LocalDate.now().t
     }
 
     fun inc(counter: Counter) = day().inc(counter)
+    fun add(counter: Counter, delta: Long) = day().add(counter, delta)
     fun hist(histogram: Histogram, bucket: Int) = day().bucket(histogram, bucket)
     fun settings(mask: Long) { day().settings.updateAndGet { it or mask } }
 

@@ -112,7 +112,11 @@ internal data class DictationEditPair(val heard: String, val inserted: String, v
  * fix can be contradicted; it is never stored. */
 internal class DictationEdit(val outcome: DictationOutcome, val pairs: List<DictationEditPair> = emptyList(),
                               val wordCount: Int, val changedWords: Int = 0,
-                              val keptHeard: List<List<String>> = emptyList())
+                              val keptHeard: List<List<String>> = emptyList(),
+                              /** Whether this dictation was eligible to learn from when it went in (the lab
+                               * was on and it was not translated), captured then — not re-decided at settle
+                               * time from whatever the settings say now. Counting outcomes ignores this. */
+                              val learn: Boolean = true)
 
 internal object DictationEdits {
     const val maxWords = 400

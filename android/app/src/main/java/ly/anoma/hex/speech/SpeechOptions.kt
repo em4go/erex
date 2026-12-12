@@ -278,6 +278,11 @@ internal class SpeechPreferences(private val context: Context) {
     var signatureSameLine: Boolean
         get() = prefs.getBoolean("signatureSameLine", false)
         set(value) { prefs.edit().putBoolean("signatureSameLine", value).apply() }
+    /** Labs › Dictation › Stop when I stop talking: hands-free keyboard dictations end by themselves after
+     * a few seconds of silence (push-to-talk is unaffected). Off by default. */
+    var autoStopDictation: Boolean
+        get() = prefs.getBoolean("autoStopDictation", false)
+        set(value) { prefs.edit().putBoolean("autoStopDictation", value).apply() }
     // Labs › Dictation sounds, off by default (DictationSounds); the set is kept while the lab is off.
     var dictationSounds: Boolean
         get() = prefs.getBoolean("dictationSounds", false)

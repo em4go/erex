@@ -144,6 +144,8 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard, val 
         if (idle) keys.refreshSpace()
         strip.update()
     }
+    /** Fase 2 step 2: segments decoded so far, over the recording well. Visual only. */
+    fun preview(text: String) = strip.preview(text)
     /** iPhone Hex's light tap as dictation starts; as the microphone closes (done, cancelled or failed), a
      * lighter tick that iPhone Hex doesn't have, so someone using TalkBack, which is quiet while Hex records,
      * feels both ends: a click and a tick, as Android's own pair for a gesture's start and end. */

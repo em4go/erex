@@ -1,0 +1,10 @@
+{
+  "max_wer_pct": 10.0,
+  "max_cer_pct": 5.0,
+  "min_error_reduction_pct_vs_baseline": 0.0,
+  "max_damaged_words": 0,
+  "max_clip_regression_errors_vs_baseline": 2,
+  "max_hypothesis_word_ratio": 1.5,
+  "long_clip_seconds": 30,
+  "long_clip_max_error_ratio": 0.1
+}

@@ -1,0 +1,18 @@
+# Capa C — guion ES-ES (solo texto; el audio se graba con consentimiento y NO se commitea)
+# Frases dictadas tal cual, pensadas para lo que el corpus leido no cubre: nombres, numeros,
+# autocorrecciones dichas, dictados largos y voz suave. Grabar en el telefono, a 30 cm y a 1 m.
+# Cada linea es un clip. Las referencias para puntuar son estas mismas lineas.
+
+Llama a Ximena Torres al seis uno dos, tres cuatro cinco, seis siete ocho.
+Quedamos el primero de mayo a las tres y media en Atocha, junto a la estacion de Chamartin.
+El presupuesto es de quince mil euros con cuarenta, mas o menos un veinte por ciento.
+No, mejor el martes, perdon, el miercoles a las nueve menos cuarto.
+Escribe a ernesto punto garcia arroba ejemplo punto com y mandale la factura numero dos mil veintiseis.
+Era uno, perdon, dos personas, no, al final eramos tres.
+Yo creo que si, bueno, pues mira, lo dejamos para manana sin falta.
+Haz una lista dos puntos huevos, leche, pan, y tambien queso manchego.
+Abre corchetes nota importante cierra corchetes y sigue escribiendo en la misma linea.
+Te escribo manana punto pasado manana quedamos a las cinco en el museo del Prado.
+Deletrea mi apellido, a be ce de e ene e de erre e i ene o i.
+Este es un dictado largo para comprobar que nada se pierde por el camino y que cada frase llega entera a su sitio sin cortes raros ni palabras inventadas al final del audio, aunque hable despacio y haga pausas entre ideas.
+Y este ultimo va con voz bajita, casi susurrando, a ver si el microfono lo capta igual de bien que hablando normal.

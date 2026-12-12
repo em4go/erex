@@ -453,6 +453,8 @@
     <string name="words_refused_cant_open">Hex no pudo abrir ese archivo.</string>
     <string name="quick_dictation">Dictar desde los ajustes rápidos</string>
     <string name="speech_recognizer">Reconocimiento de voz para apps</string>
+    <string name="auto_stop_dictation">Parar cuando deje de hablar</string>
+    <string name="auto_stop_dictation_detail">El dictado que empiezas con un toque (o en la barra de voz) termina solo tras unos tres segundos de silencio, y se rinde a los ocho segundos si nunca hablas. Mantener pulsada la tecla Hex para hablar nunca se para así.</string>
     <string name="speech_recognizer_detail">Las apps que usan el reconocimiento de voz de Android, como un asistente de voz o la app de tus gafas inteligentes, pueden usar Hex en lugar de Google. Hex escucha hasta que dejas de hablar, a través de tus auriculares Bluetooth cuando hay alguno conectado, incluso con la pantalla apagada, y devuelve el texto. Elige Hex en esa app, o como entrada de voz del teléfono donde Android lo permita.</string>
     <string name="quick_dictation_detail">Añade un mosaico de Hex a los ajustes rápidos. Tócalo en cualquier app, habla y Hex copia el texto para que lo pegues. Para apps en las que Hex no puede ser tu teclado, como las del trabajo.</string>
     <string name="dictation_sounds">Sonidos del dictado</string>

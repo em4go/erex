@@ -21,7 +21,7 @@ internal class DictationTracker(
     }
 
     private class Tracked(val heard: String?, val inserted: String, val anchorBefore: String, val anchorAfter: String,
-                          val insertedAt: Long) {
+                          val insertedAt: Long, val learn: Boolean) {
         var latest = inserted
         var located = false
         var emptiedAt: Long? = null
@@ -36,8 +36,10 @@ internal class DictationTracker(
 
     val isTracking get() = tracked != null || removed != null
 
-    /** A dictation just went in at the cursor; [before] and [after] are the text around it before the insertion. */
-    fun inserted(heard: String?, inserted: String, before: String?, after: String?) {
+    /** A dictation just went in at the cursor; [before] and [after] are the text around it before the insertion.
+     * [learn] is its learning eligibility captured now (lab on, not translated): counting follows the
+     * dictation either way, learning only when this was true. */
+    fun inserted(heard: String?, inserted: String, before: String?, after: String?, learn: Boolean = true) {
         // Judge the one before it from the last place it was seen: never from text that now ends in this dictation.
         val previous = tracked
         tracked = null
@@ -51,9 +53,21 @@ internal class DictationTracker(
             emitRemoval(pending.first)
         } else if (pending != null) {
             removed = null
-            DictationEdits.redictation(pending.first.heard, pending.first.inserted, inserted)?.let(onResult)
+            DictationEdits.redictation(pending.first.heard, pending.first.inserted, inserted)
+                ?.let { emit(it, pending.first.learn) }
         }
-        tracked = Tracked(heard, inserted, before.orEmpty().takeLast(anchorLength), after.orEmpty().take(anchorLength), at)
+        tracked = Tracked(heard, inserted, before.orEmpty().takeLast(anchorLength), after.orEmpty().take(anchorLength), at, learn)
+    }
+
+    /** Forget everything being followed without reporting: incognito turned on mid-window stops the
+     * following itself, not only the counting/learning at settle time. */
+    fun drop() {
+        tracked = null
+        removed = null
+    }
+
+    private fun emit(edit: DictationEdit, learn: Boolean) {
+        onResult(DictationEdit(edit.outcome, edit.pairs, edit.wordCount, edit.changedWords, edit.keptHeard, learn))
     }
 
     /** The text changed or the cursor moved: find the dictation again, or settle once it can't be followed. */
@@ -119,7 +133,8 @@ internal class DictationTracker(
         removed = null
         if (current == null || !current.located) return
         if (DictationText.words(current.latest).isNotEmpty())
-            DictationEdits.classify(current.heard, current.inserted, current.latest, current.undone)?.let(onResult)
+            DictationEdits.classify(current.heard, current.inserted, current.latest, current.undone)
+                ?.let { emit(it, current.learn) }
         else emitRemoval(current)
     }
 
@@ -201,7 +216,8 @@ internal class DictationTracker(
     private fun settle(current: Tracked, at: Long) {
         if (!current.located) return
         if (DictationText.words(current.latest).isNotEmpty()) {
-            DictationEdits.classify(current.heard, current.inserted, current.latest, current.undone)?.let(onResult)
+            DictationEdits.classify(current.heard, current.inserted, current.latest, current.undone)
+                ?.let { emit(it, current.learn) }
             return
         }
         // A field cleared as a whole by something other than the person is no deletion by them, so it is
@@ -212,7 +228,7 @@ internal class DictationTracker(
     }
 
     private fun emitRemoval(current: Tracked) {
-        DictationEdits.classify(current.heard, current.inserted, "", current.undone)?.let(onResult)
+        DictationEdits.classify(current.heard, current.inserted, "", current.undone)?.let { emit(it, current.learn) }
     }
 
     private fun flush(current: Tracked?) {

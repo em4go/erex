@@ -9,6 +9,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import ly.anoma.hex.BuildConfig
+import ly.anoma.hex.speech.DictationOutcome
 import ly.anoma.hex.typing.TypingPreferences
 
 /** The keyboard's local usage study. Counters are primitive, bounded and allocation-free on the key path; examples
@@ -297,8 +298,32 @@ internal object Usage {
     }
 
     fun blockSuggestion() = count(Counter.Blocks)
-    fun dictationInserted() = count(Counter.Dictations)
+
+    /** A dictation went into the editor, in [language]'s code ("en" when translated, as inserted). Languages
+     * with no [ly.anoma.hex.speech.Spoken] entry (nl, pl) count in the total but in no per-language bucket. */
+    fun dictationInserted(language: String? = null) {
+        if (!enabled) return
+        counters.inc(Counter.Dictations)
+        if (language != null) {
+            val lang = languageBucket(language)
+            if (lang >= 0) counters.hist(Histogram.DictationsByLanguage, lang)
+        }
+    }
     fun dictationUndone() = count(Counter.DictationUndos)
+
+    /** How a tracked dictation settled (kept, edited, rewritten…), with the words the person changed in it.
+     * Numbers only: the tracker holds the text in memory and this takes none of it. */
+    fun dictationOutcome(outcome: DictationOutcome, changedWords: Int) {
+        if (!enabled) return
+        counters.hist(Histogram.DictationOutcomes, outcome.ordinal)
+        if (changedWords > 0) counters.add(Counter.DictationChangedWords, changedWords.toLong())
+    }
+
+    /** How long one decode took, in milliseconds from the dictation's own timings (✓ to text, decode only). */
+    fun dictationDecode(ms: Long) {
+        if (!enabled || ms < 0L) return
+        counters.hist(Histogram.DecodeMs, decodeBucket(ms))
+    }
 
     /** Times a commit to the editor, only when the study is on. Returns 0 when it is off. */
     fun nano(): Long = if (enabled) System.nanoTime() else 0L

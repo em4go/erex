@@ -5,10 +5,15 @@ import grpc, emulator_controller_pb2 as pb, emulator_controller_pb2_grpc as serv
 
 def inject(filename):
     port=os.environ.get("HEX_GRPC_PORT","8566")
-    for f in (Path.home()/"Library/Caches/TemporaryItems/avd/running").glob("pid_*.ini"):
-        entries=dict(line.rstrip().split("=",1) for line in f.read_text().splitlines() if "=" in line)
-        if entries.get("grpc.port")==port:break
-    else:raise RuntimeError("Missing emulator discovery for "+port)
+    if os.environ.get("HEX_GRPC_TOKEN"):
+        # Explicit override (Linux hosts have no macOS AVD discovery dir): the running emulator's
+        # grpc.port/grpc.token, e.g. from its console info or ~/.android/avd/<avd>.avd/config.ini era files.
+        entries={"grpc.port":port,"grpc.token":os.environ["HEX_GRPC_TOKEN"]}
+    else:
+        for f in (Path.home()/"Library/Caches/TemporaryItems/avd/running").glob("pid_*.ini"):
+            entries=dict(line.rstrip().split("=",1) for line in f.read_text().splitlines() if "=" in line)
+            if entries.get("grpc.port")==port:break
+        else:raise RuntimeError("Missing emulator discovery for "+port)
     with grpc.insecure_channel("127.0.0.1:"+port) as channel, wave.open(str(filename),"rb") as wav:
         rate=wav.getframerate()
         assert (wav.getnchannels(),wav.getsampwidth(),rate)==(1,2,16000)

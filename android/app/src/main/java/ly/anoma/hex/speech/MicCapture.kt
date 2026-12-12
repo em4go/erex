@@ -17,6 +17,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.sqrt
 import kotlinx.coroutines.flow.MutableStateFlow
+import ly.anoma.hex.usage.Usage
 
 internal enum class SpeechPhase { Idle, Opening, Listening, Transcribing }
 
@@ -58,6 +59,60 @@ internal class SpeechEdges(private val rate: Int = 16_000) {
         voice += n; end = at + n
         if (voice >= rate * SPEECH_MIN_MS / 1000) { if (first < 0) first = start; last = end }
     }
+}
+
+/** Fase 2 step 1 (2026-12 swarm): seal a dictation into segments at real pauses while recording continues, so
+ * earlier speech decodes while the person is still talking and no dictation is capped at the old 60 s buffer.
+ * Desktop seals pause chunks the same way (src/transcription/engine/pause_segmenter.rs). Pure and block-fed
+ * like [SpeechEdges]: [block] returns true once, when the segment ending at this block should be handed to the
+ * transcriber; the caller then resets the buffer and this segmenter. Conservative on purpose: a short
+ * dictation (or one without a real pause) never seals and takes exactly the old single-decode path.
+ * A segment past the engines' own windows is still safe: Whisper long-form windows at 30 s with
+ * timestamps, and transcribe.cpp's Cohere splits audio over 35 s internally at its quietest 100 ms
+ * window (verified in the pinned source, arch/cohere_v2/longform.cpp). */
+internal const val SEGMENT_PAUSE_MS = 700
+internal const val SEGMENT_MIN_MS = 6_000
+internal const val SEGMENT_HARD_MS = 55_000
+/** Past this much sealed-but-undecoded audio, further segments stop being decoded live (their PCM waits
+ * as pending chunks for one decode at the end): previews stop lagging further behind the voice instead
+ * of the transcriber queue growing without bound when decode runs slower than speech. */
+internal const val SEGMENT_BACKLOG_MS = 20_000
+
+internal class PauseSegmenter(private val rate: Int = 16_000, private val pauseMs: Int = SEGMENT_PAUSE_MS,
+                              private val minMs: Int = SEGMENT_MIN_MS, private val hardMs: Int = SEGMENT_HARD_MS) {
+    private var voiced = 0
+    private var lastVoicedEnd = 0
+
+    /** Feed one block starting at segment-local sample [at]; true when the segment should seal at its end. */
+    fun block(at: Int, n: Int, isVoiced: Boolean): Boolean {
+        if (isVoiced) {
+            voiced += n
+            lastVoicedEnd = at + n
+        }
+        val end = at + n
+        // The hard bound only seals speech: an all-silence stretch seals nothing (the recorder discards it
+        // at the buffer bound instead of queueing a decode of nothing).
+        if (voiced > 0 && end >= rate.toLong() * hardMs / 1000) return true
+        val paused = voiced > 0 && end - lastVoicedEnd >= rate.toLong() * pauseMs / 1000
+        return paused && end >= rate.toLong() * minMs / 1000
+    }
+
+    fun reset() {
+        voiced = 0
+        lastVoicedEnd = 0
+    }
+}
+
+/** Fase 2 step 2: the raw words of every segment decoded so far, in spoken order. Blank and failed
+ * segments contribute nothing. Pure, so the preview and the final assembly can never disagree. */
+internal fun joinedSegments(heards: List<Heard>): String =
+    heards.mapNotNull { it.text }.filter { it.isNotBlank() }.joinToString(" ")
+
+/** The options segments' text is formatted and inserted in: the language Automatic listens for the language
+ * chose, from the latest segment that chose one (else the first that did, else the dictation's own). */
+internal fun segmentOptions(base: SpeechOptions, heards: List<Heard>): SpeechOptions {
+    val spoken = heards.lastOrNull { it.spoken != null }?.spoken ?: heards.firstNotNullOfOrNull { it.spoken }
+    return spoken?.let(base::writtenIn) ?: base
 }
 
 /** Labs › Dictation › Speech recognizer for apps: a recording nobody stops with ✓ ends by itself [quietMs] after
@@ -112,7 +167,7 @@ internal fun modelAtTick(tick: Long, prepared: Long, prepareLoaded: Boolean, dec
 }
 
 /** The last dictation that reached a speech model, for Labs › Diagnostics: durations only, never what was said or typed.
- * Times are ms after ✓ (after recording stopped when it stopped at 1 minute, [tick] false); [insertedMs] is null
+ * Times are ms after ✓ (after recording stopped at a surface's duration bound, [tick] false); [insertedMs] is null
  * when no text went in. [timings] are whisper.cpp's (Whisper.timings; null when today's model didn't run, since the
  * faster model gives no split), [cpuMs] the process's processor time during the decode (-1: unreadable), [ran] the
  * model that wrote the text, [threads] the threads it ran on (0: not known) and [choice] the language Labs › Automatic
@@ -136,10 +191,23 @@ internal class MicCapture(
     private val place: DictationPlace,
     private val update: (SpeechPhase, String?) -> Unit,
     private val meter: (Float) -> Unit,
-    /** The text, what was heard, the options it was written with and the field number [start] was given. */
-    private val insert: (String, String, SpeechOptions, Int) -> Unit,
+    /** The text, what was heard, the options it was written with, the field number [start] was given and
+     * this dictation's job (its identity for previews and completions). */
+    private val insert: (String, String, SpeechOptions, Int, Long) -> Unit,
     /** Speech began in a recording started with a [SpeechEnd] (Labs › Dictation › Speech recognizer for apps). */
     private val speaking: () -> Unit = {},
+    /** Fase 2 steps 2-3: a preview of the segments decoded so far (formatted joined raw text), the field
+     * number [start] was given, the language it was written in ("en" when translated) and the job, while
+     * recording continues. The surface shows it in its strip and, when its field still matches, as composing text. */
+    private val partial: (String, Int, String?, Long) -> Unit = { _, _, _, _ -> },
+    /** A dictation drained from the queue: its job and whether text went in. Failures and discards report
+     * false, so a surface can take its preview back out of the field (Fase 2 step 3 cleanup). */
+    private val completed: (Long, Boolean) -> Unit = { _, _ -> },
+    /** Whether this dictation's decode time may be counted for the usage study (the keyboard surface gates
+     * it on its field/incognito state; other places never count). */
+    private val decodeGate: () -> Boolean = { true },
+    /** Total recording bound in ms for surfaces with no [SpeechEnd] of their own (0: unbounded, the keyboard). */
+    private val maxDurationMs: Long = 0,
 ) {
     private class Ticket(val options: SpeechOptions, val field: Int, val end: SpeechEnd?, val audio: Context?) {
         val job = jobs.incrementAndGet()
@@ -173,6 +241,20 @@ internal class MicCapture(
         @Volatile var startSounded = false
         var stopSoundAt = 0L
         var failed = false
+        /** Fase 2: raw results of segments sealed mid-recording, in spoken order (guarded by itself). The
+         * final segment joins them at ✓; short dictations seal none and this stays empty. */
+        val segmentHeards = mutableListOf<Heard>()
+        /** Kept samples across sealed segments, so Diagnostics' kept time spans the whole dictation. */
+        @Volatile var segmentKept = 0
+        /** Segment PCM waiting behind the backlog bound, decoded as one batch inside the final decode. */
+        val pendingChunks = mutableListOf<ShortArray>()
+        /** Samples sealed but not yet decoded (queued jobs' PCM plus [pendingChunks]). */
+        var backlogSamples = 0
+        /** Decode times accumulated over sealed segments, so Diagnostics/Usage/ModelChoice see the whole
+         * dictation's decode, not only its last segment's. */
+        var segDecodeFirstAt = 0L
+        var segCpuMs = -1L
+        var segLoaded = false
     }
     private val main = Handler(Looper.getMainLooper())
     private val recorder = Executors.newSingleThreadExecutor { Thread(it, "Hex dictation") }
@@ -189,7 +271,7 @@ internal class MicCapture(
     val canStart get() = active == null
 
     /** [field]: the keyboard's number for the field it is spoken in, handed back with the text. [end]: the recording
-     * also stops by itself once the speech ends (null: only ✓ or the 1-minute stop end it). [audio]: the context the
+     * also stops by itself once the speech ends (null: only ✓ or [maxDurationMs] ends it). [audio]: the context the
      * microphone is opened with, so Android counts it for the app that asked (null: Hex's own). */
     fun start(options: SpeechOptions, field: Int = 0, end: SpeechEnd? = null, audio: Context? = null) {
         if (active != null) return
@@ -232,6 +314,8 @@ internal class MicCapture(
             if (ticket.sounds && ticket.startSounded) DictationSounds.play(SoundCue.Cancel)
             ticket.cancelled = true
             active = null
+            if (decoding === ticket) recognizer.abort(ticket.job)
+            notifyCompleted(ticket, inserted = false)
             publish(current())
         } else cancel(sound = true)
     }
@@ -250,12 +334,31 @@ internal class MicCapture(
         // A recording counts once its start sound played, like the stop sound; a transcribing one already sounded both.
         val discarded = active?.takeIf { it.startSounded } ?: queue.firstOrNull()
         if (sound && discarded?.sounds == true) DictationSounds.play(SoundCue.Cancel)
+        val gone = listOfNotNull(active) + queue.toList()
         active?.cancelled = true
         active = null
         queue.forEach { it.cancelled = true }
         queue.clear()
         decoding?.takeIf { it.cancelled }?.let { recognizer.abort(it.job) }
+        gone.forEach { notifyCompleted(it, inserted = false) }
         publish(SpeechPhase.Idle)
+    }
+
+    /** Tells the surface a dictation ended without (or with) text going in, so it can take back any
+     * in-field preview of a dictation that will never be inserted. */
+    private fun notifyCompleted(ticket: Ticket, inserted: Boolean) {
+        try { completed(ticket.job, inserted) } catch (_: Exception) {}
+    }
+
+    /** Folds one segment decode's times into the ticket's totals (see [Ticket.segDecodeFirstAt]). */
+    private fun accumulateSpent(ticket: Ticket, spent: SpeechModel.Spent?) {
+        if (spent == null) return
+        synchronized(ticket) {
+            if (ticket.segDecodeFirstAt == 0L || spent.startedAt < ticket.segDecodeFirstAt)
+                ticket.segDecodeFirstAt = spent.startedAt
+            ticket.segCpuMs = if (ticket.segCpuMs < 0 || spent.cpuMs < 0) -1L else ticket.segCpuMs + spent.cpuMs
+            ticket.segLoaded = ticket.segLoaded || spent.loaded
+        }
     }
 
     fun close() { cancel(); recorder.shutdownNow(); transcriber.shutdownNow() }
@@ -283,11 +386,16 @@ internal class MicCapture(
         while (queue.firstOrNull()?.done == true) {
             val next = queue.removeFirst()
             if (!next.left) shown = next.note ?: shown
-            next.text?.let { insert(it, next.heard ?: it, next.written ?: next.options, next.field) }
+            next.text?.let { insert(it, next.heard ?: it, next.written ?: next.options, next.field, next.job) }
+            notifyCompleted(next, inserted = next.text != null)
             sound(next)
             next.spent?.let {
                 val times = durations(next, it, if (next.text != null) System.nanoTime() else 0L)
                 lastDictation.value = times
+                // The usage study's decode timing: durations only, only where the surface gates it in
+                // (the keyboard's field/incognito state) and only for the keyboard's own dictations.
+                if (place == DictationPlace.Keyboard && decodeGate())
+                    try { Usage.dictationDecode(times.decodeEndedMs - times.decodeStartedMs) } catch (_: Exception) {}
                 // Labs › Pick the English model for this phone: numbers only, and never at a dictation's cost.
                 try { recognizer.timed(times, next.options) } catch (_: Exception) {}
             }
@@ -325,8 +433,10 @@ internal class MicCapture(
             if (inserted != 0L) ms(inserted) else null, spent.cpuMs, spent.timings, spent.ran, spent.threads, spent.choice)
     }
 
-    /** Recording stopped with audio to transcribe: queue it behind earlier dictations. [note] goes with its text. */
-    private fun transcribe(ticket: Ticket, pcm: ShortArray, count: Int, note: String?) = main.post {
+    /** Recording stopped with audio to transcribe: queue it behind earlier dictations. [note] goes with its text.
+     * [skipFinal]: the final segment held no voiced block (the dictation ended right after a seal), so there
+     * is nothing in it to decode — decoding silence only risks a hallucinated word joining the text. */
+    private fun transcribe(ticket: Ticket, pcm: ShortArray, count: Int, note: String?, skipFinal: Boolean = false) = main.post {
         if (active === ticket) active = null
         if (ticket.cancelled) { publish(current()); return@post }
         queue.addLast(ticket)
@@ -336,16 +446,44 @@ internal class MicCapture(
             decoding = ticket
             try {
                 if (ticket.cancelled) return@execute
-                val heard = recognizer.decode(pcm, count, ticket.options, ticket.job)
-                ticket.spent = recognizer.spent(ticket.job)
-                if (ticket.cancelled) return@execute
-                // Labs › Automatic listens for the language: formatted and inserted in the language it was written in.
-                val options = heard.spoken?.let(ticket.options::writtenIn) ?: ticket.options
-                when (val text = heard.text?.let { SpokenText.format(it, options) }) {
-                    null -> complete(ticket, "Couldn’t transcribe. Try again.", failed = true)
-                    "" -> complete(ticket, "No speech heard")
-                    else -> complete(ticket, dictationNote(note, heard.note), text, heard.text, options)
+                // Segments held back by the backlog bound decode now, in order, ahead of the final segment:
+                // still FIFO on this single thread, so their results land after the live ones in spoken order.
+                val pending = synchronized(ticket) { ticket.pendingChunks.toList().also { ticket.pendingChunks.clear() } }
+                for (chunk in pending) {
+                    if (ticket.cancelled) return@execute
+                    val heardChunk = recognizer.decode(chunk, chunk.size, ticket.options, ticket.job)
+                    accumulateSpent(ticket, recognizer.spent(ticket.job))
+                    synchronized(ticket.segmentHeards) { ticket.segmentHeards += heardChunk }
+                    synchronized(ticket) { ticket.backlogSamples -= chunk.size }
                 }
+                val heard = if (skipFinal) Heard("") else recognizer.decode(pcm, count, ticket.options, ticket.job)
+                ticket.spent = recognizer.spent(ticket.job)?.let { final ->
+                    // The whole dictation's decode span and processor time, not only this last segment's.
+                    val (firstAt, cpuTotal, loadedAny) = synchronized(ticket) {
+                        Triple(ticket.segDecodeFirstAt, ticket.segCpuMs, ticket.segLoaded)
+                    }
+                    SpeechModel.Spent(ticket.job, if (firstAt != 0L) firstAt else final.startedAt, final.endedAt,
+                        if (cpuTotal < 0 || final.cpuMs < 0) -1L else cpuTotal + final.cpuMs,
+                        final.timings, final.loaded || loadedAny, final.ran, final.threads, final.choice)
+                }
+                if (ticket.cancelled) return@execute
+                // Fase 2: segments sealed while recording decoded ahead of this final one (same single
+                // transcriber thread, FIFO, so their results are all here). Join the raw words and format
+                // once, exactly as a one-segment dictation always has.
+                val prior = synchronized(ticket.segmentHeards) { ticket.segmentHeards.toList() }
+                val joined = joinedSegments(prior + heard)
+                if (joined.isEmpty()) {
+                    if (heard.text == null && prior.all { it.text == null })
+                        complete(ticket, "Couldn’t transcribe. Try again.", failed = true)
+                    else complete(ticket, "No speech heard")
+                    return@execute
+                }
+                // Labs › Automatic listens for the language: formatted and inserted in the language it was written in.
+                val options = segmentOptions(ticket.options, prior + heard)
+                val text = SpokenText.format(joined, options)
+                if (text.isEmpty()) complete(ticket, "No speech heard")
+                else complete(ticket, dictationNote(note, heard.note ?: prior.firstNotNullOfOrNull { it.note }),
+                    text, joined, options)
             } catch (_: UnsatisfiedLinkError) {
                 complete(ticket, "Speech model unavailable", failed = true)
             } catch (_: Exception) {
@@ -384,9 +522,15 @@ internal class MicCapture(
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
             // Two seconds, so the reader can fall behind while an earlier dictation transcribes.
             .setBufferSizeInBytes(maxOf(minBuffer, rate * 2 * 2)).build()
-        var count = 0
+        // Fase 2: the buffer holds one segment at a time (sealed at a pause, below), so its 60 s is a
+        // per-segment bound, not a dictation cap. [edges]/count-for-end stay over the whole dictation;
+        // segEdges/segCount reset per segment.
+        var segCount = 0
+        var totalCount = 0
         var voiced = 0
         val edges = SpeechEdges(rate)
+        var segEdges = SpeechEdges(rate)
+        val segmenter = PauseSegmenter(rate)
         var lastUpdate = 0L
         var recordingStarted = 0L
         val silence = Silenced(rate)
@@ -426,29 +570,116 @@ internal class MicCapture(
                 }
             }
             var emptyReads = 0
-            while (!ticket.finish && !ticket.cancelled && !silenced && count < pcm.size) {
-                val n = record.read(pcm, count, minOf(block, pcm.size - count), AudioRecord.READ_BLOCKING)
+            while (!ticket.finish && !ticket.cancelled && !silenced) {
+                val n = record.read(pcm, segCount, minOf(block, pcm.size - segCount), AudioRecord.READ_BLOCKING)
                 if (n == 0) {
                     if (++emptyReads <= 10) continue
-                    if (count > 0) break
+                    if (totalCount > 0) break
                     error("AudioRecord returned 0")
                 }
                 if (n < 0) {
-                    if (count > 0) break
+                    if (totalCount > 0) break
                     error("AudioRecord read error: $n")
                 }
                 emptyReads = 0
                 // The start sound and START_GUARD_EXTRA_MS after it are silence to Whisper (0 with the lab off).
+                // [muted] counts samples from recording start (global); the buffer is segment-local, so the
+                // still-muted part of this block is what remains of it against [totalCount] — never reapplied
+                // to later segments, whose first samples are real speech.
                 val muted = startMuteSamples(ticket.startPending, ticket.muteEndsAt, recordingStarted, rate)
-                if (count < muted) pcm.fill(0, count, minOf(count + n, muted))
-                val heardFrom = maxOf(count, muted)
-                if (heardFrom < count + n && silence.block(pcm, heardFrom, count + n)) silenced = true
+                val mutedLeft = (muted - totalCount).coerceIn(0, n)
+                if (mutedLeft > 0) pcm.fill(0, segCount, segCount + mutedLeft)
+                val heardFrom = segCount + mutedLeft
+                if (heardFrom < segCount + n && silence.block(pcm, heardFrom, segCount + n)) silenced = true
                 var energy = 0.0
-                for (i in count until count + n) energy += pcm[i].toDouble() * pcm[i]
+                for (i in segCount until segCount + n) energy += pcm[i].toDouble() * pcm[i]
                 val rms = sqrt(energy / n) / 32768.0
-                if (rms > .004) voiced += n
-                edges.block(count, n, rms > .004)
-                count += n
+                val isVoiced = rms > .004
+                if (isVoiced) voiced += n
+                edges.block(totalCount, n, isVoiced)
+                segEdges.block(segCount, n, isVoiced)
+                val seal = segmenter.block(segCount, n, isVoiced)
+                segCount += n
+                totalCount += n
+                // Seal at a real pause (or the hard bound): decode this segment on the transcriber while
+                // recording continues into the reused buffer. The copy is trimmed exactly as the final
+                // segment always was, margins included.
+                if (seal && !ticket.finish && !ticket.cancelled && !silenced) {
+                    // A segment SpeechEdges never saw speech in is discarded, not decoded: silence in,
+                    // hallucination risk out (a sealed pause segment always has edges; a hard-bound
+                    // all-quiet stretch may not).
+                    if (segEdges.first >= 0) {
+                        val span = speechSpan(segEdges.first, segEdges.last, segCount, rate)
+                        val keptSeg = span.last + 1 - span.first
+                        ticket.segmentKept += keptSeg
+                        val paddedSeg = maxOf(keptSeg, rate + rate / 10)
+                        val segmentPcm = ShortArray(paddedSeg)
+                        pcm.copyInto(segmentPcm, 0, span.first, span.last + 1)
+                        if (Log.isLoggable(LOG_TAG, Log.DEBUG))
+                            Log.d(LOG_TAG, "sealed segment $keptSeg samples at $totalCount, dictation continues")
+                        val behind = synchronized(ticket) { ticket.backlogSamples }
+                        if (behind > rate.toLong() * SEGMENT_BACKLOG_MS / 1000) {
+                            // Decode is running slower than speech: hold this segment's PCM for one batch
+                            // decode at the end instead of queueing ever more work ahead of the final text.
+                            synchronized(ticket) {
+                                ticket.pendingChunks += segmentPcm
+                                ticket.backlogSamples += paddedSeg
+                            }
+                        } else {
+                            synchronized(ticket) { ticket.backlogSamples += paddedSeg }
+                            transcriber.execute {
+                                // Set before the check: cancel() either sees it and stops the decode, or this sees the ticket cancelled.
+                                decoding = ticket
+                                try {
+                                    if (ticket.cancelled) return@execute
+                                    val heardSeg = recognizer.decode(segmentPcm, paddedSeg, ticket.options, ticket.job)
+                                    accumulateSpent(ticket, recognizer.spent(ticket.job))
+                                    synchronized(ticket.segmentHeards) { ticket.segmentHeards += heardSeg }
+                                    // Fase 2 step 2: publish what is decoded so far, while recording continues.
+                                    // Formatted exactly as the final text will be; the surface decides whether
+                                    // its field is still the one spoken in.
+                                    if (!ticket.cancelled) {
+                                        val soFar = synchronized(ticket.segmentHeards) { ticket.segmentHeards.toList() }
+                                        val joined = joinedSegments(soFar)
+                                        if (joined.isNotBlank()) {
+                                            val opts = segmentOptions(ticket.options, soFar)
+                                            val formatted = SpokenText.format(joined, opts)
+                                            // The style's trailing full stop is provisional (the text is still
+                                            // growing): every surface shows the same unfinished text without it.
+                                            val preview = if (formatted.endsWith('.') && !formatted.endsWith(".."))
+                                                formatted.dropLast(1) else formatted
+                                            val language = if (opts.translate) "en" else opts.spoken.code
+                                            if (preview.isNotBlank())
+                                                main.post {
+                                                    if (active === ticket && !ticket.cancelled && !ticket.finish)
+                                                        partial(preview, ticket.field, language, ticket.job)
+                                                }
+                                        }
+                                    }
+                                } catch (_: Throwable) {
+                                    synchronized(ticket.segmentHeards) { ticket.segmentHeards += Heard(null) }
+                                } finally {
+                                    synchronized(ticket) { ticket.backlogSamples -= paddedSeg }
+                                    decoding = null
+                                }
+                            }
+                        }
+                    }
+                    segCount = 0
+                    segEdges = SpeechEdges(rate)
+                    segmenter.reset()
+                }
+                // A stretch the segmenter never seals (no voice at all) fills the buffer: discard it and
+                // keep listening rather than stalling on a zero-length read.
+                if (segCount >= pcm.size) {
+                    segCount = 0
+                    segEdges = SpeechEdges(rate)
+                    segmenter.reset()
+                }
+                if (maxDurationMs > 0 && totalCount >= rate.toLong() * maxDurationMs / 1000) {
+                    if (ticket.tickAt == 0L) ticket.tickAt = System.nanoTime()
+                    break
+                }
                 val end = ticket.end
                 if (end != null) {
                     if (!spoke && edges.first >= 0) {
@@ -456,7 +687,7 @@ internal class MicCapture(
                         main.post { if (active === ticket && !ticket.cancelled) speaking() }
                     }
                     // The speech ended: stopped as with ✓, which Diagnostics' last dictation counts it as.
-                    if (end.reached(edges, count)) { if (ticket.tickAt == 0L) ticket.tickAt = System.nanoTime(); break }
+                    if (end.reached(edges, totalCount)) { if (ticket.tickAt == 0L) ticket.tickAt = System.nanoTime(); break }
                 }
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastUpdate >= 75) {
@@ -480,26 +711,35 @@ internal class MicCapture(
         if (ticket.sounds && !ticket.cancelled) main.post {
             if (ticket.startSounded && !ticket.cancelled) { ticket.stopSoundAt = SystemClock.uptimeMillis(); DictationSounds.play(SoundCue.Stop) }
         }
-        ticket.recorded = count
-        val span = speechSpan(edges.first, edges.last, count, rate)
+        ticket.recorded = totalCount
+        // The final (possibly only) segment is whatever followed the last sealed pause, in the reused buffer.
+        val span = speechSpan(segEdges.first, segEdges.last, segCount, rate)
         // Only with "setprop log.tag.HexSpeech DEBUG": how much audio arrived, never the audio or its words.
-        if (Log.isLoggable(LOG_TAG, Log.DEBUG)) Log.d(LOG_TAG, "captured $count samples, $voiced voiced, kept ${span.first}..${span.last + 1}")
+        if (Log.isLoggable(LOG_TAG, Log.DEBUG)) Log.d(LOG_TAG, "captured $totalCount samples, $voiced voiced, final kept ${span.first}..${span.last + 1}")
         if (ticket.cancelled) return
         // A muted capture stops at once with its own note, rather than listening on and reading as a quiet room.
         if (silenced) {
             complete(ticket, MIC_MUTED_NOTE, failed = true)
             return
         }
-        if (voiced < rate / 10 || count < rate / 4) {
+        if (voiced < rate / 10 || totalCount < rate / 4) {
             complete(ticket, "No speech heard")
             return
         }
-        // Whisper hears the speech and its margins, at least 1.1 s (zeros after it, as before).
+        // Whisper hears the speech and its margins, at least 1.1 s (zeros after it, as before). Sealed
+        // segments already decoded ahead of this one join its text in transcribe(); there is no longer
+        // a 1-minute stop: the buffer bound is per segment, and the segmenter seals long before it.
+        // A final segment with no voiced block at all (the dictation ended right after a seal, the
+        // SpeechEnd routine case) is not decoded: the sealed segments already say everything.
+        val skipFinal = segEdges.first < 0 && synchronized(ticket) {
+            ticket.pendingChunks.isNotEmpty() ||
+                synchronized(ticket.segmentHeards) { ticket.segmentHeards.any { !it.text.isNullOrBlank() } }
+        }
         val kept = span.last + 1 - span.first
-        ticket.kept = kept
+        ticket.kept = ticket.segmentKept + kept
         val padded = maxOf(kept, rate + rate / 10)
         val trimmed = ShortArray(padded)
         pcm.copyInto(trimmed, 0, span.first, span.last + 1)
-        transcribe(ticket, trimmed, padded, if (count == pcm.size) "Stopped at 1 minute" else null)
+        transcribe(ticket, trimmed, padded, null, skipFinal)
     }
 }

@@ -333,6 +333,21 @@ class StripTextTest {
         assertEquals("Faster English dictation: on, not downloaded; the dictation language now uses standard dictation",
             fasterEnglishLine(true, false, Engine.English))
     }
+    @Test fun diagnosticsReportTheSpanishClipBesideTheEnglishOne() {
+        // Fase 0 (B6): the bundled Spanish speed-test clip runs and reports beside the English one,
+        // with its own text line; an English-only report keeps its exact old wording (pinned above).
+        val top = Sched("/top-app", "0::/uid_*/pid_*", "0-7", 0)
+        fun run(clip: String, text: String) = Run(KEPT_ANY, 1, true, 1_200, 3_000, LongArray(0), text, top, top,
+            "cpu 0-3", clip = clip)
+        val done = Diagnostics.Speed.Done(listOf(
+            run("en", "And so my fellow Americans, ask not."),
+            run("es", "Una bomba fue detonada en la puerta de la oficina.")), 11.0, 5.0)
+        val report = report(null, done, Diagnostics.Speed.Idle)
+        assertTrue(report.contains("bundled 11.0 s English clip and 5.0 s Spanish clip, downloaded model\n"))
+        assertTrue(report.contains("  text: And so my fellow Americans, ask not. (every run)\n"))
+        assertTrue(report.contains("  es text: Una bomba fue detonada en la puerta de la oficina. (every run)\n"))
+        assertTrue(report.contains("  es · $KEPT_ANY, run 1: 1200 ms"))
+    }
     @Test fun undoBesideANoteIsItsIconSoTheNoteKeepsTheLine() {
         // "Stopped at 1 minute" or the low-memory note shares the line with Undo: the chip drops its words, the note
         // may wrap once. Alone, Undo dictation keeps its words and the hint line stays one line.

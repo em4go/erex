@@ -1,0 +1,9 @@
+speed-test-es.wav — Spanish speed-test clip for Labs > Diagnostics (debug/preview builds only).
+
+Source: FLEURS dataset (Google), es_419 test split, sample id 1755.
+  https://huggingface.co/datasets/google/fleurs
+License: Creative Commons Attribution 4.0 International (CC BY 4.0).
+  https://creativecommons.org/licenses/by/4.0/
+Changes: extracted by android/benchmark/es/make-corpus.py and converted to 16 kHz mono PCM16 WAV;
+no other modification. Transcript: "Una bomba fue detonada en la puerta de la oficina del gobernador general."
+Bundled only in diagnostics builds, as the speed test's Spanish clip next to whisper.cpp's jfk.wav.

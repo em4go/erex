@@ -299,6 +299,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     var speechRequests by remember { mutableStateOf(SpeechRequests.enabled(context)) }
     // Labs › Dictation › Speech recognizer for apps is the recognition service's enabled state, not a preference.
     var speechRecognizer by remember { mutableStateOf(SpeechRecognizerLab.enabled(context)) }
+    var autoStopDictation by remember(revision) { mutableStateOf(speech.autoStopDictation) }
     val dictationSounds = remember(revision) { speech.dictationSounds }
     val soundSet = remember(revision) { speech.soundSet }
     val keyColors = remember(revision) { typing.keyColors }
@@ -753,6 +754,14 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 Toggle(stringResource(R.string.speech_recognizer), stringResource(R.string.speech_recognizer_detail),
                                     speechRecognizer, noteLines = Int.MAX_VALUE) {
                                     SpeechRecognizerLab.setEnabled(context, it); speechRecognizer = it
+                                }
+                                Rule()
+                                // Labs › Dictation › Stop when I stop talking: hands-free dictations (a tap,
+                                // the voice bar) end after a few seconds of silence; holding the Hex key
+                                // (push-to-talk) never auto-stops.
+                                Toggle(stringResource(R.string.auto_stop_dictation), stringResource(R.string.auto_stop_dictation_detail),
+                                    autoStopDictation, noteLines = Int.MAX_VALUE) {
+                                    speech.autoStopDictation = it; autoStopDictation = it
                                 }
                                 Rule()
                                 // Labs › Dictation sounds: off, dictation is silent and no sound is loaded.

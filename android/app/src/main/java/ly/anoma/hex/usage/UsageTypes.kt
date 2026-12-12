@@ -2,6 +2,7 @@ package ly.anoma.hex.usage
 
 import java.text.Normalizer
 import java.util.Locale
+import ly.anoma.hex.speech.DictationOutcome
 import ly.anoma.hex.speech.Spoken
 import ly.anoma.hex.typing.Suggestion
 
@@ -83,10 +84,12 @@ internal enum class FixOutcome { Kept, UndoneDelete, UndoneTool, Abandoned }
 /** How a swipe ended. Kept is the reading that survived the next word. */
 internal enum class SwipeOutcome { Kept, Alternative, Deleted, Abandoned, NoReading, Cancelled }
 
-/** A fixed counter, one per day. Names are stable because the stored snapshot and the report use their order. */
+/** A fixed counter, one per day. Names are stable because the stored snapshot and the report use their order.
+ * Append-only: never reorder or remove, or stored days would read back shifted. */
 internal enum class Counter {
     Sessions, Words, Keys, Picks, Fixes, FixesUndone, SwipesStarted, Swipes, SwipesRead,
-    NextShown, NextPicked, NextDismissed, Dictations, DictationUndos, Blocks, ExamplesDropped, PathsDropped
+    NextShown, NextPicked, NextDismissed, Dictations, DictationUndos, Blocks, ExamplesDropped, PathsDropped,
+    DictationChangedWords
 }
 
 /** A fixed histogram, one array per day. Buckets are named by their enum and never reordered. */
@@ -106,7 +109,10 @@ internal enum class Histogram(val buckets: Int) {
     WordLength(6),
     CommitMs(9),
     StripMs(9),
-    SwipeMs(9)
+    SwipeMs(9),
+    DictationsByLanguage(Spoken.entries.size),
+    DictationOutcomes(DictationOutcome.entries.size),
+    DecodeMs(8)
 }
 
 /** Milliseconds at the top of each latency bucket. */
@@ -116,6 +122,15 @@ internal fun latencyBucket(nanos: Long): Int {
     val ms = nanos / 1_000_000
     for (i in LATENCY_MS.indices) if (ms <= LATENCY_MS[i]) return i
     return LATENCY_MS.size - 1
+}
+
+/** Milliseconds at the top of each dictation-decode bucket: decodes run to seconds, so [LATENCY_MS] (to 256 ms)
+ * would pile almost everything in its last bucket. */
+internal val DECODE_MS = longArrayOf(250, 500, 1_000, 2_000, 4_000, 8_000, 16_000, 32_000)
+
+internal fun decodeBucket(ms: Long): Int {
+    for (i in DECODE_MS.indices) if (ms <= DECODE_MS[i]) return i
+    return DECODE_MS.size - 1
 }
 
 /** The 1-based place a slot had in the strip, or 0 when it was not one of the three shown. */
