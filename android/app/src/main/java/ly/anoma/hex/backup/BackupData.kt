@@ -34,7 +34,7 @@ internal object ErexBackup {
     private val PREFS = listOf(
         "typing", "speech", "setup", "adaptiveTouch", "personalLanguage", "bilingualConfidence",
         "modelChoice", "models", "blockedSuggestions", "remembered_emails", "feedback",
-        "emoji_kitchen_recent", "kaomoji_recent",
+        "emoji_kitchen_recent", "kaomoji_recent", "androidx.emoji2.emojipicker.preferences",
     )
 
     /** Data files under filesDir carried verbatim, plus the usage examples directory. */
