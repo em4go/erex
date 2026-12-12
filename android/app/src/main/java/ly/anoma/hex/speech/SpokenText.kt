@@ -17,9 +17,6 @@ internal object SpokenText {
         val fixed = if (options.translate) raw else DictationFixes.apply(
             WordReplacements.without(options.fixes, options.replacements), WordReplacements.apply(options.replacements, raw))
         val spelled = VocabularySpelling.apply(options.vocabulary, fixed)
-        // "Deletrea pe a ese": the whole dictation is a spelling command, so the word comes out as
-        // spelled, with no style punctuation added to it.
-        if (language == "es") SpokenSpelling.spell(spelled)?.let { return finished(it, options, language) }
         if (options.style == Style.Verbatim || raw.isBlank()) return finished(style(spelled, options.style, language), options, language)
         val spoken = SpokenCleanup.counts(SpokenCleanup.symbols(spelled.trim(), language), language)
         // Spanish numbers in words become digits before cleanup/style (so "tres coma cinco" reaches the
