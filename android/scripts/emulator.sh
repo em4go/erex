@@ -31,6 +31,18 @@ die() { echo "emulator: $*" >&2; exit 1; }
 running() { "${adb[@]}" get-state >/dev/null 2>&1; }
 booted() { [ "$("${adb[@]}" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; }
 
+# adb wait-for-device has no timeout: an emulator that dies at launch (no KVM, GPU crash) leaves this
+# script waiting forever. Bound it and point at the log instead.
+wait_device() {
+  local i
+  for i in $(seq 1 60); do
+    [ "$("${adb[@]}" get-state 2>/dev/null)" = device ] && return 0
+    sleep 1
+  done
+  tail -20 "$log" >&2 2>/dev/null || true
+  die "the emulator did not appear on $serial within a minute (log: $log)"
+}
+
 # macOS sed and GNU sed differ on -i; this script runs on both.
 sedi() { if sed --version >/dev/null 2>&1; then sed -i "$@"; else sed -i '' "$@"; fi; }
 
@@ -51,7 +63,7 @@ reboot_and_wait() {
     running || break
     sleep 1
   done
-  "${adb[@]}" wait-for-device
+  wait_device
   wait_boot
 }
 
@@ -136,7 +148,7 @@ cmd_start() {
   if [ "$wipe" = yes ]; then extra+=(-wipe-data); fi
   nohup "$sdk/emulator/emulator" -avd "$avd" -port "$port" -no-window -no-audio -no-boot-anim \
     -gpu swiftshader_indirect -no-snapshot ${extra[@]+"${extra[@]}"} >"$log" 2>&1 &
-  "${adb[@]}" wait-for-device
+  wait_device
   wait_boot
   configure
   echo "Hex emulator ready on $serial"
