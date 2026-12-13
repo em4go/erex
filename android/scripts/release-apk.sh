@@ -146,7 +146,7 @@ echo "Building Erex $version ($next_code)..."
 (cd android && ./gradlew :app:assembleRelease --console=plain)
 
 echo "Running the Android tests..."
-(cd android && ./gradlew test --rerun-tasks --console=plain)
+(cd android && ./gradlew test --rerun-tasks --max-workers=1 --console=plain)
 
 src=android/app/build/outputs/apk/release/app-release.apk
 [ -f "$src" ] || die "APK not found at $src"
