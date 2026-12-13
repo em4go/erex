@@ -2,10 +2,12 @@ package ly.anoma.hex.keyboard
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.media.AudioManager
-import android.graphics.Rect
 import android.text.TextPaint
 import android.util.TypedValue
 import android.view.Gravity
@@ -41,7 +43,21 @@ internal class KeyCap(context: Context, fill: Int, private val paints: KeyPaints
     var longClickLabel: String? = null
     private var downAt = 0L
     private var liftAt = 0L
-    private companion object { const val ICON_SCALE = 1.15f }
+    private var lastFitW = -1
+    private var lastFitH = -1
+    private var lastFitLabelSize = Float.NaN
+    private var lastFitLabelBase = Float.NaN
+    private var lastFitLabelText: String? = null
+    private var lastFitHintText: String? = null
+    private var lastFitHintIconVisible = false
+    private companion object {
+        const val ICON_SCALE = 1.15f
+        const val MAX_SHAPES_PER_TYPEFACE = 256
+        val shapeProbe = TextPaint()
+        val shapeBounds = Rect()
+        val shapeMetrics = Paint.FontMetrics()
+        val shapeCache = HashMap<Typeface?, HashMap<String, TextShape>>()
+    }
     init {
         contentDescription = description
         // The key click below replaces View's own, which would sound again as performClick runs on lifting.
@@ -124,20 +140,41 @@ internal class KeyCap(context: Context, fill: Int, private val paints: KeyPaints
         fit(MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight, MeasureSpec.getSize(heightMeasureSpec) - paddingTop - paddingBottom)
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
-    private val probe = TextPaint()
     private fun shape(view: TextView, text: String): TextShape {
-        probe.set(view.paint); probe.textSize = 1000f
-        val metrics = probe.fontMetrics
-        val bounds = Rect().also { probe.getTextBounds("H", 0, 1, it) }
-        val advance = if (text.isEmpty()) 0f else maxOf(probe.measureText(text.uppercase()), probe.measureText(text.lowercase()))
-        return TextShape(advance / 1000f, -metrics.ascent / 1000f, metrics.descent / 1000f, bounds.height() / 1000f)
+        val tf = view.paint.typeface
+        synchronized(shapeCache) {
+            shapeCache[tf]?.get(text)?.let { return it }
+            shapeProbe.set(view.paint)
+            shapeProbe.textSize = 1000f
+            shapeProbe.getFontMetrics(shapeMetrics)
+            shapeProbe.getTextBounds("H", 0, 1, shapeBounds)
+            val advance = if (text.isEmpty()) 0f else maxOf(shapeProbe.measureText(text.uppercase()), shapeProbe.measureText(text.lowercase()))
+            val result = TextShape(advance / 1000f, -shapeMetrics.ascent / 1000f, shapeMetrics.descent / 1000f, shapeBounds.height() / 1000f)
+            val bucket = shapeCache.getOrPut(tf) { HashMap(64) }
+            if (bucket.size < MAX_SHAPES_PER_TYPEFACE) bucket[text] = result
+            return result
+        }
     }
     private fun fit(width: Int, height: Int) {
         if (width <= 0 || height <= 0) return
         val label = label
+        val labelText = label?.text?.toString()
         val shown = hint?.takeIf { it.visibility == VISIBLE }
+        val hintText = shown?.text?.toString()
+        val iconVisible = hintImage?.visibility == VISIBLE
+        if (width == lastFitW && height == lastFitH &&
+            labelSize == lastFitLabelSize && labelBase == lastFitLabelBase &&
+            labelText == lastFitLabelText && hintText == lastFitHintText &&
+            iconVisible == lastFitHintIconVisible) return
+        lastFitW = width
+        lastFitH = height
+        lastFitLabelSize = labelSize
+        lastFitLabelBase = labelBase
+        lastFitLabelText = labelText
+        lastFitHintText = hintText
+        lastFitHintIconVisible = iconVisible
         val sizes = KeyLabels.sizes(width.toFloat(), height.toFloat(), resources.displayMetrics.density, labelBase, labelSize,
-            label?.let { shape(it, it.text?.toString().orEmpty()) }, shown?.let { shape(it, it.text?.toString().orEmpty()) })
+            label?.let { shape(it, labelText.orEmpty()) }, shown?.let { shape(it, hintText.orEmpty()) })
         if (label != null && label.textSize != sizes.label) label.setTextSize(TypedValue.COMPLEX_UNIT_PX, sizes.label)
         shown?.let { h ->
             if (h.textSize != sizes.hint) h.setTextSize(TypedValue.COMPLEX_UNIT_PX, sizes.hint)

@@ -8,8 +8,10 @@ internal class BlockedWordSet {
     private val perLanguage = ConcurrentHashMap<String, MutableSet<String>>()
 
     fun isBlocked(language: String, word: String): Boolean {
+        val set = perLanguage[language] ?: return false
+        if (set.isEmpty()) return false
         val clean = normalize(word) ?: return false
-        return perLanguage[language]?.contains(clean) == true
+        return clean in set
     }
 
     fun block(language: String, word: String): Boolean {

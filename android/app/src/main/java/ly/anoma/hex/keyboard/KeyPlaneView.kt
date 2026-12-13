@@ -176,6 +176,27 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     private var shiftIcon: ImageView? = null
     // The Labs letter-symbol setting the keys were drawn with, so a change draws them when next shown.
     private var letterSymbolsDrawn = false
+    private data class PageCacheKey(
+        val symbols: Boolean,
+        val more: Boolean,
+        val letterLayout: String,
+        val numberRow: Boolean,
+        val currency: Char?,
+        val swiftKey: Boolean,
+        val letterSymbols: Boolean,
+    )
+    private class CachedPage(
+        val rowViews: List<Pair<KeyRowLayout, LayoutParams>>,
+        val letters: LinkedHashMap<Char, KeyCap>,
+        val caseKeys: List<Pair<Char, KeyCap>>,
+        val slides: HashMap<KeyCap, (KeyPoint) -> Unit>,
+        val shiftIcon: ImageView?,
+        val deleteKey: KeyCap?,
+    )
+    private val pageCache = object : LinkedHashMap<PageCacheKey, CachedPage>(6, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<PageCacheKey, CachedPage>?) = this.size > 4
+    }
+    private var currentCacheKey: PageCacheKey? = null
     /** The space bar held still, which Labs › Keyboard › Hold space decides ([HoldSpace]): the dictation-language menu,
      * the trackpad (with a click to say so), or a dictation that goes on while the key is held. */
     private val holdSpace = Runnable {
@@ -486,11 +507,45 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         // Another kind of field in the same box (the app changed its type): the keys, not the emoji panel over them.
         if (emojiOpen && !searching) host.closeEmoji()
         current = page; letterSymbolsDrawn = letterSymbols
-        clearCallout(); endSlide(); cancelSwipe(); grid = null; letters.clear(); caseKeys.clear(); slides.clear(); shiftIcon = null
-        rows.removeAllViews()
-        page.pad?.let { showPad(page, it); return }
+        clearCallout(); endSlide(); cancelSwipe()
+        page.pad?.let {
+            grid = null; letters.clear(); caseKeys.clear(); slides.clear(); shiftIcon = null; deleteKey = null
+            clearPressed(rows); rows.removeAllViews(); currentCacheKey = null
+            showPad(page, it); return
+        }
+        val cacheKey = PageCacheKey(page.symbols, page.more, page.letterLayout, page.numberRow, page.currency, page.swiftKey, letterSymbols)
+        if (cacheKey == currentCacheKey && rows.childCount > 0) {
+            bottom.visibility = VISIBLE
+            layBottom(page)
+            if (!page.symbols) relabel(page)
+            updateBottomKeys(page)
+            return
+        }
+        pageCache[cacheKey]?.let { cached ->
+            grid = null
+            clearPressed(rows); rows.removeAllViews()
+            letters.clear(); letters.putAll(cached.letters)
+            caseKeys.clear(); caseKeys.addAll(cached.caseKeys)
+            slides.clear(); slides.putAll(cached.slides)
+            shiftIcon = cached.shiftIcon
+            deleteKey = cached.deleteKey
+            currentCacheKey = cacheKey
+            for ((rowView, lp) in cached.rowViews) {
+                (rowView.parent as? ViewGroup)?.removeView(rowView)
+                rows.addView(rowView, lp)
+            }
+            clearPressed(rows)
+            bottom.visibility = VISIBLE
+            layBottom(page)
+            if (!page.symbols) relabel(page)
+            updateBottomKeys(page)
+            return
+        }
+        grid = null; letters.clear(); caseKeys.clear(); slides.clear(); shiftIcon = null; deleteKey = null
+        clearPressed(rows); rows.removeAllViews()
         bottom.visibility = VISIBLE
         layBottom(page)
+        val builtRows = ArrayList<Pair<KeyRowLayout, LayoutParams>>(4)
         val symbols = page.symbols
         val currency = page.currency
         val letterHolds = !symbols && letterSymbols
@@ -500,13 +555,15 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         val columns = KeyboardMetrics.columns(lines).toFloat()
         val side = KeyboardMetrics.sideWidth(page, lines)
         // Labs › Keyboard › Number row: the digits above the letters, in a row of their own.
-        page.digits?.let { addDigitRow(it, columns) }
+        page.digits?.let { builtRows.add(addDigitRow(it, columns)) }
         val bands = bands(page)
         for ((index, line) in lines.withIndex()) {
             val band = bands[index]
             val top = if (index == 0 && page.digits == null) reach else 0
             val row = KeyRowLayout(context, columns, this.side, gap, band.top + top, band.under)
-            rows.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, band.pitch + top))
+            val lp = LayoutParams(LayoutParams.MATCH_PARENT, band.pitch + top)
+            rows.addView(row, lp)
+            builtRows.add(row to lp)
             // Rows 1 and 2 centre their letters; row 3's share what shift and delete leave.
             var at = if (index < 2) (columns - line.length) / 2f else 0f
             val width = if (index < 2) 1f else (columns - 2 * side) / line.length
@@ -599,6 +656,13 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
             }
             if (index == 2) deleteKey = newDeleteKey().also { row.add(it, columns - side, side) }
         }
+        pageCache[cacheKey] = CachedPage(builtRows, LinkedHashMap(letters), ArrayList(caseKeys), HashMap(slides), shiftIcon, deleteKey)
+        currentCacheKey = cacheKey
+        updateBottomKeys(page)
+    }
+
+    private fun updateBottomKeys(page: KeyboardPage) {
+        val symbols = page.symbols
         (emojiKey.face.getChildAt(0)).visibility = if (symbols) GONE else VISIBLE
         (emojiKey.face.getChildAt(1)).visibility = if (symbols) VISIBLE else GONE
         emojiKey.contentDescription = context.getString(if (symbols) R.string.keyboard_pad else R.string.keyboard_emoji)
@@ -628,7 +692,11 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         period.contentDescription = if (periodLabel == ".") context.getString(R.string.keyboard_period) else periodLabel
         // An app's own label, else Gboard's symbol for the editor's action.
         val label = page.enter.label
-        enterKey.label?.text = label.orEmpty(); enterKey.requestLayout()
+        val newEnterLabel = label.orEmpty()
+        if (enterKey.label?.text?.toString() != newEnterLabel) {
+            enterKey.label?.text = newEnterLabel
+            enterKey.requestLayout()
+        }
         enterIcon.setImageResource(actionIcon(page.enter.action))
         enterIcon.visibility = if (label == null) View.VISIBLE else View.GONE
         actionColors(enterKey, page)
@@ -637,9 +705,10 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
 
     /** The number row: 1 to 0 across the letters' cells, with the ?123 page's digit keys' feedback,
      * pop-ups and held symbols. Shift neither changes them nor is changed by them. */
-    private fun addDigitRow(digits: String, columns: Float) {
+    private fun addDigitRow(digits: String, columns: Float): Pair<KeyRowLayout, LayoutParams> {
         val row = KeyRowLayout(context, columns, side, gap, digitBand.top + reach, digitBand.under)
-        rows.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, digitBand.pitch + reach))
+        val lp = LayoutParams(LayoutParams.MATCH_PARENT, digitBand.pitch + reach)
+        rows.addView(row, lp)
         val width = columns / digits.length
         for ((position, c) in digits.withIndex()) {
             val text = c.toString()
@@ -653,6 +722,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
             typesOnLift(k, preview = { text }, holds = { listOf(holds()) },
                 type = { option -> if (option != null && option != text) ime.engine.type(option) else k.performClick() })
         }
+        return row to lp
     }
 
     /** A pad in place of the letter rows and the bottom row (Gboard's for number, phone and date fields,
@@ -909,6 +979,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     /** Detaches hidden emoji/kaomoji/search views under memory pressure so their ~5+ MB of glyph bitmaps
      * can be collected while closed; they are recreated lazily the next time the emoji panel opens. */
     fun trimMemory() {
+        pageCache.entries.removeAll { it.key != currentCacheKey }
         if (emojiOpen) return
         picker?.let(::removeView); picker = null; pickerSized = 0
         kitchenBar?.let(::removeView); kitchenBar = null
@@ -1403,9 +1474,10 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         // What TalkBack's long click does, which follows Labs › Keyboard › Hold space: dictate on and off, or the list.
         spaceKey.longClickLabel = if (ime.feedback.holdSpace.hold == HoldSpace.Hold.Dictation)
             context.getString(R.string.keyboard_space_dictate_action) else context.getString(R.string.keyboard_space_language_action, label)
+        val labelChanged = spaceKey.label?.text?.toString() != label
         spaceKey.label?.text = label
         spaceKey.labelSize = if (next.translate) 12f else 14f
-        spaceKey.requestLayout() // A longer language name is fitted to the bar again.
+        if (labelChanged) spaceKey.requestLayout() // A longer language name is fitted to the bar again.
     }
     /** Labs › Keyboard › Cursor speed changed: the next slide reads at the new speed. */
     fun cursorSpeedChanged() { spaceGesture = newSpaceGesture() }

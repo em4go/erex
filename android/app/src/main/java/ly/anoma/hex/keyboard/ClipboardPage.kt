@@ -34,13 +34,18 @@ internal class ClipboardPage(private val context: Context, private val body: Lin
     private val thumbs = object : LruCache<String, Bitmap>(4 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
     }
-    fun clearThumbs() = thumbs.evictAll()
+    @Volatile private var fillGeneration = 0
+    fun clearThumbs() {
+        fillGeneration++
+        thumbs.evictAll()
+    }
     private val density = context.resources.displayMetrics.density
     private fun dp(n: Float) = (density * n).roundToInt()
     private fun s(id: Int) = context.getString(id)
     private fun color(id: Int) = context.getColor(id)
 
     fun fill() {
+        fillGeneration++
         val items = ClipboardHistory.items(context)
         if (items.isEmpty()) {
             body.addView(text(s(R.string.keyboard_clipboard_empty), 14f, 450, R.color.quiet).apply {
@@ -100,27 +105,48 @@ internal class ClipboardPage(private val context: Context, private val body: Lin
         }
         val imgName = item.imageFile
         if (imgName != null) {
-            val bmp = thumbs.get(imgName) ?: ClipboardImages.decodeThumbnail(
-                ClipboardImages.file(context, imgName), dp(240f), dp(120f)
-            )?.also { thumbs.put(imgName, it) }
-            if (bmp != null) {
-                val radius = dp(6f).toFloat()
-                face.addView(ImageView(context).apply {
-                    setImageBitmap(bmp)
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    adjustViewBounds = true
-                    maxHeight = dp(112f)
-                    clipToOutline = true
-                    outlineProvider = object : ViewOutlineProvider() {
-                        override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height, radius)
-                    }
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                }, LinearLayout.LayoutParams(0, dp(96f), 1f))
-            } else {
-                face.addView(text(label, 15f, 450, R.color.quiet).apply {
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                }, LinearLayout.LayoutParams(0, -2, 1f))
+            val cached = thumbs.get(imgName)
+            val radius = dp(6f).toFloat()
+            val imageView = ImageView(context).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                adjustViewBounds = true
+                maxHeight = dp(112f)
+                clipToOutline = true
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height, radius)
+                }
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
+            if (cached != null) {
+                imageView.setImageBitmap(cached)
+            } else {
+                imageView.tag = imgName
+                imageView.setBackgroundColor(color(R.color.modifier))
+                val gen = fillGeneration
+                val maxW = dp(240f)
+                val maxH = dp(120f)
+                val appCtx = context.applicationContext
+                thumbExecutor.execute {
+                    val decoded = ClipboardImages.decodeThumbnail(ClipboardImages.file(appCtx, imgName), maxW, maxH)
+                    if (decoded != null && gen == fillGeneration) thumbs.put(imgName, decoded)
+                    imageView.post {
+                        if (gen != fillGeneration || imageView.tag != imgName) return@post
+                        if (decoded != null) {
+                            imageView.background = null
+                            imageView.setImageBitmap(decoded)
+                        } else {
+                            val idx = face.indexOfChild(imageView)
+                            if (idx >= 0) {
+                                face.removeViewAt(idx)
+                                face.addView(text(label, 15f, 450, R.color.quiet).apply {
+                                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                                }, idx, LinearLayout.LayoutParams(0, -2, 1f))
+                            }
+                        }
+                    }
+                }
+            }
+            face.addView(imageView, LinearLayout.LayoutParams(0, dp(96f), 1f))
         } else {
             face.addView(text(ClipboardRules.preview(item.text), 15f, 450, R.color.ink).apply {
                 maxLines = if (held) 2 else 3; ellipsize = TextUtils.TruncateAt.END
@@ -170,5 +196,12 @@ internal class ClipboardPage(private val context: Context, private val body: Lin
     private fun text(value: String, size: Float, weight: Int, color: Int) = TextView(context).apply {
         text = value; setTextSize(TypedValue.COMPLEX_UNIT_DIP, size); useInter(weight); includeFontPadding = false
         setTextColor(color(color))
+    }
+
+    private companion object {
+        val thumbExecutor: java.util.concurrent.ExecutorService =
+            java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+                Thread(r, "Hex clipboard thumbs").apply { isDaemon = true }
+            }
     }
 }

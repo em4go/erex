@@ -22,7 +22,8 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
     val alphabet = int(20)
     private val chars = CharArray(alphabet + 1)
     val bases = IntArray(alphabet + 1)
-    private val codes = HashMap<Char, Int>()
+    private val asciiCodes = IntArray(256)
+    private val extraCodes = HashMap<Char, Int>()
     private val variants: Array<IntArray>
     private val starts = 28 + 8 * alphabet
     private val uni = starts + 4 * (words + 1)
@@ -30,8 +31,8 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
     private val seconds = rows + 4 * (words + 1)
     private val bi = seconds + 4 * pairs
     private val blob = bi + pairs
-    val apostrophe get() = code('\'')
-    fun code(c: Char) = codes[c] ?: 0
+    val apostrophe: Int
+    fun code(c: Char): Int = if (c.code < 256) asciiCodes[c.code] else extraCodes[c] ?: 0
     fun character(code: Int) = chars[code]
     init {
         require(int(0) == 0x4d545848 && int(4) == 3 && words in 1..250000 && pairs in 0..2000000 &&
@@ -43,8 +44,12 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
             val p = 28 + i * 8
             val code = u8(p + 4)
             require(code in 1..alphabet && u8(p + 5) in 1..alphabet && int(p) in 1..65535)
-            chars[code] = int(p).toChar(); codes[chars[code]] = code; bases[code] = u8(p + 5)
+            val ch = int(p).toChar()
+            chars[code] = ch
+            if (ch.code < 256) asciiCodes[ch.code] = code else extraCodes[ch] = code
+            bases[code] = u8(p + 5)
         }
+        apostrophe = code('\'')
         val byBase = Array(alphabet + 1) { ArrayList<Int>(2) }
         for (c in 1..alphabet) {
             val b = bases[c]
@@ -59,6 +64,8 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
         }
     }
     private fun start(word: Int) = int(starts + 4 * word)
+    internal fun wordStart(word: Int): Int = int(starts + 4 * word)
+    internal fun blobByte(pos: Int): Int = u8(blob + pos)
     override val size get() = words
     override fun length(word: Int) = start(word + 1) - start(word)
     fun byte(word: Int, depth: Int): Int {
@@ -173,6 +180,8 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
         var link = if (previous >= 0) int(rows + 4 * previous) else 0
         val context = neverSuggest.restrictedContext(previous)
         val best = IntArray(2) { -1 }; val ranks = IntArray(2) { Int.MAX_VALUE }
+        val prefixLen = prefix.length
+        val maxLen = prefixLen + 8
         for (r in ranges) {
             val lo = (r ushr 32).toInt(); val hi = r.toInt()
             if (previous >= 0 && link < end) {
@@ -192,7 +201,9 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
                     next = if (previous >= 0 && link < end) int(seconds + 4 * link) else hi
                 }
                 val rank = cost * 256 + unigram
-                if (length(i) <= prefix.length || length(i) > prefix.length + 8 || rank >= ranks[1]) continue
+                if (rank >= ranks[1]) continue
+                val len = length(i)
+                if (len <= prefixLen || len > maxLen) continue
                 if (neverSuggest.blocks(i, swears, context)) continue
                 if (rank < ranks[0]) { best[1] = best[0]; ranks[1] = ranks[0]; best[0] = i; ranks[0] = rank }
                 else { best[1] = i; ranks[1] = rank }
@@ -272,8 +283,14 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
         var a = 0; var b = words
         for (i in prefix.indices) {
             val c = code(prefix[i]); if (c == 0) return 0
-            a = bound(a, b, i, c); b = bound(a, b, i, c + 1)
-            if (a == b) return 0
+            if (i < 3 && b - a > 8) {
+                val packed = child(a, b, i, c)
+                if (packed == 0L) return 0
+                a = (packed ushr 32).toInt(); b = packed.toInt()
+            } else {
+                a = bound(a, b, i, c); b = bound(a, b, i, c + 1)
+                if (a == b) return 0
+            }
         }
         return (a.toLong() shl 32) or b.toLong()
     }
@@ -332,14 +349,16 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
     private fun rankCompletions(key: Prefix): IntArray {
         val ranges = foldedRanges(key.text)
         val best = IntArray(3) { -1 }
+        val bestFreq = IntArray(3) { Int.MAX_VALUE }
         for (r in ranges) {
             for (word in (r ushr 32).toInt() until r.toInt()) {
-                if (neverSuggest.blocks(word, key.swears, key.context)) continue
                 val f = frequencyCost(word)
-                for (i in best.indices) {
-                    if (best[i] == -1 || f < frequencyCost(best[i])) {
-                        for (j in best.lastIndex downTo i + 1) best[j] = best[j - 1]
-                        best[i] = word; break
+                if (f >= bestFreq[2]) continue
+                if (neverSuggest.blocks(word, key.swears, key.context)) continue
+                for (i in 0 until 3) {
+                    if (f < bestFreq[i]) {
+                        for (j in 2 downTo i + 1) { best[j] = best[j - 1]; bestFreq[j] = bestFreq[j - 1] }
+                        best[i] = word; bestFreq[i] = f; break
                     }
                 }
             }

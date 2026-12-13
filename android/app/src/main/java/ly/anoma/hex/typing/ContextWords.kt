@@ -188,7 +188,14 @@ internal object ContextWords {
     private fun esInfinitiveLike(word: String): Boolean =
         word.length >= 4 && word !in esNonInfinitiveLike &&
             (word.endsWith("ar") || word.endsWith("er") || word.endsWith("ir"))
-    private fun fold(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).filter { it !in '\u0300'..'\u036f' }
+    private fun fold(s: String): String {
+        for (i in 0 until s.length) {
+            if (s[i].code >= 128) {
+                return java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).filter { it !in '\u0300'..'\u036f' }
+            }
+        }
+        return s
+    }
 
     /** Whether [language] has words its context decides. */
     fun decides(language: String) = language in groups
@@ -198,11 +205,9 @@ internal object ContextWords {
 
     /** Returns the context-group siblings for [word] in [language] (e.g. `esta` -> `["está"]`, `termino` -> `["término", "terminó"]`). */
     fun siblings(language: String, word: String): List<String> {
-        val list = groups[language] ?: return emptyList()
+        val group = groupOf[language]?.get(word.lowercase(java.util.Locale.ROOT)) ?: return emptyList()
         val lower = word.lowercase(java.util.Locale.ROOT)
-        return list.firstOrNull { group -> group.any { it.equals(lower, ignoreCase = true) } }
-            ?.filter { !it.equals(lower, ignoreCase = true) }
-            .orEmpty()
+        return group.filter { !it.equals(lower, ignoreCase = true) }
     }
     // Portuguese verbs whose accent makes a noun or adjective ("pratica" or "prática"), and the words
     // before that say a verb follows: a subject pronoun, an unstressed object pronoun, "não" and a few

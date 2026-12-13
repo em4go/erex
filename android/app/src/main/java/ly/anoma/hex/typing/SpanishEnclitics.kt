@@ -16,6 +16,10 @@ internal object SpanishEnclitics {
     private val FIRST_CLITICS = listOf("me", "te", "se", "nos", "os")
     private val DIRECT_CLITICS = listOf("los", "las", "lo", "la")
     private val SE_SECOND_CLITICS = listOf("me", "te", "le", "nos", "os")
+    private val TWO_CLITICS: List<String> = buildList(FIRST_CLITICS.size * DIRECT_CLITICS.size + SE_SECOND_CLITICS.size) {
+        for (c1 in FIRST_CLITICS) for (c2 in DIRECT_CLITICS) add(c1 + c2)
+        for (c2 in SE_SECOND_CLITICS) add("se$c2")
+    }
 
     private val NON_IMPERATIVE_STEMS = setOf(
         "esta", "este", "esa", "ese", "aquella", "otra", "toda", "mucha", "poca", "alguna", "ninguna",
@@ -63,16 +67,7 @@ internal object SpanishEnclitics {
     private fun candidateSplits(lower: String): List<Split> {
         val out = ArrayList<Split>(4)
         // Try 2-clitic combinations first (longer suffix), then 1-clitic.
-        for (c1 in FIRST_CLITICS) {
-            for (c2 in DIRECT_CLITICS) {
-                val suffix = c1 + c2
-                if (lower.length - suffix.length >= 2 && lower.endsWith(suffix)) {
-                    out.add(Split(lower.dropLast(suffix.length), suffix, 2))
-                }
-            }
-        }
-        for (c2 in SE_SECOND_CLITICS) {
-            val suffix = "se$c2"
+        for (suffix in TWO_CLITICS) {
             if (lower.length - suffix.length >= 2 && lower.endsWith(suffix)) {
                 out.add(Split(lower.dropLast(suffix.length), suffix, 2))
             }

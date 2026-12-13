@@ -1,6 +1,7 @@
 package ly.anoma.hex.typing
 
 import java.text.Normalizer
+import java.util.Locale
 import ly.anoma.hex.speech.Spoken
 
 /** Words that name an emoji (Labs › Keyboard › Emoji suggestions), folded the way the
@@ -25,8 +26,15 @@ internal class EmojiKeywords private constructor(private val byLanguage: Map<Str
         )
 
         private val marks = Regex("\\p{Mn}+")
-        private fun fold(word: String): String =
-            marks.replace(Normalizer.normalize(word.lowercase(), Normalizer.Form.NFD), "")
+        private fun fold(word: String): String {
+            var upper = false
+            for (i in 0 until word.length) {
+                val c = word[i]
+                if (c.code >= 128) return marks.replace(Normalizer.normalize(word.lowercase(), Normalizer.Form.NFD), "")
+                if (c in 'A'..'Z') upper = true
+            }
+            return if (upper) word.lowercase(Locale.ROOT) else word
+        }
 
         /** Reads [lines] ("word<TAB>emoji"), skipping comments and blanks. The first spelling wins,
          * so a bad duplicate never changes an established word. [drawable] keeps only emoji the

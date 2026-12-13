@@ -122,9 +122,13 @@ internal object SpanishAgreement {
      * following [previous] in Spanish.
      */
     fun costDelta(previous: String?, candidate: String, model: TypingModel): Double {
-        val det = determinerFeatures(previous) ?: return 0.0
+        val prevLower = previous?.lowercase(Locale.ROOT) ?: return 0.0
+        val det = DETERMINERS[prevLower] ?: return 0.0
+        return costDelta(prevLower, det, candidate, model)
+    }
+
+    internal fun costDelta(prevLower: String, det: Features, candidate: String, model: TypingModel): Double {
         val cand = inflectingFeatures(candidate, model) ?: return 0.0
-        val prevLower = previous!!.lowercase(Locale.ROOT)
         // Avoid penalizing a 3rd-person -ar verb ("habla", "llega") when the user typed "el" for "él".
         if (prevLower == "el" && cand.gender == Gender.F && cand.number == Number.S) {
             val stem = candidate.lowercase(Locale.ROOT).dropLast(1)

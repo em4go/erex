@@ -125,6 +125,22 @@ internal class EmojiSearchView(context: Context, ink: Int, quiet: Int, fill: Int
     private val caret = View(context).apply { setBackgroundColor(ink) }
     private val field = LinearLayout(context)
     private var resultsHeight = 0
+    private val cellPool = ArrayList<TextView>(60)
+    private var lastCellHeight = 0
+    private val emojiPressedColor = context.getColor(R.color.emoji_pressed)
+    private val cellRadius = dp(8f).toFloat()
+
+    private fun newCell(): TextView = TextView(context).apply {
+        gravity = Gravity.CENTER; setTextSize(TypedValue.COMPLEX_UNIT_DIP, 28f); includeFontPadding = false
+        setTextColor(ink); isFocusable = true
+        background = android.graphics.drawable.StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), GradientDrawable().apply {
+                cornerRadius = cellRadius; setColor(emojiPressedColor)
+            })
+            addState(intArrayOf(), GradientDrawable().apply { cornerRadius = cellRadius })
+        }
+        setOnClickListener { (it.tag as? String)?.let(pick) }
+    }
 
     init {
         orientation = VERTICAL
@@ -171,18 +187,35 @@ internal class EmojiSearchView(context: Context, ink: Int, quiet: Int, fill: Int
         field.contentDescription = text.ifEmpty { context.getString(R.string.emoji_search_hint) }
         val rows = if (resultsHeight >= dp(2 * KeyboardMetrics.EMOJI_CELL)) 2 else 1
         val cell = dp(KeyboardMetrics.EMOJI_CELL)
-        results.removeAllViews(); results.rowCount = rows
-        for (e in emoji) results.addView(TextView(context).apply {
-            this.text = EmojiSupport.render(e); gravity = Gravity.CENTER; setTextSize(TypedValue.COMPLEX_UNIT_DIP, 28f); includeFontPadding = false
-            setTextColor(ink); contentDescription = name(e) ?: e; isFocusable = true
-            background = GradientDrawable().apply { cornerRadius = dp(8f).toFloat() }.let { shape ->
-                android.graphics.drawable.StateListDrawable().apply {
-                    addState(intArrayOf(android.R.attr.state_pressed), GradientDrawable().apply { cornerRadius = dp(8f).toFloat(); setColor(context.getColor(R.color.emoji_pressed)) })
-                    addState(intArrayOf(), shape)
-                }
+        val cellHeight = resultsHeight / rows
+        if (results.rowCount != rows) {
+            results.removeAllViews()
+            results.rowCount = rows
+        }
+        while (cellPool.size < emoji.size) cellPool.add(newCell())
+        if (results.childCount > emoji.size) {
+            for (i in results.childCount - 1 downTo emoji.size) results.removeViewAt(i)
+        }
+        for (i in emoji.indices) {
+            val view = cellPool[i]
+            val e = emoji[i]
+            if (view.tag != e) {
+                view.tag = e
+                view.text = EmojiSupport.render(e)
             }
-            setOnClickListener { pick(e) }
-        }, GridLayout.LayoutParams().apply { width = cell; height = resultsHeight / rows })
+            val desc = name(e) ?: e
+            if (view.contentDescription != desc) view.contentDescription = desc
+            view.isPressed = false
+            if (i < results.childCount) {
+                if (cellHeight != lastCellHeight) {
+                    (view.layoutParams as GridLayout.LayoutParams).apply { width = cell; height = cellHeight }
+                    view.requestLayout()
+                }
+            } else {
+                results.addView(view, GridLayout.LayoutParams().apply { width = cell; height = cellHeight })
+            }
+        }
+        lastCellHeight = cellHeight
         scroller.scrollTo(0, 0)
         empty.visibility = if (emoji.isEmpty() && text.isNotBlank()) VISIBLE else GONE
     }

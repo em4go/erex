@@ -98,6 +98,20 @@ internal class PersonalLanguageModel(private val clockMs: () -> Long = System::c
             .toList()
     }
 
+    /** Same as [frequentWords], paired with each word's standalone unigram bonus ([personalBonus] with no
+     * previous word), computed under one lock acquisition so swipe preparation does not re-lock per word. */
+    @Synchronized fun frequentWordsWithBonus(language: String, limit: Int = 300): List<Pair<String, Double>> {
+        val bucket = buckets[language] ?: return emptyList()
+        val day = today()
+        return bucket.unigrams.entries.asSequence()
+            .filter { it.value.count >= MIN_UNIGRAM_COUNT }
+            .map { score(it.value, day) to it.key }
+            .sortedWith(compareByDescending<Pair<Double, String>> { it.first }.thenBy { it.second })
+            .take(limit)
+            .map { (s, w) -> w to (UNIGRAM_BONUS_WEIGHT * ln(1.0 + s)).coerceIn(0.0, MAX_BONUS_NATS) }
+            .toList()
+    }
+
     /** Likeliest next words you have used after ([beforePrevious], [previous]) in [language],
      * combining trigram matches (highest priority) and bigram matches weighted by recency. */
     @Synchronized fun nextWords(

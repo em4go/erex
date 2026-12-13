@@ -65,6 +65,19 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     // How fast each of [taps] came (FastTaps.fast), while Labs › Keyboard › Looser fast taps is on.
     private val speeds = ArrayList<Double>()
     private var decision: SpatialDecoder.Decision? = null
+    private var secDecisionFor: SpatialDecoder? = null
+    private var secDecision: SpatialDecoder.Decision? = null
+    private var secDecisionComputed = false
+    private val secTaps = ArrayList<SpatialDecoder.Tap>()
+    private var secTapsFor: SpatialDecoder? = null
+    private var secTapsGrid: KeyGrid? = null
+
+    private fun invalidateDecisions() {
+        decision = null
+        secDecisionFor = null
+        secDecision = null
+        secDecisionComputed = false
+    }
     // The text before the word, the word before it (lowercase, null after punctuation) and
     // whether the word starts a sentence.
     private var before = ""
@@ -81,19 +94,19 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     private var finished: Finished? = null
     var suggestSwearWords = false
         set(value) {
-            if (value != field) { field = value; decision = null }
+            if (value != field) { field = value; invalidateDecisions() }
         }
     /** Labs › Keyboard › Letters over the space bar as spaces (#3233): several bottom-row taps over the space bar in one
      * word, and one ending it, read as the spaces the thumb missed. */
     var letterSpaces = false
         set(value) {
-            if (value != field) { field = value; decision = null }
+            if (value != field) { field = value; invalidateDecisions() }
         }
     /** Labs › Keyboard › Whole word one key off (#3378): a spelling no dictionary knows is also read with all its taps
      * moved by one key ([ShiftedHand]). */
     var shiftedWords = false
         set(value) {
-            if (value != field) { field = value; decision = null }
+            if (value != field) { field = value; invalidateDecisions() }
         }
     /** Settings › Keyboard › Auto-capitalisation (iOS AutocorrectEngine.addsCapitals). Off, nothing adds a
      * capital you didn't type: "i" stays "i", "monday" "monday", German nouns as typed, the strip and its
@@ -119,6 +132,17 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     /** Labs › Keyboard › Bilingual English: secondary English decoder active alongside a non-English layout so
      * English words stay uncorrected and get English fixes/completions. */
     var secondary: SpatialDecoder? = null
+        set(value) {
+            if (value !== field) {
+                field = value
+                secDecisionFor = null
+                secDecision = null
+                secDecisionComputed = false
+                secTaps.clear()
+                secTapsFor = null
+                secTapsGrid = null
+            }
+        }
     /** Labs › Keyboard › Bilingual English: the shared language confidence (owned by the engine, which lives
      * for the IME process; this word is recreated per field). */
     var bilingualConfidence: BilingualConfidence? = null
@@ -134,7 +158,8 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     /** Starts a word after `before`. The word a space just finished stays revisable only when
      * `before` is still the text it left; an empty `before` keeps it for the next call. */
     fun reset(before: String = "") {
-        token = ""; taps.clear(); drawn.clear(); points.clear(); loosening.clear(); speeds.clear(); personalized = false; decision = null; literalOnly = false
+        token = ""; taps.clear(); drawn.clear(); points.clear(); loosening.clear(); speeds.clear(); personalized = false; invalidateDecisions(); literalOnly = false
+        secTaps.clear()
         physical = false; physicalFix = null
         this.before = before
         val (prev2, prev1) = previousTwoWords(before)
@@ -398,14 +423,14 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     /** A letter tapped at (x, y); [fast] is how fast it came after the last key (FastTaps.fast), read only while
      * Labs › Keyboard › Looser fast taps is on. */
     fun letter(text: String, x: Double, y: Double, grid: KeyGrid, fast: Double = 0.0) {
-        token += text; decision = null
+        token += text; invalidateDecisions()
         if (spatial && !literalOnly && taps.size < MAX_LENGTH) {
             val loose = fastTaps?.loosening(fast) ?: 1.0
             val tap = decoder.score(grid, x, y, loose)
             val personal = adaptive?.personal(grid)
             taps.add(if (personal != null) decoder.score(personal, x, y, loose) else tap)
             drawn.add(tap)
-            if (pointGrid !== grid) { pointGrid = grid; points.clear(); loosening.clear() }
+            if (pointGrid !== grid) { pointGrid = grid; points.clear(); loosening.clear(); secTaps.clear() }
             points.add(KeyPoint(x, y)); loosening.add(loose)
             if (fastTaps != null) speeds.add(fast)
             if (personal != null) personalized = true
@@ -413,16 +438,17 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     }
     /** An apostrophe typed inside a contraction ("don't", "o'clock") keeps the word and its earlier letter taps. */
     fun apostrophe(mark: String) {
-        token += mark; decision = null; physicalFix = null
+        token += mark; invalidateDecisions(); physicalFix = null
     }
     /** Labs › Keyboard › Hardware keyboard: [text] as the physical keyboard made it (a capital, an accent). No tap says
      * which key was meant, so space and the closing marks read the spelling ([HardwareFixes]). */
     fun hardwareLetter(text: String) {
         physical = true; physicalFix = null
-        token += text; decision = null
+        token += text; invalidateDecisions()
     }
     fun explicit(text: String) {
-        token += text; taps.clear(); drawn.clear(); points.clear(); loosening.clear(); speeds.clear(); decision = null; literalOnly = true; physicalFix = null
+        token += text; taps.clear(); drawn.clear(); points.clear(); loosening.clear(); speeds.clear(); invalidateDecisions(); literalOnly = true; physicalFix = null
+        secTaps.clear()
     }
     fun pop() {
         if (token.isEmpty()) return
@@ -431,10 +457,13 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         val letterCount = token.count { it != '\'' && it != '\u2019' }
         if (last != '\'' && last != '\u2019' && taps.size == letterCount) {
             taps.removeAt(taps.lastIndex); drawn.removeAt(drawn.lastIndex)
-            if (points.isNotEmpty()) { points.removeAt(points.lastIndex); loosening.removeAt(loosening.lastIndex) }
+            if (points.isNotEmpty()) {
+                points.removeAt(points.lastIndex); loosening.removeAt(loosening.lastIndex)
+                if (secTaps.size > points.size) secTaps.removeAt(secTaps.lastIndex)
+            }
             if (speeds.size > taps.size) speeds.removeAt(speeds.lastIndex)
         }
-        token = token.dropLast(1); decision = null
+        token = token.dropLast(1); invalidateDecisions()
     }
     private fun decision(): SpatialDecoder.Decision {
         decoder.personalLanguage = personalLanguage
@@ -1058,12 +1087,22 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     }
 
     private fun secondaryDecision(sec: SpatialDecoder): SpatialDecoder.Decision? {
+        if (secDecisionComputed && secDecisionFor === sec) return secDecision
         sec.personalLanguage = personalLanguage
-        val grid = pointGrid ?: return null
-        if (points.size != token.length) return null
-        val secTaps = points.indices.map { i -> sec.score(grid, points[i].x, points[i].y, loosening.getOrElse(i) { 1.0 }) }
+        val grid = pointGrid ?: return null.also { secDecisionFor = sec; secDecision = null; secDecisionComputed = true }
+        if (points.size != token.length) return null.also { secDecisionFor = sec; secDecision = null; secDecisionComputed = true }
+        if (secTapsFor !== sec || secTapsGrid !== grid || secTaps.size > points.size) {
+            secTaps.clear()
+            secTapsFor = sec
+            secTapsGrid = grid
+        }
+        while (secTaps.size < points.size) {
+            val i = secTaps.size
+            secTaps.add(sec.score(grid, points[i].x, points[i].y, loosening.getOrElse(i) { 1.0 }))
+        }
         val secPrev = previousText?.let { sec.model.index(lookup(it)) } ?: -1
         return sec.decide(lookup(token.lowercase(Locale.ROOT)), secTaps, secPrev, suggestSwearWords, letterSpaces = false)
+            .also { secDecisionFor = sec; secDecision = it; secDecisionComputed = true }
     }
 
     /** Whether a dictionary has this spelling: the model's words, its spellings list, its shorthand or your own words. */

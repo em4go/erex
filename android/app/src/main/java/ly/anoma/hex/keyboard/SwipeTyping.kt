@@ -176,7 +176,7 @@ internal class SwipePreview(private val post: (Runnable) -> Unit) {
     }
     private var inFlight = false
     private var last = 0L
-    var generation = 0
+    @Volatile var generation = 0
         private set
 
     fun next() { generation++; last = 0L }
@@ -196,7 +196,11 @@ internal class SwipePreview(private val post: (Runnable) -> Unit) {
         val xs = stroke.xs.copyOf(n); val ys = stroke.ys.copyOf(n); val ts = stroke.ts.copyOf(n)
         val generation = generation
         worker.execute {
-            val words = reader.ranked(reader.decode(xs, ys, ts, n, grid, previous, 3).candidates, sentenceContext)
+            val cancelled = { generation != this.generation }
+            if (cancelled()) { post(Runnable { inFlight = false }); return@execute }
+            val reading = reader.decode(xs, ys, ts, n, grid, previous, 3, cancelled)
+            if (cancelled()) { post(Runnable { inFlight = false }); return@execute }
+            val words = reader.ranked(reading.candidates, sentenceContext)
             post(Runnable { inFlight = false; if (generation == this.generation) show(words) })
         }
     }

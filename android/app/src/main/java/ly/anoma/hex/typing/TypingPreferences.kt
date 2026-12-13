@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import ly.anoma.hex.keyboard.CursorSpeed
 import ly.anoma.hex.keyboard.HeldDeleteWords
 import ly.anoma.hex.keyboard.HoldDelay
@@ -385,21 +386,43 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         get() = prefs.getBoolean(TEST_KEYBOARD_ON_HOME, false)
         set(value) { prefs.edit().putBoolean(TEST_KEYBOARD_ON_HOME, value).apply() }
 
+    @Volatile private var blockedKeys: MutableSet<String>? = null
+    private val blockedKeysLock = Any()
+
+    private fun loadedBlockedKeys(): MutableSet<String> {
+        blockedKeys?.let { return it }
+        synchronized(blockedKeysLock) {
+            blockedKeys?.let { return it }
+            val keys = ConcurrentHashMap.newKeySet<String>()
+            for ((k, v) in prefs.all) {
+                if (k.length == 44 && k.endsWith('=') && v is Int && v >= 2) keys.add(k)
+            }
+            blockedKeys = keys
+            return keys
+        }
+    }
+
     // Remember only explicit rejection of this exact pair in this language; never save typed text.
     private fun pair(language: String, original: String, replacement: String): String {
         // A smart apostrophe counts as the straight one it replaces, so rejecting a fix twice still
         // blocks it when the keyboard inserts the fix's curly spelling.
         val bytes = (language + "\u0000" + original.lowercase(Locale.ROOT).replace('\u2019', '\'') + "\u0000" +
             replacement.lowercase(Locale.ROOT).replace('\u2019', '\'')).toByteArray()
-        return Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes))
+        return Base64.getEncoder().encodeToString(sha256.get()!!.digest(bytes))
     }
-    fun blocked(language: String, original: String, replacement: String) =
-        prefs.getInt(pair(language, original, replacement), 0) >= 2
+    fun blocked(language: String, original: String, replacement: String): Boolean {
+        val keys = loadedBlockedKeys()
+        if (keys.isEmpty()) return false
+        return pair(language, original, replacement) in keys
+    }
     fun undo(language: String, original: String, replacement: String) {
         val key = pair(language, original, replacement)
-        prefs.edit().putInt(key, (prefs.getInt(key, 0) + 1).coerceAtMost(2)).apply()
+        val next = (prefs.getInt(key, 0) + 1).coerceAtMost(2)
+        prefs.edit().putInt(key, next).apply()
+        if (next >= 2) loadedBlockedKeys().add(key)
     }
     companion object {
+        private val sha256 = ThreadLocal.withInitial { MessageDigest.getInstance("SHA-256") }
         const val SUGGEST_SWEAR_WORDS = "suggestSwearWords"
         const val NUMBER_ROW = "numberRow"
         const val LOCAL_CURRENCY = "localCurrency"

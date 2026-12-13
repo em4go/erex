@@ -113,6 +113,27 @@ internal object SpanishGrammar {
     // At revision time "vale" is a finite verb ("creo que si vale la pena..."), so the after-belief
     // rule excludes it; adverbs that can open a conditional verb phrase ("si mañana llueve") stay out.
     private val SI_BELIEF_NEXT = SI_AFFIRMATIVE_NEXT - "vale"
+    private val ESTA_FORMS = setOf("esta", "estas", "estan")
+    private val COMO_FORMS = setOf("como", "cómo")
+    private val CONJ_O_Y = setOf("o", "y")
+    private val CAFE_FORMS = setOf("café", "cafe")
+    private val SABER_QUE_FORMS = setOf("sé", "se", "sabe", "sabes", "sabemos", "saben")
+    private val ESTA_SING_PLUR = setOf("esta", "estas")
+    private val ESTE_SING_PLUR = setOf("este", "estos")
+    private val FIX_CURRENT_TARGETS =
+        setOf("se", "de", "porque", "echo", "ay", "esta", "estas", "estan", "te", "que", "mi", "el", "tu", "si", "aun") +
+            INDIRECT_ACCENT_MAP.keys
+    private val REVISE_PREVIOUS_TARGETS =
+        setOf("y", "o", "se", "que", "esta", "estas", "este", "estos", "como", "haber", "mi", "tu", "el", "aun", "te", "si")
+
+    private fun currentClause(before: String): String {
+        for (i in before.lastIndex downTo 0) {
+            when (before[i]) {
+                '\n', '.', '!', '?', ';', ':' -> return before.substring(i + 1)
+            }
+        }
+        return before
+    }
 
     private fun isIndirectTrigger(p1: String?, p2: String?): Boolean {
         if (p1 == null) return false
@@ -140,15 +161,11 @@ internal object SpanishGrammar {
     fun fixCurrent(token: String, before: String, ending: Char, model: TypingModel): String? {
         if (model.language != "es" || token.isEmpty()) return null
         if (token.length >= 2 && token.all { !it.isLetter() || it.isUpperCase() }) return null
+        val lower = token.lowercase(Locale.ROOT)
+        if (lower !in FIX_CURRENT_TARGETS) return null
         if (ContextWords.keepsTypedAccent("es", token)) return null
 
-        val lower = token.lowercase(Locale.ROOT)
-        val clause = before.substringAfterLast('\n')
-            .substringAfterLast('.')
-            .substringAfterLast('!')
-            .substringAfterLast('?')
-            .substringAfterLast(';')
-            .substringAfterLast(':')
+        val clause = currentClause(before)
         val (prev2, prev1) = TypingWord.previousTwoWords(clause)
 
         val fixed: String? = when {
@@ -162,18 +179,18 @@ internal object SpanishGrammar {
             lower == "ay" && prev1 in HAY_CUES -> "hay"
             // "¿Cómo estás?" closing: at the closing mark the sentence-initial "como" is the question
             // word, so its "estas/esta" is the verb, not the demonstrative.
-            lower in setOf("esta", "estas", "estan") && prev1 in setOf("como", "cómo") && prev2 == null &&
+            lower in ESTA_FORMS && prev1 in COMO_FORMS && prev2 == null &&
                 ending in ".!?" -> when (lower) {
                 "esta" -> "está"; "estas" -> "estás"; else -> "están"
             }
             lower == "te" && (
                 prev1 in TE_DRINK_LEFT ||
-                    (prev1 in setOf("o", "y") && prev2 in setOf("café", "cafe")) ||
+                    (prev1 in CONJ_O_Y && prev2 in CAFE_FORMS) ||
                     (prev1 == "de" && prev2 == "taza")
                 ) -> "té"
             // "no sé qué." closed by a mark: a conjunction "que" needs its clause after it, a closing
             // mark here can only close the interrogative fragment.
-            lower == "que" && prev1 in setOf("sé", "se", "sabe", "sabes", "sabemos", "saben") &&
+            lower == "que" && prev1 in SABER_QUE_FORMS &&
                 ending in ".!?" -> "qué"
             lower == "que" && prev1 == "por" -> {
                 val trimmed = clause.trimEnd()
@@ -224,9 +241,10 @@ internal object SpanishGrammar {
     ): String? {
         if (model.language != "es" || text.isEmpty() || next.isEmpty()) return null
         if (text.length >= 2 && text.all { !it.isLetter() || it.isUpperCase() }) return null
+        val lower = text.lowercase(Locale.ROOT)
+        if (lower !in REVISE_PREVIOUS_TARGETS) return null
         if (ContextWords.keepsTypedAccent("es", text)) return null
 
-        val lower = text.lowercase(Locale.ROOT)
         val nextLower = next.lowercase(Locale.ROOT)
         val p = prev?.lowercase(Locale.ROOT)
         val p2 = prev2?.lowercase(Locale.ROOT)
@@ -256,10 +274,10 @@ internal object SpanishGrammar {
             lower == "que" && startsSentence &&
                 (nextLower in DIRECT_QUE_NEXT || isSpanishInfinitive(nextLower, model)) -> "qué"
             // A demonstrative cannot be followed by a gerund without its auxiliary.
-            lower in setOf("esta", "estas") &&
+            lower in ESTA_SING_PLUR &&
                 ((nextLower.endsWith("ando") || nextLower.endsWith("iendo")) && model.index(nextLower) >= 0) ->
                 if (lower == "esta") "está" else "estás"
-            lower in setOf("este", "estos") && p == "que" && nextLower !in GERUND_SHAPED_NOUNS &&
+            lower in ESTE_SING_PLUR && p == "que" && nextLower !in GERUND_SHAPED_NOUNS &&
                 ((nextLower.endsWith("ando") || nextLower.endsWith("iendo")) && model.index(nextLower) >= 0) ->
                 if (lower == "este") "esté" else "estés"
             lower == "que" && isIndirectTrigger(p, p2) &&
