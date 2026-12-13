@@ -13,6 +13,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 internal object EmojiSupport {
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
     @Volatile private var initAttempted = false
+    @Volatile private var initSettled = false
 
     fun ensureInit(context: Context) {
         if (initAttempted) return
@@ -42,25 +43,30 @@ internal object EmojiSupport {
                     if (compat.loadState == EmojiCompat.LOAD_STATE_DEFAULT) {
                         compat.load()
                     }
-                    if (compat.loadState == EmojiCompat.LOAD_STATE_SUCCEEDED) {
-                        notifyReady()
-                    } else {
-                        compat.registerInitCallback(object : EmojiCompat.InitCallback() {
-                            override fun onInitialized() {
-                                notifyReady()
-                            }
+                    when (compat.loadState) {
+                        EmojiCompat.LOAD_STATE_SUCCEEDED -> notifyReady()
+                        EmojiCompat.LOAD_STATE_FAILED -> settleFailed()
+                        else -> compat.registerInitCallback(object : EmojiCompat.InitCallback() {
+                            override fun onInitialized() = notifyReady()
+                            override fun onFailed(throwable: Throwable?) = settleFailed()
                         })
                     }
+                } else {
+                    settleFailed()
                 }
             } catch (_: Throwable) {
                 // Fall back silently to system Paint.hasGlyph if Play Services / EmojiCompat is unavailable.
+                settleFailed()
             }
         }
     }
 
     fun onReady(listener: () -> Unit) {
+        if (isReady()) { listener(); return }
+        if (initSettled) return
         listeners.add(listener)
-        if (isReady()) listener()
+        if (isReady()) notifyReady()
+        else if (initSettled) listeners.clear()
     }
 
     fun isReady(): Boolean = try {
@@ -87,7 +93,14 @@ internal object EmojiSupport {
     }
 
     private fun notifyReady() {
-        for (l in listeners) l()
+        initSettled = true
+        val pending = listeners.toList()
+        listeners.clear()
+        for (l in pending) l()
+    }
+
+    private fun settleFailed() {
+        initSettled = true
         listeners.clear()
     }
 }

@@ -8,6 +8,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace swipekb {
 namespace {
@@ -21,6 +25,12 @@ uint64_t fnv1a(const uint8_t *p, size_t n)
 {
     uint64_t h = 0xcbf29ce484222325ULL;
     for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * 0x100000001b3ULL;
+    return h;
+}
+uint32_t fnv1a32(std::string_view s)
+{
+    uint32_t h = 2166136261u;
+    for (unsigned char c : s) { h ^= c; h *= 16777619u; }
     return h;
 }
 size_t pad16(size_t n) { return (n + 15) & ~size_t(15); }
@@ -129,53 +139,96 @@ void NwpModel::matvec(const Matrix &m, const float *x, float *out, bool add) con
     } else dotFloat(m.f, x, out, m.rows, m.cols, add);
 }
 
+NwpModel::~NwpModel()
+{
+    resetStorage();
+}
+
+void NwpModel::resetStorage()
+{
+    vocab_ = 0;
+    fileBytes_ = 0;
+    data_ = nullptr;
+    dataSize_ = 0;
+    words_.clear();
+    idSlots_.clear();
+    layers_.clear();
+    v2_ = false;
+    normOut_ = nullptr;
+    outBias_ = nullptr;
+    bias_ = nullptr;
+    emb_ = {}; wih_ = {}; whh_ = {}; proj_ = {};
+    if (mappedBase_ != nullptr) {
+        ::munmap(mappedBase_, mappedLen_);
+        mappedBase_ = nullptr;
+        mappedLen_ = 0;
+    }
+    std::vector<uint8_t>().swap(blob_);
+}
+
 bool NwpModel::load(const std::string &path)
 {
-    vocab_ = 0; blob_.clear(); words_.clear(); ids_.clear();
-    std::FILE *f = std::fopen(path.c_str(), "rb");
-    if (!f) return false;
-    std::fseek(f, 0, SEEK_END);
-    const long size = std::ftell(f);
-    std::fseek(f, 0, SEEK_SET);
-    // WHY a size cap: a damaged length must not allocate gigabytes; real files are a few MB.
-    if (size < long(kHeader + 8) || size > (64L << 20)) { std::fclose(f); return false; }
-    blob_.resize(size_t(size));
-    const bool read = std::fread(blob_.data(), 1, blob_.size(), f) == blob_.size();
-    std::fclose(f);
-    if (!read) { vocab_ = 0; blob_.clear(); words_.clear(); ids_.clear(); return false; }
-    return parseBlob();
+    resetStorage();
+    const int fd = ::open(path.c_str(), O_RDONLY);
+    if (fd < 0) return false;
+    struct stat st{};
+    const bool okStat = ::fstat(fd, &st) == 0 && st.st_size >= static_cast<off_t>(kHeader + 8) &&
+                        st.st_size <= (64L << 20);
+    if (!okStat) { ::close(fd); return false; }
+    const bool mapped = loadFromFd(fd, 0, static_cast<size_t>(st.st_size));
+    ::close(fd);
+    return mapped;
+}
+
+bool NwpModel::loadFromFd(int fd, off_t offset, size_t size)
+{
+    resetStorage();
+    if (fd < 0 || offset < 0 || size < kHeader + 8 || size > (64u << 20)) return false;
+    const long page = ::sysconf(_SC_PAGESIZE);
+    const size_t pageSize = page > 0 ? static_cast<size_t>(page) : 4096u;
+    const off_t alignedOffset = offset & ~static_cast<off_t>(pageSize - 1);
+    const size_t delta = static_cast<size_t>(offset - alignedOffset);
+    const size_t mapLen = delta + size;
+    void *base = ::mmap(nullptr, mapLen, PROT_READ, MAP_SHARED, fd, alignedOffset);
+    if (base == MAP_FAILED) return false;
+    mappedBase_ = base;
+    mappedLen_ = mapLen;
+    data_ = static_cast<const uint8_t *>(base) + delta;
+    dataSize_ = size;
+    return parseData();
 }
 
 bool NwpModel::loadFromBuffer(const uint8_t *data, size_t size)
 {
-    vocab_ = 0; blob_.clear(); words_.clear(); ids_.clear();
+    resetStorage();
     if (!data || size < kHeader + 8 || size > (64u << 20)) return false;
     blob_.assign(data, data + size);
-    return parseBlob();
+    data_ = blob_.data();
+    dataSize_ = blob_.size();
+    return parseData();
 }
 
-bool NwpModel::parseBlob()
+bool NwpModel::parseData()
 {
     const auto fail = [this] {
-        vocab_ = 0; blob_.clear(); words_.clear(); ids_.clear();
-        layers_.clear(); v2_ = false; normOut_ = nullptr;
+        resetStorage();
         return false;
     };
-    if (blob_.size() < kHeader + 8) return fail();
-    const bool v2 = std::memcmp(blob_.data(), kMagic2, 8) == 0;
-    if (!v2 && std::memcmp(blob_.data(), kMagic, 8) != 0) return fail();
+    if (!data_ || dataSize_ < kHeader + 8) return fail();
+    const bool v2 = std::memcmp(data_, kMagic2, 8) == 0;
+    if (!v2 && std::memcmp(data_, kMagic, 8) != 0) return fail();
     const size_t header = v2 ? kHeaderV2 : kHeader;
 
     uint32_t version, dtype, V, D, H, wordBytes, layerCount = 1;
     float lambda, oov;
-    std::memcpy(&version, &blob_[8], 4); std::memcpy(&dtype, &blob_[12], 4);
+    std::memcpy(&version, data_ + 8, 4); std::memcpy(&dtype, data_ + 12, 4);
     if (v2) {
-        std::memcpy(&layerCount, &blob_[16], 4);
-        std::memcpy(&V, &blob_[20], 4); std::memcpy(&D, &blob_[24], 4); std::memcpy(&H, &blob_[28], 4);
-        std::memcpy(&wordBytes, &blob_[32], 4); std::memcpy(&lambda, &blob_[36], 4); std::memcpy(&oov, &blob_[40], 4);
+        std::memcpy(&layerCount, data_ + 16, 4);
+        std::memcpy(&V, data_ + 20, 4); std::memcpy(&D, data_ + 24, 4); std::memcpy(&H, data_ + 28, 4);
+        std::memcpy(&wordBytes, data_ + 32, 4); std::memcpy(&lambda, data_ + 36, 4); std::memcpy(&oov, data_ + 40, 4);
     } else {
-        std::memcpy(&V, &blob_[16], 4); std::memcpy(&D, &blob_[20], 4); std::memcpy(&H, &blob_[24], 4);
-        std::memcpy(&wordBytes, &blob_[28], 4); std::memcpy(&lambda, &blob_[32], 4); std::memcpy(&oov, &blob_[36], 4);
+        std::memcpy(&V, data_ + 16, 4); std::memcpy(&D, data_ + 20, 4); std::memcpy(&H, data_ + 24, 4);
+        std::memcpy(&wordBytes, data_ + 28, 4); std::memcpy(&lambda, data_ + 32, 4); std::memcpy(&oov, data_ + 36, 4);
     }
     if (version != (v2 ? 2u : 1u) || dtype > 1 || V < 4 || V > 262144 || D == 0 || D > 1024 || H == 0 || H > 2048 ||
         wordBytes > (32u << 20) || !std::isfinite(lambda) || !std::isfinite(oov) ||
@@ -205,12 +258,12 @@ bool NwpModel::parseBlob()
         v1bias = at; at += size_t(4) * H * 4;
         v1proj = at; at += matBytes(D, H);
     }
-    if (at + 8 != blob_.size()) return fail();
+    if (at + 8 != dataSize_) return fail();
     uint64_t stored;
-    std::memcpy(&stored, &blob_[at], 8);
-    if (stored != fnv1a(blob_.data(), at)) return fail();
+    std::memcpy(&stored, data_ + at, 8);
+    if (stored != fnv1a(data_, at)) return fail();
 
-    const char *w = reinterpret_cast<const char *>(&blob_[header]);
+    const char *w = reinterpret_cast<const char *>(data_ + header);
     size_t used = wordBytes;
     while (used && w[used - 1] == '\0') --used;
     words_.reserve(V - 3);
@@ -218,21 +271,31 @@ bool NwpModel::parseBlob()
     for (size_t i = 0; i <= used; ++i)
         if (i == used || w[i] == '\n') { words_.emplace_back(w + from, i - from); from = i + 1; }
     if (words_.size() != V - 3) return fail();
-    for (uint32_t i = 0; i < words_.size(); ++i) ids_.emplace(words_[i], i + 3);
+
+    // Open-addressed hash table (power of 2 >= 2 * vocab) pointing into words_.
+    size_t cap = 16;
+    while (cap < words_.size() * 2) cap <<= 1;
+    idSlots_.assign(cap, 0u);
+    const uint32_t mask = static_cast<uint32_t>(cap - 1);
+    for (uint32_t i = 0; i < words_.size(); ++i) {
+        uint32_t slot = fnv1a32(words_[i]) & mask;
+        while (idSlots_[slot] != 0u) slot = (slot + 1u) & mask;
+        idSlots_[slot] = i + 3u;
+    }
 
     const auto matrix = [&](size_t offset, uint32_t rows, uint32_t cols) {
         Matrix m;
         m.rows = rows; m.cols = cols;
         if (q8) {
-            m.q = reinterpret_cast<const int8_t *>(&blob_[offset]);
-            m.scale = reinterpret_cast<const float *>(&blob_[offset + pad16(size_t(rows) * cols)]);
-        } else m.f = reinterpret_cast<const float *>(&blob_[offset]);
+            m.q = reinterpret_cast<const int8_t *>(data_ + offset);
+            m.scale = reinterpret_cast<const float *>(data_ + offset + pad16(size_t(rows) * cols));
+        } else m.f = reinterpret_cast<const float *>(data_ + offset);
         return m;
     };
-    vocab_ = V; dim_ = D; hidden_ = H; lambda_ = lambda; oovBonus_ = oov; int8_ = q8; fileBytes_ = blob_.size();
+    vocab_ = V; dim_ = D; hidden_ = H; lambda_ = lambda; oovBonus_ = oov; int8_ = q8; fileBytes_ = dataSize_;
     v2_ = v2;
     emb_ = matrix(embAt, V, D);
-    outBias_ = reinterpret_cast<const float *>(&blob_[outBiasAt]);
+    outBias_ = reinterpret_cast<const float *>(data_ + outBiasAt);
     layers_.clear();
     normOut_ = nullptr;
     if (v2) {
@@ -240,18 +303,18 @@ bool NwpModel::parseBlob()
         layers_.reserve(layerCount);
         for (uint32_t l = 0; l < layerCount; ++l) {
             Layer layer;
-            layer.norm = reinterpret_cast<const float *>(&blob_[la]); la += size_t(D) * 4;
+            layer.norm = reinterpret_cast<const float *>(data_ + la); la += size_t(D) * 4;
             layer.wih = matrix(la, 4 * H, D); la += matBytes(size_t(4) * H, D);
             layer.whh = matrix(la, 4 * H, D); la += matBytes(size_t(4) * H, D);
-            layer.bias = reinterpret_cast<const float *>(&blob_[la]); la += size_t(4) * H * 4;
+            layer.bias = reinterpret_cast<const float *>(data_ + la); la += size_t(4) * H * 4;
             layer.proj = matrix(la, D, H); la += matBytes(D, H);
             layers_.push_back(layer);
         }
-        normOut_ = reinterpret_cast<const float *>(&blob_[la]);
+        normOut_ = reinterpret_cast<const float *>(data_ + la);
     } else {
         wih_ = matrix(v1wih, 4 * H, D);
         whh_ = matrix(v1whh, 4 * H, D);
-        bias_ = reinterpret_cast<const float *>(&blob_[v1bias]);
+        bias_ = reinterpret_cast<const float *>(data_ + v1bias);
         proj_ = matrix(v1proj, D, H);
     }
     gates_.assign(size_t(4) * H, 0.f); x_.assign(D, 0.f); hfull_.assign(H, 0.f); hnew_.assign(D, 0.f);
@@ -261,8 +324,15 @@ bool NwpModel::parseBlob()
 
 uint32_t NwpModel::token(std::string_view alpha) const
 {
-    const auto it = ids_.find(alpha);
-    return it == ids_.end() ? kUnk : it->second;
+    if (idSlots_.empty() || alpha.empty()) return kUnk;
+    const uint32_t mask = static_cast<uint32_t>(idSlots_.size() - 1);
+    uint32_t slot = fnv1a32(alpha) & mask;
+    while (true) {
+        const uint32_t tok = idSlots_[slot];
+        if (tok == 0u) return kUnk;
+        if (words_[tok - 3u] == alpha) return tok;
+        slot = (slot + 1u) & mask;
+    }
 }
 
 NwpModel::State NwpModel::start() const

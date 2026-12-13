@@ -83,7 +83,8 @@ internal object VibratorCache {
 
     fun default(context: Context): Vibrator? {
         cached?.let { return it }
-        val found = context.getSystemService(VibratorManager::class.java)?.defaultVibrator ?: return null
+        val app = context.applicationContext ?: context
+        val found = app.getSystemService(VibratorManager::class.java)?.defaultVibrator ?: return null
         synchronized(this) {
             if (cached !== found) {
                 cached = found

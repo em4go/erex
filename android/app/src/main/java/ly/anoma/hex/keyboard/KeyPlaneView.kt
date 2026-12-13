@@ -905,6 +905,18 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         emojiOpen = false; kaomojiOpen = false; kitchenTyped.clear()
     }
 
+    /** Detaches hidden emoji/kaomoji/search views under memory pressure so their ~5+ MB of glyph bitmaps
+     * can be collected while closed; they are recreated lazily the next time the emoji panel opens. */
+    fun trimMemory() {
+        if (emojiOpen) return
+        picker?.let(::removeView); picker = null; pickerSized = 0
+        kitchenBar?.let(::removeView); kitchenBar = null
+        kaomojiPanel?.let(::removeView); kaomojiPanel = null
+        favourites?.let(::removeView); favourites = null
+        searchBar?.let(::removeView); searchBar = null
+        search?.let(::removeView); search = null
+    }
+
     private fun toggleKaomoji() {
         if (!emojiOpen) return
         if (searching) endSearch()

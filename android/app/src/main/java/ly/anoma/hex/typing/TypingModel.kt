@@ -112,17 +112,18 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
         return a
     }
     // Binary-search the mapped lexicon. Only the first three levels of boundaries are cached;
-    // there is no in-memory copy of the word list.
+    // there is no in-memory copy of the word list. Bounded so long sessions don't grow without cap.
     private val shallow = ConcurrentHashMap<Int, IntArray>()
     override fun child(lo: Int, hi: Int, depth: Int, c: Int): Long {
         val a: Int; val b: Int
         if (hi - lo == 1) return if (byte(lo, depth) == c) (lo.toLong() shl 32) or hi.toLong() else 0
         if (depth < 3 && hi - lo > 8) {
-            val bounds = shallow.getOrPut(lo * 3 + depth) {
+            val key = lo * 3 + depth
+            val bounds = shallow[key] ?: run {
                 val result = IntArray(alphabet + 2)
                 var at = lo
                 for (i in 1..alphabet + 1) { at = bound(at, hi, depth, i); result[i] = at }
-                result
+                if (shallow.size < MAX_SHALLOW_ENTRIES) shallow.putIfAbsent(key, result) ?: result else result
             }
             a = bounds[c]; b = bounds[c + 1]
         } else {
@@ -210,7 +211,7 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
     /** How much of the word list's frequency goes on from `prefix` with each letter, by letter code
      * (iOS TypingDecoderModel.continuations): null when no word starts with it, or every one ends
      * there. The word start's, the costliest (every word), and recent prefixes' are kept. */
-    fun continuations(prefix: String): DoubleArray? {
+    @Synchronized fun continuations(prefix: String): DoubleArray? {
         if (prefix.isEmpty()) wordStart?.let { return it }
         else if (continuationCache.containsKey(prefix)) return continuationCache[prefix]
         val ranges = if (prefix.isEmpty()) longArrayOf(words.toLong()) else foldedRanges(prefix)
@@ -346,13 +347,30 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
         val count = best.indexOf(-1)
         return if (count < 0) best else best.copyOf(count)
     }
+    /** Clears heap-resident lookup caches while leaving the read-only file mappings intact. */
+    @Synchronized fun trimCaches() {
+        shallow.clear()
+        afterCache.clear()
+        prefixCache.clear()
+        continuationCache.clear()
+    }
     companion object {
         private const val UNCOUNTED = 256
         private const val MAX_FOLDED_RANGES = 32
+        private const val MAX_SHALLOW_ENTRIES = 2048
         private val sharedAssets = HashMap<String, TypingModel>()
         /** Process-shared read-only asset model, so the keyboard and SpeechModel share one mapping of en.hextm. */
         @Synchronized fun sharedAsset(assets: AssetManager, language: String): TypingModel =
             sharedAssets.getOrPut(language) { asset(assets, language) }
+        /** Trims caches of active models and evicts inactive languages from the shared map under memory pressure. */
+        @Synchronized fun trimMemory(keepLanguages: Set<String>) {
+            val it = sharedAssets.entries.iterator()
+            while (it.hasNext()) {
+                val (lang, model) = it.next()
+                model.trimCaches()
+                if (lang !in keepLanguages) it.remove()
+            }
+        }
         private fun mapped(channel: FileChannel, offset: Long, size: Long): ByteBuffer {
             require(size in 1L..32_000_000L)
             return channel.map(FileChannel.MapMode.READ_ONLY, offset, size).order(ByteOrder.LITTLE_ENDIAN)

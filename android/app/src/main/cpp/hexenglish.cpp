@@ -1,11 +1,15 @@
 #include <jni.h>
 #include <android/log.h>
+#include <sched.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <mutex>
 #include <new>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "transcribe.h"
@@ -20,23 +24,85 @@ static std::atomic<jlong> abandoned{0};
 // Why the last load failed (transcribe_status), so the app can tell running out of memory from an unusable file.
 static std::atomic<int> failure{TRANSCRIBE_OK};
 
+// Fast-core affinity masks kept per loaded session so worker threads (and Cohere's persistent pool) run on
+// performance cores on big.LITTLE phones, matching hexspeech.cpp's policy.
+static std::mutex masks_lock;
+static std::unordered_map<transcribe_session *, jlong> session_masks;
+
+static jlong core_bits(const cpu_set_t &set) {
+    jlong bits = 0;
+    for (int core = 0; core < 64; ++core) if (CPU_ISSET(core, &set)) bits |= static_cast<jlong>(1) << core;
+    return bits;
+}
+
+static jlong usable_fast_mask(jlong fast, int threads) {
+    if (fast == 0 || gettid() == getpid()) return 0;
+    cpu_set_t allowed;
+    if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) return 0;
+    jlong usable = 0;
+    int cores = 0;
+    cpu_set_t wanted;
+    CPU_ZERO(&wanted);
+    for (int core = 0; core < 64; ++core) {
+        const jlong bit = static_cast<jlong>(1) << core;
+        if (fast & bit) { usable |= bit; ++cores; CPU_SET(core, &wanted); }
+    }
+    if (cores < threads) return 0;
+    bool pinned = sched_setaffinity(0, sizeof(wanted), &wanted) == 0;
+    cpu_set_t got;
+    if (pinned) pinned = sched_getaffinity(0, sizeof(got), &got) == 0 && core_bits(got) == usable;
+    sched_setaffinity(0, sizeof(allowed), &allowed);
+    return pinned ? usable : 0;
+}
+
+static int unpinned_threads(int threads) {
+    cpu_set_t mine;
+    if (sched_getaffinity(0, sizeof(mine), &mine) != 0) return threads;
+    const int cores = CPU_COUNT(&mine);
+    return cores > 0 ? std::min(threads, cores) : threads;
+}
+
+// Temporarily pins the calling worker thread (and any threads spawned during its scope) to [mask], restoring
+// its original affinity on exit. Never mutates the Android UI/main thread's affinity.
+struct AffinityGuard {
+    cpu_set_t saved{};
+    bool active = false;
+    explicit AffinityGuard(jlong mask) {
+        if (mask == 0 || gettid() == getpid()) return;
+        if (sched_getaffinity(0, sizeof(saved), &saved) != 0) return;
+        cpu_set_t wanted;
+        CPU_ZERO(&wanted);
+        for (int core = 0; core < 64; ++core) {
+            if (mask & (static_cast<jlong>(1) << core)) CPU_SET(core, &wanted);
+        }
+        if (sched_setaffinity(0, sizeof(wanted), &wanted) == 0) active = true;
+    }
+    ~AffinityGuard() {
+        if (active) sched_setaffinity(0, sizeof(saved), &saved);
+    }
+};
+
 extern "C" JNIEXPORT jlong JNICALL
-Java_ly_anoma_hex_speech_Parakeet_load(JNIEnv *env, jobject, jstring file, jint threads) {
+Java_ly_anoma_hex_speech_Parakeet_load(JNIEnv *env, jobject, jstring file, jint threads, jlong fastCores) {
     try {
         // Nothing transcribe.cpp logs reaches logcat: some of it names words it heard.
         static const bool quiet = [] { transcribe_log_set([](transcribe_log_level, const char *, void *) {}, nullptr); return true; }();
         (void) quiet;
         const char *path = env->GetStringUTFChars(file, nullptr);
         if (!path) { failure.store(TRANSCRIBE_ERR_OOM); return 0; }
+        int n_threads = std::clamp<int>(threads, 1, 4);
+        const jlong mask = usable_fast_mask(fastCores, n_threads);
+        if (mask == 0) n_threads = unpinned_threads(n_threads);
         transcribe_model_load_params load;
         transcribe_model_load_params_init(&load);
         load.backend = TRANSCRIBE_BACKEND_CPU;
         transcribe_session_params options;
         transcribe_session_params_init(&options);
-        options.n_threads = std::clamp<int>(threads, 1, 4);
+        options.n_threads = n_threads;
         transcribe_session *session = nullptr;
         transcribe_status status = TRANSCRIBE_ERR_OOM;
         try {
+            AffinityGuard pin(mask);
             status = transcribe_open(path, &load, &options, &session);
         } catch (const std::bad_alloc &) {
             env->ReleaseStringUTFChars(file, path);
@@ -49,6 +115,10 @@ Java_ly_anoma_hex_speech_Parakeet_load(JNIEnv *env, jobject, jstring file, jint 
         }
         env->ReleaseStringUTFChars(file, path);
         failure.store(status);
+        if (status == TRANSCRIBE_OK && session && mask != 0) {
+            std::lock_guard<std::mutex> hold(masks_lock);
+            session_masks[session] = mask;
+        }
         return status == TRANSCRIBE_OK ? reinterpret_cast<jlong>(session) : 0;
     } catch (const std::bad_alloc &) {
         failure.store(TRANSCRIBE_ERR_OOM);
@@ -64,7 +134,14 @@ Java_ly_anoma_hex_speech_Parakeet_outOfMemory(JNIEnv *, jobject) { return failur
 
 extern "C" JNIEXPORT void JNICALL
 Java_ly_anoma_hex_speech_Parakeet_free(JNIEnv *, jobject, jlong handle) {
-    try { transcribe_close(reinterpret_cast<transcribe_session *>(handle)); } catch (...) {}
+    try {
+        auto session = reinterpret_cast<transcribe_session *>(handle);
+        if (session) {
+            std::lock_guard<std::mutex> hold(masks_lock);
+            session_masks.erase(session);
+        }
+        transcribe_close(session);
+    } catch (...) {}
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -112,10 +189,20 @@ Java_ly_anoma_hex_speech_Parakeet_decode(JNIEnv *env, jobject, jlong handle, jsh
         ~AbortGuard() { transcribe_set_abort_callback(s, nullptr, nullptr); }
     } clear_abort{session};
     transcribe_set_abort_callback(session, [](void *mine) { return abandoned.load() == *static_cast<const jlong *>(mine); }, &job);
+    jlong mask = 0;
+    {
+        std::lock_guard<std::mutex> hold(masks_lock);
+        auto found = session_masks.find(session);
+        if (found != session_masks.end()) mask = found->second;
+    }
 #ifndef NDEBUG
     const auto started = std::chrono::steady_clock::now();
 #endif
-    const transcribe_status status = transcribe_run(session, pcm.data(), count, &params);
+    transcribe_status status;
+    {
+        AffinityGuard pin(mask);
+        status = transcribe_run(session, pcm.data(), count, &params);
+    }
     if (lang) env->ReleaseStringUTFChars(language, lang);
 #ifndef NDEBUG
     // As hexspeech.cpp's line: the engine and outcome only, never audio or words.

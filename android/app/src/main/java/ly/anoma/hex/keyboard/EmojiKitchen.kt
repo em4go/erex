@@ -219,7 +219,15 @@ internal object EmojiKitchen {
 
     @Volatile private var cachedIndex: EmojiKitchenIndex? = null
     private val loadLock = Any()
-    private val thumbs = LruCache<String, Bitmap>(64)
+    private val thumbs = object : LruCache<String, Bitmap>(4 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
+    }
+
+    /** Releases decoded thumbnail bitmaps and, under heavier pressure, the parsed binary index (reloaded lazily). */
+    fun trimMemory(clearIndex: Boolean = false) {
+        thumbs.evictAll()
+        if (clearIndex) synchronized(loadLock) { cachedIndex = null }
+    }
     private val pool = Executors.newFixedThreadPool(3) { r ->
         Thread(r, "Hex emoji kitchen").apply { isDaemon = true }
     }

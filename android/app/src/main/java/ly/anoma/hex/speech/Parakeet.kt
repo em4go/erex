@@ -5,8 +5,9 @@ package ly.anoma.hex.speech
  * both switches are off. */
 internal object Parakeet {
     init { CpuFeatures.loadSpeechLibrary("hexenglish") }
-    /** A session, or 0 when it failed ([outOfMemory] says whether memory was why). */
-    external fun load(file: String, threads: Int): Long
+    /** A session, or 0 when it failed ([outOfMemory] says whether memory was why). [fastCores] has a bit per
+     * performance core to keep worker threads on (0: no restriction), matching [Whisper.threadPool]. */
+    external fun load(file: String, threads: Int, fastCores: Long): Long
     external fun outOfMemory(): Boolean
     external fun free(handle: Long)
     /** UTF-8: the text, then one "start\tend\tword" line per word (ms), or null when it failed or [abort] stopped it.

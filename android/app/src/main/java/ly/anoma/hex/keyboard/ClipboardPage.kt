@@ -31,7 +31,10 @@ internal class ClipboardPage(private val context: Context, private val body: Lin
     /** The text held for Pin and Delete, and whether Clear is asking. Both reset when the page opens. */
     var holding: String? = null
     var clearing = false
-    private val thumbs = LruCache<String, Bitmap>(24)
+    private val thumbs = object : LruCache<String, Bitmap>(4 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
+    }
+    fun clearThumbs() = thumbs.evictAll()
     private val density = context.resources.displayMetrics.density
     private fun dp(n: Float) = (density * n).roundToInt()
     private fun s(id: Int) = context.getString(id)

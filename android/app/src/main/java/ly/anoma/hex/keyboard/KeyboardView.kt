@@ -163,6 +163,11 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard, val 
     fun setLevel(value: Float) = strip.setLevel(value)
     fun flushRollover() = keys.flushRollover()
     fun cancelGestures() { strip.cancelGestures(); keys.cancelGestures() }
+    /** Releases cached thumbnails and, when [releaseHiddenViews] is true, detaches closed emoji/search panels. */
+    fun trimMemory(releaseHiddenViews: Boolean) {
+        menu.trimMemory()
+        if (releaseHiddenViews) keys.trimMemory()
+    }
     /** The editor went away: the next one starts on the letters. */
     fun reset() { heldAt = null; closeMenu(); closeEmoji() }
 }

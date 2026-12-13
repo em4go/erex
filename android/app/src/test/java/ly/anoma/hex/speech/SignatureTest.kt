@@ -137,24 +137,32 @@ class FastEnglishRoutingTest {
             buf.putLong(0L); buf.putLong(0L)
             return buf.array()
         }
-        // Full ARMv9 (e.g. Cortex-A715 / Dimensity 7200-Ultra): all bits present -> true
-        assertTrue(CpuFeatures.hasArmV82I8mm(auxv(
+        // Full ARMv9 (e.g. Cortex-A715 / Dimensity 7200-Ultra): all bits present -> both true
+        val fullV82I8mm = auxv(
             CpuFeatures.AT_HWCAP to CpuFeatures.REQUIRED_HWCAP,
             CpuFeatures.AT_HWCAP2 to CpuFeatures.HWCAP2_I8MM,
-        )))
-        // ARMv8.2 with dotprod+fp16 but no i8mm (e.g. Cortex-A76 / Dimensity 6080) -> false
-        assertFalse(CpuFeatures.hasArmV82I8mm(auxv(
+        )
+        assertTrue(CpuFeatures.hasArmV82I8mm(fullV82I8mm))
+        assertTrue(CpuFeatures.hasArmV82DotProd(fullV82I8mm))
+        // ARMv8.2 with dotprod+fp16 but no i8mm (e.g. Cortex-A76/A78 / Pixel 6 / SD 888) -> dotprod true, i8mm false
+        val dotProdOnly = auxv(
             CpuFeatures.AT_HWCAP to CpuFeatures.REQUIRED_HWCAP,
             CpuFeatures.AT_HWCAP2 to 0L,
-        )))
-        // Baseline ARMv8.0 (e.g. Cortex-A73 / Snapdragon 685) -> false
-        assertFalse(CpuFeatures.hasArmV82I8mm(auxv(
+        )
+        assertFalse(CpuFeatures.hasArmV82I8mm(dotProdOnly))
+        assertTrue(CpuFeatures.hasArmV82DotProd(dotProdOnly))
+        // Baseline ARMv8.0 (e.g. Cortex-A73 / Snapdragon 685) -> both false
+        val baseline = auxv(
             CpuFeatures.AT_HWCAP to CpuFeatures.HWCAP_CRC32,
             CpuFeatures.AT_HWCAP2 to 0L,
-        )))
-        // Empty or truncated auxv -> false
+        )
+        assertFalse(CpuFeatures.hasArmV82I8mm(baseline))
+        assertFalse(CpuFeatures.hasArmV82DotProd(baseline))
+        // Empty or truncated auxv -> both false
         assertFalse(CpuFeatures.hasArmV82I8mm(ByteArray(0)))
         assertFalse(CpuFeatures.hasArmV82I8mm(ByteArray(8)))
+        assertFalse(CpuFeatures.hasArmV82DotProd(ByteArray(0)))
+        assertFalse(CpuFeatures.hasArmV82DotProd(ByteArray(8)))
     }
 
     /** Records what each model was given, and answers as told. */

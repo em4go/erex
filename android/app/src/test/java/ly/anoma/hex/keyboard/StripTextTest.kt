@@ -178,6 +178,7 @@ class StripTextTest {
     }
     @Test fun diagnosticsNameTheSpeechLibraryPlainly() {
         assertEquals("standard build", libraryLabel("libhexspeech.so"))
+        assertEquals("newer-processor build", libraryLabel("libhexspeech_v82dp.so"))
         assertEquals("newer-processor build", libraryLabel("libhexspeech_v82.so"))
         assertEquals("unknown build", libraryLabel(null))
     }

@@ -1,29 +1,47 @@
 #include <android/asset_manager_jni.h>
 #include <jni.h>
+#include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "nwp_model.hpp"
 
 namespace {
 
-bool hasNonAscii(const std::string &s) {
+jclass cachedStringClass(JNIEnv *env) {
+    static std::atomic<jclass> cls{nullptr};
+    jclass c = cls.load(std::memory_order_acquire);
+    if (c) return c;
+    jclass local = env->FindClass("java/lang/String");
+    if (!local) return nullptr;
+    auto global = static_cast<jclass>(env->NewGlobalRef(local));
+    env->DeleteLocalRef(local);
+    if (!global) return nullptr;
+    jclass expected = nullptr;
+    if (!cls.compare_exchange_strong(expected, global, std::memory_order_acq_rel)) {
+        env->DeleteGlobalRef(global);
+        return expected;
+    }
+    return global;
+}
+
+bool hasNonAscii(std::string_view s) {
     for (unsigned char c : s) {
         if (c >= 0x80) return true;
     }
     return false;
 }
 
-// Folds Spanish accented UTF-8 letters (á é í ó ú ü ñ and uppercase) to ASCII base letters.
-std::string foldSpanishUtf8(const std::string &s) {
-    std::string out;
-    out.reserve(s.size());
+// Appends Spanish accented UTF-8 letters (á é í ó ú ü ñ and uppercase) folded to ASCII base letters into [out].
+void appendFoldedSpanishUtf8(std::string_view s, std::string &out) {
     for (size_t i = 0; i < s.size(); ++i) {
         unsigned char b0 = static_cast<unsigned char>(s[i]);
         if (b0 < 0x80) {
@@ -50,28 +68,47 @@ std::string foldSpanishUtf8(const std::string &s) {
         }
         out.push_back(static_cast<char>(b0));
     }
+}
+
+std::string foldSpanishUtf8(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    appendFoldedSpanishUtf8(s, out);
     return out;
 }
 
-bool startsWith(const std::string &str, const std::string &prefix) {
+bool startsWith(std::string_view str, std::string_view prefix) {
     return str.size() >= prefix.size() && str.compare(0, prefix.size(), prefix) == 0;
 }
 
 struct NwpHandle {
     std::mutex lock;
     swipekb::NwpModel model;
-    std::vector<std::string> foldedWords;
+    // Flat contiguous buffer + offsets for folded vocabulary words (~600 KB vs ~2 MB for 50k std::string allocations).
+    std::string foldedBuf;
+    std::vector<uint32_t> foldedOff;
     swipekb::NwpModel::State state;
     std::vector<uint32_t> cachedSeq;
     std::vector<float> logp;
     bool logpValid = false;
 
+    std::string_view foldedWord(uint32_t idx) const {
+        const uint32_t from = foldedOff[idx];
+        return std::string_view(foldedBuf.data() + from, foldedOff[idx + 1] - from);
+    }
+
     void initAfterLoad() {
         uint32_t n = model.vocabSize() > 3 ? model.vocabSize() - 3 : 0;
-        foldedWords.resize(n);
+        foldedOff.clear();
+        foldedOff.reserve(size_t(n) + 1);
+        foldedBuf.clear();
+        foldedBuf.reserve(size_t(n) * 9);
         for (uint32_t i = 0; i < n; ++i) {
-            foldedWords[i] = foldSpanishUtf8(model.word(i + 3));
+            foldedOff.push_back(static_cast<uint32_t>(foldedBuf.size()));
+            appendFoldedSpanishUtf8(model.word(i + 3), foldedBuf);
         }
+        foldedOff.push_back(static_cast<uint32_t>(foldedBuf.size()));
+        foldedBuf.shrink_to_fit();
         state = model.start();
         cachedSeq.clear();
         logp.clear();
@@ -137,14 +174,26 @@ Java_ly_anoma_hex_typing_NativeNeuralLm_nativeLoadAsset(JNIEnv *env, jclass, job
     if (!mgr) return 0;
     std::string path = jstringToUtf8(env, assetPath);
     if (path.empty()) return 0;
-    AAsset *asset = AAssetManager_open(mgr, path.c_str(), AASSET_MODE_BUFFER);
+    AAsset *asset = AAssetManager_open(mgr, path.c_str(), AASSET_MODE_UNKNOWN);
     if (!asset) return 0;
-    const void *buf = AAsset_getBuffer(asset);
-    off_t len = AAsset_getLength(asset);
     bool ok = false;
     auto *handle = new NwpHandle();
-    if (buf && len > 0) {
-        ok = handle->model.loadFromBuffer(static_cast<const uint8_t *>(buf), static_cast<size_t>(len));
+    // Uncompressed APK assets (noCompress += "bin") map directly as clean, OS-reclaimable file pages.
+    off_t offset = 0;
+    off_t fdLen = 0;
+    int fd = AAsset_openFileDescriptor(asset, &offset, &fdLen);
+    if (fd >= 0) {
+        if (fdLen > 0) {
+            ok = handle->model.loadFromFd(fd, offset, static_cast<size_t>(fdLen));
+        }
+        ::close(fd);
+    }
+    if (!ok) {
+        const void *buf = AAsset_getBuffer(asset);
+        off_t len = AAsset_getLength(asset);
+        if (buf && len > 0) {
+            ok = handle->model.loadFromBuffer(static_cast<const uint8_t *>(buf), static_cast<size_t>(len));
+        }
     }
     AAsset_close(asset);
     if (!ok) {
@@ -178,7 +227,7 @@ Java_ly_anoma_hex_typing_NativeNeuralLm_nativeClose(JNIEnv *, jclass, jlong hand
 extern "C" JNIEXPORT jobjectArray JNICALL
 Java_ly_anoma_hex_typing_NativeNeuralLm_nativePredict(JNIEnv *env, jclass, jlong handlePtr, jobjectArray contextWords,
                                                       jstring prefixStr, jint limit) {
-    jclass stringClass = env->FindClass("java/lang/String");
+    jclass stringClass = cachedStringClass(env);
     auto empty = [&]() -> jobjectArray {
         return stringClass ? env->NewObjectArray(0, stringClass, nullptr) : nullptr;
     };
@@ -210,12 +259,12 @@ Java_ly_anoma_hex_typing_NativeNeuralLm_nativePredict(JNIEnv *env, jclass, jlong
         for (uint32_t t = 3; t < V; ++t) {
             if (heap.size() == k && logp[t] <= heap.front().first) continue;
             if (checkPrefix) {
-                const std::string &w = handle->model.word(t);
+                const std::string_view w = handle->model.word(t);
                 if (w == prefix) continue;
                 if (exactPrefix) {
                     if (!startsWith(w, prefix)) continue;
                 } else {
-                    if (!startsWith(handle->foldedWords[t - 3], foldedPrefix)) continue;
+                    if (!startsWith(handle->foldedWord(t - 3), foldedPrefix)) continue;
                 }
             }
             if (heap.size() == k) {
@@ -230,7 +279,8 @@ Java_ly_anoma_hex_typing_NativeNeuralLm_nativePredict(JNIEnv *env, jclass, jlong
         });
         results.reserve(heap.size());
         for (const auto &entry : heap) {
-            results.push_back(handle->model.word(entry.second));
+            const std::string_view w = handle->model.word(entry.second);
+            results.emplace_back(w.data(), w.size());
         }
     }
 

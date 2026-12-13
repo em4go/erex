@@ -1066,14 +1066,28 @@ class HexKeyboard : InputMethodService() {
     // The keyboard dismissed: the next showing has its keys again (Labs › Keyboard › Voice bar from the Hex menu), or
     // the bar with Labs › Keyboard › Open as the voice bar on.
     override fun onWindowHidden() { leaveEditor(fieldGone = false); collapsed = opensCollapsed(); super.onWindowHidden() }
-    // The speech model is a few hundred MB while loaded; give it back on memory pressure or background/hidden trim
-    // (Android 14+ delivers TRIM_MEMORY_UI_HIDDEN and TRIM_MEMORY_BACKGROUND rather than RUNNING_*).
+    // Release cached bitmaps, hidden panels, inactive typing models, speech weights and NWP progressively under
+    // memory pressure (Android 14+ delivers TRIM_MEMORY_UI_HIDDEN=20 and TRIM_MEMORY_BACKGROUND=40 rather than RUNNING_*).
+    @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= TRIM_MEMORY_RUNNING_LOW) SpeechModel.releaseSoon()
+        if (level >= TRIM_MEMORY_RUNNING_MODERATE) {
+            EmojiKitchen.trimMemory(clearIndex = level >= TRIM_MEMORY_BACKGROUND)
+            view?.trimMemory(releaseHiddenViews = level >= TRIM_MEMORY_UI_HIDDEN && !viewing)
+            engine.trimMemory(evictInactive = level >= TRIM_MEMORY_RUNNING_LOW)
+        }
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            SpeechModel.releaseSoon()
+            ClipboardHistory.trimMemory()
+        }
+        // Only unload Faro NWP under severe memory pressure or deep background (never on routine UI_HIDDEN=20).
+        if (level == TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_MODERATE) {
+            NeuralLmStore.unloadAll()
+        }
     }
     override fun onDestroy() {
         dropKept()
+        main.removeCallbacksAndMessages(null)
         getSharedPreferences("typing", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(typingChanged)
         contentResolver.unregisterContentObserver(dictionaryChanged); words.shutdownNow()
         if (watchingContacts) { contentResolver.unregisterContentObserver(contactsObserver); watchingContacts = false }

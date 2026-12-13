@@ -1,0 +1,126 @@
+diff -ruN a/src/arch/cohere_v2/cohere_v2.h b/src/arch/cohere_v2/cohere_v2.h
+--- a/src/arch/cohere_v2/cohere_v2.h	2026-12-07 16:26:10
++++ b/src/arch/cohere_v2/cohere_v2.h	2026-12-13 12:22:32
+@@ -34,6 +34,8 @@
+ #include <string>
+ #include <vector>
+ 
++struct ggml_threadpool;
++
+ namespace transcribe::cohere_v2 {
+ 
+ void apply_family_invariants(transcribe_model & model);
+@@ -102,6 +104,9 @@
+     std::vector<float>                    mel_buf;
+     // Decoder caches, reused across runs / chunks (index = batch stream).
+     std::vector<std::unique_ptr<KvCache>> caches;
++    // Erex: persistent CPU threadpool reused across encoder and per-token decoder graphs, paused when idle.
++    struct ggml_threadpool *              tp         = nullptr;
++    int                                   tp_threads = 0;
+ 
+     CohereV2Session() = default;
+     ~CohereV2Session() override;
+diff -ruN a/src/arch/cohere_v2/model.cpp b/src/arch/cohere_v2/model.cpp
+--- a/src/arch/cohere_v2/model.cpp	2026-12-07 16:26:10
++++ b/src/arch/cohere_v2/model.cpp	2026-12-13 12:22:32
+@@ -12,6 +12,7 @@
+ #include "encoder.h"
+ #include "ggml-alloc.h"
+ #include "ggml-backend.h"
++#include "ggml-cpu.h"
+ #include "ggml.h"
+ #include "gguf.h"
+ #include "longform.h"
+@@ -83,7 +84,56 @@
+     plan.primary_kind = transcribe::BackendKind::Unknown;
+ }
+ 
++namespace {
++
++typedef ggml_threadpool_t (*pfn_cohere_tp_new)(ggml_threadpool_params *);
++typedef void (*pfn_cohere_tp_free)(ggml_threadpool_t);
++typedef void (*pfn_cohere_tp_pause)(ggml_threadpool_t);
++typedef void (*pfn_cohere_set_tp)(ggml_backend_t, ggml_threadpool_t);
++
++void * cohere_cpu_proc(ggml_backend_t backend, const char * name) {
++    ggml_backend_dev_t dev = backend != nullptr ? ggml_backend_get_device(backend) : nullptr;
++    ggml_backend_reg_t reg = dev != nullptr ? ggml_backend_dev_backend_reg(dev) : nullptr;
++    return reg != nullptr ? ggml_backend_reg_get_proc_address(reg, name) : nullptr;
++}
++
++void cohere_pause_threadpool(CohereV2Session * s) {
++    if (s == nullptr || s->tp == nullptr || s->model == nullptr) {
++        return;
++    }
++    auto * m = static_cast<CohereV2Model *>(s->model);
++    if (m->plan.primary == nullptr) {
++        return;
++    }
++    if (auto fn = reinterpret_cast<pfn_cohere_tp_pause>(cohere_cpu_proc(m->plan.primary, "ggml_threadpool_pause"))) {
++        fn(s->tp);
++    }
++}
++
++void cohere_free_threadpool(CohereV2Session * s) {
++    if (s == nullptr || s->tp == nullptr) {
++        return;
++    }
++    ggml_backend_t primary = nullptr;
++    if (s->model != nullptr) {
++        primary = static_cast<CohereV2Model *>(s->model)->plan.primary;
++    }
++    if (primary != nullptr) {
++        if (auto set_fn = reinterpret_cast<pfn_cohere_set_tp>(cohere_cpu_proc(primary, "ggml_backend_cpu_set_threadpool"))) {
++            set_fn(primary, nullptr);
++        }
++        if (auto free_fn = reinterpret_cast<pfn_cohere_tp_free>(cohere_cpu_proc(primary, "ggml_threadpool_free"))) {
++            free_fn(s->tp);
++        }
++    }
++    s->tp         = nullptr;
++    s->tp_threads = 0;
++}
++
++}  // namespace
++
+ CohereV2Session::~CohereV2Session() {
++    cohere_free_threadpool(this);
+     caches.clear();  // frees the KV buffers before the base frees sched / compute_ctx
+ }
+ 
+@@ -617,7 +667,23 @@
+             return TRANSCRIBE_ERR_BACKEND;
+         }
+     }
+-    transcribe::configure_sched_n_threads(s->sched, s->n_threads);
++    const int nt = transcribe::configure_sched_n_threads(s->sched, s->n_threads);
++    if (m->plan.primary_kind == transcribe::BackendKind::Cpu && m->plan.primary != nullptr && nt > 1) {
++        if (s->tp == nullptr || s->tp_threads != nt) {
++            cohere_free_threadpool(s);
++            auto new_fn = reinterpret_cast<pfn_cohere_tp_new>(cohere_cpu_proc(m->plan.primary, "ggml_threadpool_new"));
++            auto set_fn = reinterpret_cast<pfn_cohere_set_tp>(cohere_cpu_proc(m->plan.primary, "ggml_backend_cpu_set_threadpool"));
++            if (new_fn != nullptr && set_fn != nullptr) {
++                ggml_threadpool_params tpp = ggml_threadpool_params_default(nt);
++                tpp.paused                 = true;
++                s->tp                      = new_fn(&tpp);
++                if (s->tp != nullptr) {
++                    s->tp_threads = nt;
++                    set_fn(m->plan.primary, s->tp);
++                }
++            }
++        }
++    }
+     return TRANSCRIBE_OK;
+ }
+ 
+@@ -1368,6 +1434,10 @@
+         return st;
+     }
+     s->clear_result();
++    struct PauseGuard {
++        CohereV2Session * s;
++        ~PauseGuard() { cohere_pause_threadpool(s); }
++    } pause_guard{ s };
+     return transcribe_one(s, m, pcm, static_cast<size_t>(n_samples), rc, /*allow_dumps=*/true);
+ }
+ 

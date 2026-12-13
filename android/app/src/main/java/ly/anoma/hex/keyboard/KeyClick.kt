@@ -30,9 +30,10 @@ internal object KeyClick {
     }
 
     fun play(context: Context, sound: Int, percent: Int?) {
-        val audio = audioService ?: context.getSystemService(AudioManager::class.java)?.also { audioService = it } ?: return
+        val app = context.applicationContext ?: context
+        val audio = audioService ?: app.getSystemService(AudioManager::class.java)?.also { audioService = it } ?: return
         if (percent == null) { audio.playSoundEffect(sound); return }
-        if (touchSounds(context)) audio.playSoundEffect(sound, scalar(percent))
+        if (touchSounds(app)) audio.playSoundEffect(sound, scalar(percent))
     }
 
     /** Labs › Key click volume's slider: one standard click at the level shown, through the same gate as the keys, so

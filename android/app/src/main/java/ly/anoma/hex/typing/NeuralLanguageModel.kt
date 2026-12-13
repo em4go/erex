@@ -190,4 +190,13 @@ internal object NeuralLmStore {
         }
         removed?.close()
     }
+
+    /** Releases every loaded neural LM under severe memory pressure; reloads lazily on next Spanish use. */
+    fun unloadAll() {
+        val removed = synchronized(lock) {
+            loading.clear()
+            models.values.toList().also { models.clear() }
+        }
+        removed.forEach(NativeNeuralLm::close)
+    }
 }

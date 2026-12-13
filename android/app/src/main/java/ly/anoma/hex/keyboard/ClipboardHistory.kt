@@ -203,6 +203,10 @@ internal object ClipboardHistory {
     private fun targetFile(context: Context) = File(context.applicationContext.noBackupFilesDir, FILE)
     private fun file(context: Context) = AtomicFile(targetFile(context))
 
+    @Synchronized fun trimMemory() {
+        loaded = null
+    }
+
     /** Expired texts leave the file now, not when someone next looks; returns when the next one expires, if any. */
     @Synchronized fun purge(context: Context, now: Long = System.currentTimeMillis()): Long? =
         ClipboardRules.nextExpiry(items(context, now), now, LIMIT, EXPIRE)

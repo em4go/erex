@@ -349,7 +349,7 @@ internal object SpeechModel {
         if (shortOfMemory(app, minMem)) return EnglishResult.Unavailable(Unready.LowMemory)
         unload(); freeParakeet()
         val loadedSession = try {
-            Parakeet.load(file.absolutePath, threads)
+            Parakeet.load(file.absolutePath, threads, poolMask)
         } catch (_: UnsatisfiedLinkError) {
             return EnglishResult.Unavailable(Unready.LoadFailed)
         }

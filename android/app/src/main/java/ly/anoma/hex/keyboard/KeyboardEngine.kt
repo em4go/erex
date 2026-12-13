@@ -968,6 +968,19 @@ internal class KeyboardEngine(
         showSuggestions(word)
     }
 
+    /** Drops inactive language decoders and trims in-memory prefix/trie caches on Android memory pressure. */
+    fun trimMemory(evictInactive: Boolean) {
+        val keep = LinkedHashSet<String>(2)
+        word?.decoder?.model?.language?.let(keep::add)
+        word?.secondary?.model?.language?.let(keep::add)
+        if (evictInactive) {
+            models.keys.retainAll(keep)
+            TypingModel.trimMemory(keep)
+        } else {
+            models.values.forEach { it.model.trimCaches() }
+        }
+    }
+
     // The strip while a word is typed: completions at once, then, after a pause, the model's whole
     // strip with what space will put in. A fix you turned down twice shows as a plain word. Words keep
     // their slots from one strip to the next while the same word is typed ([SteadyStrip]).
