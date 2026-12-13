@@ -140,4 +140,66 @@ class RetroactiveRepairTest {
         val url = snapshot("form", before = "https://", previous = null)!!
         assertNull(repair.revise(url, "the", policy(), decoder, null, false))
     }
+
+    @Test fun reviseBatchesReplacementScoringInASingleNeuralCall() {
+        var batchCalls = 0
+        val neural = object : NeuralLanguageModel {
+            override val language = "es"
+            override fun predict(contextWords: List<String>, prefix: String, limit: Int): List<String> = emptyList()
+            override fun scoreWords(contextWords: List<String>, candidates: List<String>): FloatArray =
+                FloatArray(candidates.size) { Float.NaN }
+            override fun scoreReplacements(contextWords: List<String>, words: List<String>, nextWord: String): FloatArray {
+                batchCalls++
+                val n = words.size
+                return FloatArray(n * 2) { idx ->
+                    val i = idx % n
+                    val isRight = idx >= n
+                    when (words[i]) {
+                        "mama" -> if (isRight && nextWord == "cumple") 0f else 0f
+                        "mamá" -> if (isRight && nextWord == "cumple") 4f else 4f
+                        else -> Float.NaN
+                    }
+                }
+            }
+        }
+        val accented = "mama".mapIndexed { i, letter ->
+            val costs = DoubleArray(esModel.alphabet + 1) { Double.POSITIVE_INFINITY }
+            costs[esModel.code(letter)] = 0.0
+            if (i == 3) costs[esModel.code('á')] = 0.5
+            SpatialDecoder.Tap(costs, costs.indices.filter { costs[it].isFinite() }.toIntArray(), false, 99.0)
+        }
+        val s = repair.snapshot(
+            typed = "mama", taps = accented, decoder = esDecoder, before = "mi ", previous = "mi",
+            startsSentence = false, after = "", at = 1_000, suggestSwearWords = false,
+        )!!
+        assertTrue(s.candidates.size >= 1)
+        assertEquals("mamá", repair.revise(s, "cumple", policy(), esDecoder, neural, false)?.to)
+        assertEquals(1, batchCalls)
+    }
+
+    @Test fun reviseSwipeUsesTheSpanishNeuralModel() {
+        val swipe = RetroactiveRepair.SwipeSnapshot(
+            word = "mama",
+            alternatives = listOf("mamá"),
+            before = "mi ",
+            previous = "mi",
+            after = "",
+            at = 1_000,
+            field = 0,
+            language = "es",
+        )
+        assertNull(repair.reviseSwipe(swipe, "cumple", policy(), esDecoder, neural = null, suggestSwearWords = false))
+
+        val neural = object : NeuralLanguageModel {
+            override val language = "es"
+            override fun predict(contextWords: List<String>, prefix: String, limit: Int): List<String> = emptyList()
+            override fun scoreWords(contextWords: List<String>, candidates: List<String>): FloatArray = when {
+                candidates == listOf("mama", "mamá") -> floatArrayOf(0f, 4f)
+                candidates == listOf("cumple") && contextWords.lastOrNull() == "mama" -> floatArrayOf(0f)
+                candidates == listOf("cumple") && contextWords.lastOrNull() == "mamá" -> floatArrayOf(4f)
+                else -> FloatArray(candidates.size) { Float.NaN }
+            }
+        }
+        assertEquals("mamá", repair.reviseSwipe(swipe, "cumple", policy(), esDecoder, neural, false)?.to)
+    }
 }

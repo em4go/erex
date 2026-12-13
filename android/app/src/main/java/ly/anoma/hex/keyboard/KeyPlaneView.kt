@@ -476,6 +476,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         // Shift only recases the letters and changes nothing on the symbol pages: neither draws the keys again,
         // which would drop a key a second finger is already on (typing the first of a sentence turns shift off).
         // A changed Labs letter-symbol setting draws them again, so the next showing picks it up.
+        if (shown == page && letterSymbols == letterSymbolsDrawn) return
         if (shown != null && page.copy(shifted = shown.shifted, locked = shown.locked, symbolsLocked = shown.symbolsLocked) == shown &&
             letterSymbols == letterSymbolsDrawn) {
             current = page
@@ -1079,8 +1080,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                     clearCallout(); v.isPressed = true
                     down(e)
                     val shown = preview()
-                    if (shown != null && ime.feedback.popups && ime.previewAllowed) feedback.present(k.face, listOf(shown))
-                    val options = holds()
+                    if (shown != null && ime.feedback.popups && ime.previewAllowed) feedback.present(k.face, shown)
                     if (e.actionMasked == MotionEvent.ACTION_DOWN && talks()) {
                         // The hold starts a dictation; the key leaves the rollover, so other keys type around it.
                         pendingTalk = Runnable {
@@ -1088,9 +1088,11 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                             if (v.isPressed && ime.beginSpeech()) { talkingKey = k; roll.up(k); clearCallout() }
                         }
                         postDelayed(pendingTalk!!, KeyboardMetrics.TALK_HOLD_MS)
-                    } else if (options.firstOrNull().isNullOrEmpty().not()) {
+                    } else {
                         pendingAccents = Runnable {
                             if (!v.isPressed) return@Runnable
+                            val options = holds()
+                            if (options.firstOrNull().isNullOrEmpty()) return@Runnable
                             feedback.hold(k.face, options, default(), ordered())
                             // Labs › Keyboard › Click when a hold opens: the press's click, felt as the options appear.
                             if (ime.feedback.holdClick && ime.feedback.haptics) tap(context, true, Tap.Press, ime.feedback.vibrationPercent)
@@ -1161,7 +1163,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         if (over == null) return
         over.isPressed = true
         val text = over.label?.text?.toString()
-        if (!text.isNullOrEmpty() && ime.feedback.popups && ime.previewAllowed) feedback.present(over.face, listOf(text))
+        if (!text.isNullOrEmpty() && ime.feedback.popups && ime.previewAllowed) feedback.present(over.face, text)
     }
     private fun endSlide() { slidOnto?.isPressed = false; slidOnto = null; feedback.clear() }
     /** The slide lifted on [key]: it types, with the lift point in the rows' coordinates for the spatial model. */

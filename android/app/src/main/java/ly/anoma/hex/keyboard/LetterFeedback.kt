@@ -21,6 +21,22 @@ internal class LetterFeedback(private val host: ViewGroup, private val paints: K
         if (border) setStroke(dp(1), paints.popupRim)
     }
     private var panel: LinearLayout? = null
+    // Reusable single-letter callout view and highlight background avoid allocating Views/Drawables on every tap.
+    private val keyRect = Rect()
+    private val choiceFace by lazy { face(paints.choice, 7) }
+    private val preview: TextView by lazy {
+        TextView(context).apply {
+            background = face(paints.popup, 10, true)
+            setPadding(pad, pad, pad, pad)
+            gravity = Gravity.CENTER
+            setTextColor(paints.ink)
+            useInter(500)
+            textSize = 27f
+            includeFontPadding = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+    }
+    private var previewShown = false
     // While a held key's list is open the keys behind it fade, as Gboard's do, so the list's edges never
     // sit against half a key.
     private val scrim = View(context).apply {
@@ -40,9 +56,15 @@ internal class LetterFeedback(private val host: ViewGroup, private val paints: K
     private val rowHeight get() = dp(36)
     val choosing get() = holding
     fun selected() = rows.getOrNull(row)?.getOrNull(index)
-    fun clear() {
-        panel?.let { host.overlay.remove(it) }; panel = null; rows = emptyList(); holding = false
+    private fun clearHold() {
+        panel?.let { host.overlay.remove(it) }
+        panel = null
         if (dimmed) { host.overlay.remove(scrim); dimmed = false }
+    }
+    fun clear() {
+        clearHold()
+        if (previewShown) { host.overlay.remove(preview); previewShown = false }
+        rows = emptyList(); holding = false
     }
     /** A key the keys were drawn again without, while its finger was down, has nothing to show a pop-up over. */
     private fun inHost(key: View): Boolean {
@@ -50,9 +72,42 @@ internal class LetterFeedback(private val host: ViewGroup, private val paints: K
         while (parent != null) { if (parent === host) return true; parent = parent.parent }
         return false
     }
+    /** Shows a single-letter key pop-up using the cached [preview] view (zero View/Drawable allocations). */
+    fun present(key: View, text: String) {
+        if (host.width <= 0 || text.isEmpty() || !inHost(key)) {
+            clear()
+            return
+        }
+        if (panel != null || dimmed) clearHold()
+        if (previewShown) {
+            host.overlay.remove(preview)
+            previewShown = false
+        }
+        rows = emptyList()
+        holding = false
+        keyRect.set(0, 0, key.width, key.height)
+        host.offsetDescendantRectToMyCoords(key, keyRect)
+        val cellW = key.width + dp(6)
+        val w = cellW + 2 * pad
+        val h = rowHeight + 2 * pad
+        val edge = dp(4)
+        val x = (keyRect.centerX() - pad - cellW / 2).coerceIn(edge, host.width - w - edge)
+        val y = (keyRect.top - h - dp(2)).coerceAtLeast(0)
+        preview.text = text
+        preview.measure(
+            View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY),
+        )
+        preview.layout(x, y, x + w, y + h)
+        host.overlay.add(preview)
+        previewShown = true
+    }
     /** The key's pop-up: one option shows the letter above the finger; more are a held key's list in one
      * row, the first under the finger and the rest reading away from the nearer edge. */
-    fun present(key: View, options: List<String>) = show(key, listOf(options), 0, options.size > 1)
+    fun present(key: View, options: List<String>) {
+        if (options.size == 1) present(key, options[0])
+        else show(key, listOf(options), 0, options.size > 1)
+    }
     /** A held key's options in rows, the first row nearest the key, with [default] of it under the finger;
      * held with a single option, that option still types on lifting. */
     fun hold(key: View, options: List<List<String>>, default: Int = 0, ordered: Boolean = false) = show(key, options, default, true, ordered)
@@ -101,14 +156,22 @@ internal class LetterFeedback(private val host: ViewGroup, private val paints: K
     }
     private fun highlight() {
         val bar = panel ?: return
+        var selectedView: TextView? = null
         for ((r, line) in rows.withIndex()) {
             val cells = bar.getChildAt(rows.lastIndex - r) as LinearLayout
             for (i in line.indices) {
                 val label = cells.getChildAt(i) as TextView
-                val on = holding && r == row && i == index
-                label.background = if (on) face(paints.choice, 7) else null
-                label.setTextColor(if (on) paints.choiceInk else paints.ink)
+                if (holding && r == row && i == index) {
+                    selectedView = label
+                } else if (label.background != null) {
+                    label.background = null
+                    label.setTextColor(paints.ink)
+                }
             }
+        }
+        selectedView?.let {
+            it.background = choiceFace
+            it.setTextColor(paints.choiceInk)
         }
     }
     companion object {

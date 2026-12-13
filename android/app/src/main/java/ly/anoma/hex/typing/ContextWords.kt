@@ -193,6 +193,9 @@ internal object ContextWords {
     /** Whether [language] has words its context decides. */
     fun decides(language: String) = language in groups
 
+    /** Whether [word] belongs to any disambiguation group in [language]. */
+    fun hasGroup(language: String, word: String): Boolean = groupOf[language]?.containsKey(word.lowercase()) == true
+
     /** Returns the context-group siblings for [word] in [language] (e.g. `esta` -> `["está"]`, `termino` -> `["término", "terminó"]`). */
     fun siblings(language: String, word: String): List<String> {
         val list = groups[language] ?: return emptyList()

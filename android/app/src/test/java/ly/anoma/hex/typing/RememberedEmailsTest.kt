@@ -42,8 +42,11 @@ class RememberedEmailsTest {
         assertEquals("ana@gmail.com", RememberedEmails.completeAtEnd("para ana@gmail.com "))
         assertEquals("ana@gmail.com", RememberedEmails.completeAtEnd("para ana@gmail.com,"))
         assertEquals("ana@gmail.com", RememberedEmails.completeAtEnd("para ana@gmail.com."))
+        assertEquals("ana@gmail.com", RememberedEmails.completeAtEnd("escribo a ana@gmail.com, "))
+        assertEquals("ana@gmail.com", RememberedEmails.completeAtEnd("(ana@gmail.com)"))
         assertNull(RememberedEmails.completeAtEnd("para ana@gm"))
         assertNull(RememberedEmails.completeAtEnd("hola"))
+        assertNull(RememberedEmails.completeAtEnd("sin arroba y con espacio "))
     }
 
     @Test fun rememberingMovesTheAddressToTheFrontOnce() {

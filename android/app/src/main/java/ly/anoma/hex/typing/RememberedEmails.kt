@@ -37,8 +37,10 @@ internal object RememberedEmails {
     /** The complete address [before] ends with, once typed token and already-ended address both count: what a
      * finished address leaves behind when it is learned, whether space followed it or it is still at the cursor. */
     fun completeAtEnd(before: String): String? {
+        if ('@' !in before) return null
         tokenBefore(before).takeIf(::isAddress)?.let { return it }
         val trimmed = before.trimEnd { it.isWhitespace() || it in ",.;:!?)]}\"'" }
+        tokenBefore(trimmed).takeIf(::isAddress)?.let { return it }
         return extract(trimmed).lastOrNull()?.takeIf { trimmed.endsWith(it) }
     }
 
@@ -87,24 +89,34 @@ internal object RememberedEmails {
  * Turning the lab off deletes them all, as clipboard history's line does. */
 internal object RememberedEmailStore {
     private const val EMAILS = "emails"
+    @Volatile private var cached: List<String>? = null
 
-    private fun prefs(context: Context) = context.getSharedPreferences("remembered_emails", Context.MODE_PRIVATE)
+    private fun prefs(context: Context) =
+        (context.applicationContext ?: context).getSharedPreferences("remembered_emails", Context.MODE_PRIVATE)
 
-    fun get(context: Context): List<String> =
-        prefs(context).getString(EMAILS, null)?.split('\n')?.filter(RememberedEmails::isAddress) ?: emptyList()
+    fun get(context: Context): List<String> {
+        cached?.let { return it }
+        return synchronized(this) {
+            cached ?: (prefs(context).getString(EMAILS, null)?.split('\n')?.filter(RememberedEmails::isAddress)
+                ?: emptyList()).also { cached = it }
+        }
+    }
 
-    fun add(context: Context, email: String) {
+    @Synchronized fun add(context: Context, email: String) {
         if (!RememberedEmails.isAddress(email)) return
         val updated = RememberedEmails.remembered(get(context), email)
+        cached = updated
         prefs(context).edit().putString(EMAILS, updated.joinToString("\n")).apply()
     }
 
-    fun remove(context: Context, email: String) {
+    @Synchronized fun remove(context: Context, email: String) {
         val updated = get(context).filterNot { it.equals(email, ignoreCase = true) }
+        cached = updated
         prefs(context).edit().putString(EMAILS, updated.joinToString("\n")).apply()
     }
 
-    fun clear(context: Context) {
+    @Synchronized fun clear(context: Context) {
+        cached = emptyList()
         prefs(context).edit().remove(EMAILS).apply()
     }
 }

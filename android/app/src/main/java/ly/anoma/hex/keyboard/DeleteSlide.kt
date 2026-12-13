@@ -62,6 +62,14 @@ internal class DeleteSlide(private val target: KeyboardTextTarget, cursor: Int, 
             }
             return out.toIntArray()
         }
+        /** UTF-16 length of the last word (and any trailing non-word chars) before the cursor, allocation-free. */
+        fun lastWordLength(before: String): Int {
+            var i = before.length
+            if (i == 0) return 0
+            while (i > 0 && !isWordCharacter(before, i)) i = previous(before, i)
+            while (i > 0 && isWordCharacter(before, i)) i = previous(before, i)
+            return before.length - i
+        }
         private fun previous(text: String, i: Int) = if (i >= 2 && Character.isLowSurrogate(text[i - 1]) && Character.isHighSurrogate(text[i - 2])) i - 2 else i - 1
         /** Letters, digits, emoji and the apostrophe inside "don't" belong to a word. */
         private fun isWordCharacter(text: String, end: Int): Boolean {

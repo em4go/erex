@@ -35,6 +35,7 @@ internal class DictationTracker(
     private var removed: Pair<Tracked, Long>? = null
 
     val isTracking get() = tracked != null || removed != null
+    val needsInitialLocate: Boolean get() = tracked?.located == false
 
     /** A dictation just went in at the cursor; [before] and [after] are the text around it before the insertion.
      * [learn] is its learning eligibility captured now (lab on, not translated): counting follows the

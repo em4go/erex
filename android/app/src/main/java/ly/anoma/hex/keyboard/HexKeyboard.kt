@@ -203,7 +203,10 @@ class HexKeyboard : InputMethodService() {
             fastTaps = { if (feedback.fastTaps) FastTaps(feedback.fastTapsGain) { feedback.fastTapsGain = it } else null },
             swipeUnavailable = ::swipeUnavailable,
             learnWord = ::learnWord,
-            personalLanguage = { if (feedback.learnPhrases) PersonalLanguageStore.get(this) else null },
+            personalLanguage = {
+                if (feedback.learnPhrases) PersonalLanguageStore.getOrLoadAsync(this, words) { main.post { engine.learnPhrasesChanged() } }
+                else null
+            },
             neuralLanguage = { lang ->
                 if (lang == "es" && feedback.spanishNeuralLm) {
                     NeuralLmStore.getOrLoadAsync(this, lang, words) { main.post { engine.spanishNeuralLmChanged() } }
@@ -432,6 +435,7 @@ class HexKeyboard : InputMethodService() {
         contentResolver.registerContentObserver(UserDictionary.Words.CONTENT_URI, true, dictionaryChanged)
         syncContactsObserver()
         if (feedback.rememberEmails) loadOwnProfile()
+        if (feedback.learnPhrases) PersonalLanguageStore.getOrLoadAsync(this, words) { main.post { engine.learnPhrasesChanged() } }
         capture = MicCapture(applicationContext, LocalSpeech(applicationContext), DictationPlace.Keyboard, update = ::showStatus, meter = ::showLevel,
             insert = ::commitSpeech, partial = ::showPartial, completed = ::dictationCompleted,
             decodeGate = { engine.usageAllowed() })
@@ -457,6 +461,7 @@ class HexKeyboard : InputMethodService() {
         old.cancelGestures(); old.reset()
         setInputView(inputView())
         if (!isInputViewShown) return
+        editorLeft = false
         engine.configureTyping(keepWord = true); view?.status(capture.phase, idleHint())
         viewing = true; watchClipboard()
     }
@@ -484,8 +489,11 @@ class HexKeyboard : InputMethodService() {
     /** Whether the showing is Labs › Keyboard › Hardware keyboard's strip: the lab is on, a Bluetooth or USB keyboard
      * is attached, and the person has not asked Android to keep the on-screen keyboard up with it. The voice bar,
      * whose showing is explicit, is never replaced. */
-    internal fun hardwareStrip(): Boolean = barKind() == null && HardwareKeyboard.strip(feedback.hardwareKeyboard,
-        resources.configuration.keyboard, resources.configuration.hardKeyboardHidden, showImeWithHardKeyboard())
+    internal fun hardwareStrip(): Boolean = barKind() == null && feedback.hardwareKeyboard &&
+        HardwareKeyboard.attached(resources.configuration.keyboard) &&
+        resources.configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO &&
+        HardwareKeyboard.strip(true, resources.configuration.keyboard, resources.configuration.hardKeyboardHidden,
+            showImeWithHardKeyboard())
 
     /** Android's "Show on-screen keyboard" while a physical keyboard is attached: on, the keys are the person's own
      * choice and Hex only reads what is typed. Some makers keep this in their own settings; a read that fails is the
@@ -528,6 +536,7 @@ class HexKeyboard : InputMethodService() {
         if (!keepDictation) { engine.cancelDictationPreview(); capture.cancel() } else { view?.cancelGestures(); view?.reset() }
         setInputView(inputView())
         if (!isInputViewShown) return
+        editorLeft = false
         val voice = bar
         if (voice != null) {
             if (voice.collapsed) { voice.status(capture.phase, barText(capture.phase)); viewing = true; watchClipboard() }
@@ -558,6 +567,7 @@ class HexKeyboard : InputMethodService() {
         old.cancelGestures(); old.reset()
         setInputView(inputView())
         if (!isInputViewShown) return
+        editorLeft = false
         engine.configureTyping(keepWord = true); view?.status(capture.phase, idleHint())
         viewing = true; watchClipboard()
     }
@@ -584,9 +594,11 @@ class HexKeyboard : InputMethodService() {
         if (!sameEditor) capture.leave()
         engine.startInput(attribute, keepState = sameEditor)
         inField = true
+        editorLeft = false
     }
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        editorLeft = false
         matchNavigationBar()
         expireClips()
         // A subtype or lab change may have arrived while no view existed: it shows the right one.
@@ -981,17 +993,21 @@ class HexKeyboard : InputMethodService() {
         val voice = bar
         if (had && voice?.collapsed == true && capture.phase == SpeechPhase.Idle) voice.status(SpeechPhase.Idle, barText(SpeechPhase.Idle))
     }
+    private var editorLeft = false
     /** The keyboard goes away. Hidden with its field still there (an app hiding it, Back), a recording stops as with ✓
      * and its text still goes into that field; with the field gone ([fieldGone]), it stops the same way and its text is
      * kept to offer, never typed into another field. Either way the microphone closes now. A kept dictation the strip
      * already offered goes with this showing. */
     private fun leaveEditor(fieldGone: Boolean) {
-        bar?.removeCallbacks(pendingLeave)
-        viewing = false; watchClipboard()
-        taken.clear()
-        clearInline(); view?.reset(); view?.cancelGestures(); engine.leave()
-        if (feedback.bilingualEnglish) BilingualConfidenceStore.save(this, engine.bilingualPersistSnapshot())
-        Usage.endSession(); nextEnglish = null
+        if (!editorLeft) {
+            editorLeft = true
+            bar?.removeCallbacks(pendingLeave)
+            viewing = false; watchClipboard()
+            taken.clear()
+            clearInline(); view?.reset(); view?.cancelGestures(); engine.leave()
+            if (feedback.bilingualEnglish) BilingualConfidenceStore.save(this, engine.bilingualPersistSnapshot())
+            Usage.endSession(); nextEnglish = null
+        }
         if (fieldGone) capture.leave() else finishSpeech()
         if (kept?.offered == true) { dropKept(); view?.notice(null) }
     }
@@ -1061,6 +1077,7 @@ class HexKeyboard : InputMethodService() {
     // InputConnection is ready. The window is shown now, so ask the field for its capitals again.
     override fun onWindowShown() {
         super.onWindowShown()
+        editorLeft = false
         if (bar == null) engine.refreshCaps(force = true)
     }
     // The keyboard dismissed: the next showing has its keys again (Labs › Keyboard › Voice bar from the Hex menu), or

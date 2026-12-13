@@ -284,7 +284,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
      * space would put in and the readings are offered too, as plain words space never puts in (Keyboard ›
      * Autocorrect off, as Gboard keeps its suggestions with auto-correction off). */
     @JvmOverloads
-    fun strip(autocorrect: Boolean = true, nearWords: Boolean = autocorrect): List<Suggestion> {
+    fun strip(autocorrect: Boolean = true, nearWords: Boolean = autocorrect, useNeural: Boolean = true): List<Suggestion> {
         if (token.length !in 1..MAX_LENGTH) return emptyList()
         val typed = Suggestion(token, Suggestion.Kind.Typed)
         // Your shortcut: what you typed and its phrase, which space puts in whatever autocorrect does.
@@ -333,7 +333,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
             personalLanguage?.completions(model.language, lower, previousText, 2, beforePreviousText).orEmpty().map(::shown)
         else emptyList()
         if (fix == null) learnedCompletions.firstOrNull { s -> pool.none { it.equals(s, ignoreCase = true) } }?.let(::add)
-        val neural = neuralLanguage?.takeIf { it.language == model.language }
+        val neural = if (useNeural) neuralLanguage?.takeIf { it.language == model.language } else null
         val neuralCompletions = if (!standIn && !stronglySecondary && neural != null && token.length in 1..4 && pool.size < size)
             neural.predict(NeuralContext.words(before), lower, 3).map(::shown)
         else emptyList()
@@ -611,11 +611,15 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
                 personal = personalLanguage, beforePrevious = beforePreviousText,
             )?.takeUnless(::blocked)?.let { return cased(it) }
         }
-        if (!allCaps && '\'' !in token && '\u2019' !in token && !engCtx) ContextWords.choice(
-            model, token, previousText, null, sentenceStart,
-            neural = neuralLanguage, sentenceContext = NeuralContext.words(before),
-            personal = personalLanguage, beforePrevious = beforePreviousText,
-        )?.takeUnless(::blocked)?.let { return capitalised(it) ?: it }
+        if (!allCaps && '\'' !in token && '\u2019' !in token && !engCtx) {
+            val neuralForWord = neuralLanguage?.takeIf { it.language == model.language && ContextWords.hasGroup(model.language, lower) }
+            val sentenceCtx = if (neuralForWord != null) NeuralContext.words(before) else emptyList()
+            ContextWords.choice(
+                model, token, previousText, null, sentenceStart,
+                neural = neuralForWord, sentenceContext = sentenceCtx,
+                personal = personalLanguage, beforePrevious = beforePreviousText,
+            )?.takeUnless(::blocked)?.let { return capitalised(it) ?: it }
+        }
         if (model.language == "en") {
             englishFixes[lower]?.takeUnless(::blocked)?.let { return if (allCaps) {
                 if (token.length >= 3) it.uppercase(Locale.ROOT) else null
@@ -697,6 +701,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         if (lower.length < 5 || lower.any { !it.isLetter() }) return null
         var best: String? = null
         var bestScore = Double.POSITIVE_INFINITY
+        var deferredNeural: ArrayList<Triple<String, String, Double>>? = null
 
         fun evaluate(raw1: String, raw2: String, penalty: Double, maxFreq: Int, maxPair: Double) {
             val c1 = if (model.index(raw1) >= 0) raw1 else (spanishFixes[raw1] ?: raw1)
@@ -709,22 +714,33 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
                 model.neverSuggest.blocksFollowing(w2, suggestSwearWords, w1)) return
             val pair = model.pairCost(w1, w2)
             val limit = if (c1.length <= 2 || c2.length <= 2) minOf(maxPair, 8.5) else maxPair
-            val neuralOk = pair < 0.0 && penalty == 0.0 && c1.length >= 3 && c2.length >= 3 &&
-                neuralLanguage?.takeIf { it.language == "es" }?.predict(NeuralContext.words(c1), "", 3)?.contains(c2) == true
-            val effectivePair = when {
-                pair >= 0.0 && pair <= limit -> pair
-                neuralOk -> 8.0
-                else -> return
-            }
-            val score = effectivePair + 0.5 * (model.unigramCost(w1) + model.unigramCost(w2)) + penalty
-            if (score < bestScore) {
-                bestScore = score
-                best = "$c1 $c2"
+            if (pair >= 0.0 && pair <= limit) {
+                val score = pair + 0.5 * (model.unigramCost(w1) + model.unigramCost(w2)) + penalty
+                if (score < bestScore) {
+                    bestScore = score
+                    best = "$c1 $c2"
+                }
+            } else if (pair < 0.0 && penalty == 0.0 && c1.length >= 3 && c2.length >= 3) {
+                if (deferredNeural == null) deferredNeural = ArrayList(4)
+                val baseScore = 8.0 + 0.5 * (model.unigramCost(w1) + model.unigramCost(w2))
+                deferredNeural!!.add(Triple(c1, c2, baseScore))
             }
         }
 
         for (i in 2..(lower.length - 2)) {
             evaluate(lower.substring(0, i), lower.substring(i), penalty = 0.0, maxFreq = 96, maxPair = 10.5)
+        }
+        if (best == null) {
+            val neural = neuralLanguage?.takeIf { it.language == "es" }
+            val candidates = deferredNeural
+            if (neural != null && candidates != null) {
+                for ((c1, c2, score) in candidates) {
+                    if (score < bestScore && neural.predict(listOf(c1), "", 3).contains(c2)) {
+                        bestScore = score
+                        best = "$c1 $c2"
+                    }
+                }
+            }
         }
         if (best == null && lower.length >= 6) {
             for (i in 2..(lower.length - 3)) {

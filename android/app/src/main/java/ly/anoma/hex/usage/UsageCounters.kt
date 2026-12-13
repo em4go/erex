@@ -50,6 +50,8 @@ internal class UsageCounters(private val today: () -> Long = { LocalDate.now().t
     }
 
     private val slots = arrayOfNulls<Day>(USAGE_RETENTION_DAYS)
+    private val mutations = AtomicLong()
+    val version: Long get() = mutations.get()
 
     /** The bucket for [day], creating it (and dropping whatever occupied the slot) when the day turns. */
     fun day(day: Long = today()): Day {
@@ -63,10 +65,10 @@ internal class UsageCounters(private val today: () -> Long = { LocalDate.now().t
         }
     }
 
-    fun inc(counter: Counter) = day().inc(counter)
-    fun add(counter: Counter, delta: Long) = day().add(counter, delta)
-    fun hist(histogram: Histogram, bucket: Int) = day().bucket(histogram, bucket)
-    fun settings(mask: Long) { day().settings.updateAndGet { it or mask } }
+    fun inc(counter: Counter) { day().inc(counter); mutations.incrementAndGet() }
+    fun add(counter: Counter, delta: Long) { if (delta != 0L) { day().add(counter, delta); mutations.incrementAndGet() } }
+    fun hist(histogram: Histogram, bucket: Int) { day().bucket(histogram, bucket); mutations.incrementAndGet() }
+    fun settings(mask: Long) { day().settings.updateAndGet { it or mask }; mutations.incrementAndGet() }
 
     /** A copy of every kept day, newest last. Days older than the retention window are dropped here. */
     @Synchronized fun snapshot(now: Long = today()): UsageSnapshot {

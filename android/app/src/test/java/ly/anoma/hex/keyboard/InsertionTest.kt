@@ -279,6 +279,9 @@ class InsertionTest {
         assertEquals(listOf(4, 9, 14), DeleteSlide.wordLengths("far away from home").take(3))
         assertEquals(listOf(7, 14), DeleteSlide.wordLengths("Hello, world. ").toList())
         assertEquals(listOf(6), DeleteSlide.wordLengths("don't ").toList())
+        for (sample in listOf("", " ", "far away from home", "Hello, world. ", "don't ", "hola \uD83D\uDC4D\uD83C\uDFFD ", "...")) {
+            assertEquals(sample, DeleteSlide.wordLengths(sample).firstOrNull() ?: 0, DeleteSlide.lastWordLength(sample))
+        }
         val delete = DeleteGesture(start = 140f, step = 95f, cancel = 84f, stillSlop = 21f)
         delete.down(1000f)
         assertEquals(0, delete.move(940f)); assertEquals(true, delete.tap)

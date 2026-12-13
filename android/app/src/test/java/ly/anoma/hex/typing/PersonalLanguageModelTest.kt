@@ -119,4 +119,29 @@ class PersonalLanguageModelTest {
         restored.forget("es", "mejor")
         assertFalse("mejor" in restored.nextWords("es", "lo", beforePrevious = "a"))
     }
+
+    @Test fun saveAsyncPersistsOffThreadWhenDirtyAndSkipsWhenClean() {
+        val model = PersonalLanguageModel { 100L * 86_400_000L }
+        val saves = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val latch = java.util.concurrent.CountDownLatch(1)
+        model.onSave = { encoded ->
+            saves.add(encoded)
+            latch.countDown()
+        }
+        // Clean model skips saveAsync.
+        model.saveAsync()
+        Thread.sleep(30)
+        assertTrue(saves.isEmpty())
+
+        model.record("es", "hola", "mundo")
+        model.saveAsync()
+        assertTrue(latch.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(1, saves.size)
+        assertTrue("mundo" in saves.single())
+
+        // Second saveAsync without new edits skips.
+        model.saveAsync()
+        Thread.sleep(30)
+        assertEquals(1, saves.size)
+    }
 }

@@ -40,6 +40,7 @@ internal object Usage {
     private var examples: UsageExamples? = null
     private var loaded = false
     private var loadStarted = false
+    @Volatile private var savedVersion = 0L
     private var session = ""
     private var sessionField = UsageField.Text
     private var sessionLanguage = "es"
@@ -114,6 +115,7 @@ internal object Usage {
 
     fun endSession() {
         main.removeCallbacks(flushTask)
+        if (!enabled && counters.version == savedVersion && examples == null) return
         flush()
     }
 
@@ -128,14 +130,19 @@ internal object Usage {
     /** Counters go to disk now and then; examples are already queued. Never blocks the keyboard. */
     fun flush() {
         val file = store ?: return
-        val current = generation.get()
         examples?.flush()
+        if (counters.version == savedVersion) return
+        val current = generation.get()
         flushExecutor.execute {
             synchronized(storeLock) {
                 if (generation.get() != current) return@synchronized
                 loadLocked(file)
                 if (generation.get() != current) return@synchronized
-                runCatching { UsageStore.save(file, counters.snapshot()) }
+                val targetVersion = counters.version
+                if (targetVersion == savedVersion) return@synchronized
+                if (runCatching { UsageStore.save(file, counters.snapshot()) }.isSuccess) {
+                    savedVersion = targetVersion
+                }
             }
         }
     }
@@ -368,6 +375,7 @@ internal object Usage {
         synchronized(storeLock) {
             generation.incrementAndGet()
             counters.clear()
+            savedVersion = counters.version
             loaded = true
             pendingSwipe = null
             examples?.deleteAll()

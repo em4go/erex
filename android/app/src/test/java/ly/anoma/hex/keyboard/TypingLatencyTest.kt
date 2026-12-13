@@ -179,16 +179,15 @@ class TypingLatencyTest {
     }
 
     /** A tap near a key's edge asks which letter it types without reading the field: the word being typed is the
-     * keyboard's own (it read the field once per such tap before, to find that word). It reads what any tap does.
-     * Mid-word that is one read (the text after the cursor): the caps answer the echo would re-ask cannot change
-     * the shift state a word in progress already settled, so it is not re-asked until the word ends or the
-     * cursor moves from outside. */
+     * keyboard's own (it read the field once per such tap before, to find that word). Mid-word, the text after
+     * the cursor and the caps state are both preserved from the word's start, so a mid-word tap near a key's
+     * edge reads the field zero times. */
     @Test fun aTapNearAKeysEdgeReadsNoMoreThanATapInAMiddle() {
         val typing = Typing()
         typing.whole("the qu")
         typing.field.reset()
         typing.tap('i', mapOf('o' to 3.0, 'u' to 4.5))
-        assertEquals("a tap near a key's edge: ${typing.field.reads}", 1, typing.field.reads)
+        assertEquals("a tap near a key's edge: ${typing.field.reads}", 0, typing.field.reads)
     }
 
     /** A space reads the field three times: the text before and after the cursor, and the caps mode, once for the
@@ -243,7 +242,8 @@ class TypingLatencyTest {
     }
 
     /** A pick checks the word before the cursor against the text it already read, not a second read of the field: the
-     * text before the cursor, the one after it, the word it must still be there (one read, not two) and the caps mode. */
+     * text before the cursor, the one after it, and the caps mode (the word check and replace both reuse the
+     * already-read before-cursor window). */
     @Test fun aPickChecksTheWordWithoutReadingItAgain() {
         val typing = Typing()
         typing.whole("teh qu")
@@ -251,6 +251,17 @@ class TypingLatencyTest {
         typing.engine.pickSuggestion("quick")
         val text = typing.field.text
         assertTrue(text, text.endsWith("the quick "))
-        assertEquals("reads ${typing.field.reads}", 4, typing.field.reads)
+        assertEquals("reads ${typing.field.reads}", 3, typing.field.reads)
+    }
+
+    /** Deleting right after an autocorrection reuses the single before() read across revert checks. */
+    @Test fun deleteRevertingAutocorrectionReadsFieldOnce() {
+        val typing = Typing()
+        typing.whole("teh ")
+        assertTrue(typing.field.text, typing.field.text.endsWith("the "))
+        typing.field.reset()
+        typing.engine.delete()
+        assertEquals("teh", typing.field.text)
+        assertTrue("expected <= 1 read on delete revert, got ${typing.field.reads}", typing.field.reads <= 1)
     }
 }

@@ -12,6 +12,9 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 namespace swipekb {
 namespace {
@@ -52,6 +55,97 @@ size_t pad16(size_t n) { return (n + 15) & ~size_t(15); }
 SWKB_CLONES void dotInt8(const int8_t *q, const float *scale, const int16_t *xq, float xs, float *out, uint32_t rows,
                          uint32_t cols, bool add)
 {
+#if defined(__aarch64__)
+    uint32_t r = 0;
+    for (; r + 4 <= rows; r += 4) {
+        const int8_t *r0 = q + size_t(r) * cols;
+        const int8_t *r1 = r0 + cols;
+        const int8_t *r2 = r1 + cols;
+        const int8_t *r3 = r2 + cols;
+        int32x4_t a0 = vdupq_n_s32(0), b0 = vdupq_n_s32(0);
+        int32x4_t a1 = vdupq_n_s32(0), b1 = vdupq_n_s32(0);
+        int32x4_t a2 = vdupq_n_s32(0), b2 = vdupq_n_s32(0);
+        int32x4_t a3 = vdupq_n_s32(0), b3 = vdupq_n_s32(0);
+        uint32_t c = 0;
+        for (; c + 16 <= cols; c += 16) {
+            const int16x8_t x0 = vld1q_s16(xq + c);
+            const int16x8_t x1 = vld1q_s16(xq + c + 8);
+            const int16x4_t x0l = vget_low_s16(x0);
+            const int16x4_t x1l = vget_low_s16(x1);
+
+            const int8x16_t v0 = vld1q_s8(r0 + c);
+            const int16x8_t w00 = vmovl_s8(vget_low_s8(v0));
+            const int16x8_t w01 = vmovl_high_s8(v0);
+            a0 = vmlal_s16(a0, vget_low_s16(w00), x0l);
+            b0 = vmlal_high_s16(b0, w00, x0);
+            a0 = vmlal_s16(a0, vget_low_s16(w01), x1l);
+            b0 = vmlal_high_s16(b0, w01, x1);
+
+            const int8x16_t v1 = vld1q_s8(r1 + c);
+            const int16x8_t w10 = vmovl_s8(vget_low_s8(v1));
+            const int16x8_t w11 = vmovl_high_s8(v1);
+            a1 = vmlal_s16(a1, vget_low_s16(w10), x0l);
+            b1 = vmlal_high_s16(b1, w10, x0);
+            a1 = vmlal_s16(a1, vget_low_s16(w11), x1l);
+            b1 = vmlal_high_s16(b1, w11, x1);
+
+            const int8x16_t v2 = vld1q_s8(r2 + c);
+            const int16x8_t w20 = vmovl_s8(vget_low_s8(v2));
+            const int16x8_t w21 = vmovl_high_s8(v2);
+            a2 = vmlal_s16(a2, vget_low_s16(w20), x0l);
+            b2 = vmlal_high_s16(b2, w20, x0);
+            a2 = vmlal_s16(a2, vget_low_s16(w21), x1l);
+            b2 = vmlal_high_s16(b2, w21, x1);
+
+            const int8x16_t v3 = vld1q_s8(r3 + c);
+            const int16x8_t w30 = vmovl_s8(vget_low_s8(v3));
+            const int16x8_t w31 = vmovl_high_s8(v3);
+            a3 = vmlal_s16(a3, vget_low_s16(w30), x0l);
+            b3 = vmlal_high_s16(b3, w30, x0);
+            a3 = vmlal_s16(a3, vget_low_s16(w31), x1l);
+            b3 = vmlal_high_s16(b3, w31, x1);
+        }
+        int32_t acc0 = vaddvq_s32(vaddq_s32(a0, b0));
+        int32_t acc1 = vaddvq_s32(vaddq_s32(a1, b1));
+        int32_t acc2 = vaddvq_s32(vaddq_s32(a2, b2));
+        int32_t acc3 = vaddvq_s32(vaddq_s32(a3, b3));
+        for (; c < cols; ++c) {
+            const int32_t xv = int32_t(xq[c]);
+            acc0 += int32_t(r0[c]) * xv;
+            acc1 += int32_t(r1[c]) * xv;
+            acc2 += int32_t(r2[c]) * xv;
+            acc3 += int32_t(r3[c]) * xv;
+        }
+        const float f0 = float(acc0) * (scale[r] * xs);
+        const float f1 = float(acc1) * (scale[r + 1] * xs);
+        const float f2 = float(acc2) * (scale[r + 2] * xs);
+        const float f3 = float(acc3) * (scale[r + 3] * xs);
+        out[r]     = add ? out[r] + f0     : f0;
+        out[r + 1] = add ? out[r + 1] + f1 : f1;
+        out[r + 2] = add ? out[r + 2] + f2 : f2;
+        out[r + 3] = add ? out[r + 3] + f3 : f3;
+    }
+    for (; r < rows; ++r) {
+        const int8_t *row = q + size_t(r) * cols;
+        int32x4_t a = vdupq_n_s32(0), b = vdupq_n_s32(0);
+        uint32_t c = 0;
+        for (; c + 16 <= cols; c += 16) {
+            const int16x8_t x0 = vld1q_s16(xq + c);
+            const int16x8_t x1 = vld1q_s16(xq + c + 8);
+            const int8x16_t v = vld1q_s8(row + c);
+            const int16x8_t w0 = vmovl_s8(vget_low_s8(v));
+            const int16x8_t w1 = vmovl_high_s8(v);
+            a = vmlal_s16(a, vget_low_s16(w0), vget_low_s16(x0));
+            b = vmlal_high_s16(b, w0, x0);
+            a = vmlal_s16(a, vget_low_s16(w1), vget_low_s16(x1));
+            b = vmlal_high_s16(b, w1, x1);
+        }
+        int32_t acc = vaddvq_s32(vaddq_s32(a, b));
+        for (; c < cols; ++c) acc += int32_t(row[c]) * int32_t(xq[c]);
+        const float v = float(acc) * (scale[r] * xs);
+        out[r] = add ? out[r] + v : v;
+    }
+#else
     for (uint32_t r = 0; r < rows; ++r) {
         const int8_t *row = q + size_t(r) * cols;
         int32_t acc = 0;
@@ -59,6 +153,7 @@ SWKB_CLONES void dotInt8(const int8_t *q, const float *scale, const int16_t *xq,
         const float v = float(acc) * (scale[r] * xs);
         out[r] = add ? out[r] + v : v;
     }
+#endif
 }
 // Rounds x to whole numbers in [-8191, 8191]; returns the factor that turns them back into x.
 SWKB_CLONES float quantize(const float *x, int16_t *xq, uint32_t n)

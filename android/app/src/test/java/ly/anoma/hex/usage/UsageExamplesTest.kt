@@ -46,4 +46,16 @@ class UsageExamplesTest {
             folder.deleteRecursively()
         }
     }
+
+    @Test fun flushAndCloseTerminateWorkerCleanlyWhenIdle() {
+        val folder = Files.createTempDirectory("erex-examples").toFile()
+        try {
+            val examples = UsageExamples(folder)
+            examples.flush()
+            examples.close()
+            assertEquals(0L, examples.dropped)
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
 }

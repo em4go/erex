@@ -23,17 +23,19 @@ internal class PersonalLanguageModel(private val clockMs: () -> Long = System::c
     /** Bumped on every mutation, so swipe candidate lists can tell cheaply that the learned words changed. */
     @Volatile var version: Int = 0
         private set
-    private var dirty = false
+    @Volatile private var dirty = false
     @Volatile var onSave: ((String) -> Unit)? = null
     private var unsavedUpdates = 0
     /** A background save is queued: periodic saves serialize the whole model (~6,200 entries at the caps),
      * which used to stall the keyboard's main thread every [SAVE_EVERY] committed words. */
-    @Volatile private var savePending = false
+    private var savePending = false
+    private val writeLock = Any()
 
     private fun today(): Int = (clockMs() / DAY_MS).toInt().coerceAtLeast(1)
 
     private fun score(entry: Entry, nowDay: Int): Double {
         val age = (nowDay - entry.lastDay).coerceAtLeast(0)
+        if (age == 0) return entry.count.toDouble()
         return entry.count * 0.5.pow(age / HALF_LIFE_DAYS)
     }
 
@@ -173,7 +175,7 @@ internal class PersonalLanguageModel(private val clockMs: () -> Long = System::c
             }
         }
         for ((w, e) in bucket.unigrams) {
-            if (matchesPrefix(w, p) && e.count >= MIN_UNIGRAM_COUNT) {
+            if (w.length > p.length && e.count >= MIN_UNIGRAM_COUNT && matchesPrefix(w, p)) {
                 scored[w] = maxOf(scored[w] ?: 0.0, score(e, day) + exactBonus(w))
             }
         }
@@ -291,26 +293,47 @@ internal class PersonalLanguageModel(private val clockMs: () -> Long = System::c
         }
     }
 
-    /** Queues a coalesced background save (one at a time): the periodic flush must not serialize the
-     * whole model on the caller's thread. [save] stays synchronous for the finish-input flush. */
+    /** Queues a coalesced background save (one at a time) and releases the model lock before writing
+     * so background persistence never stalls keystroke reads. */
     private fun scheduleSave() {
         if (onSave == null || savePending) return
         savePending = true
         saveExecutor.execute {
-            try {
-                save()
-            } finally {
-                savePending = false
+            synchronized(writeLock) {
+                val saver = onSave
+                val encoded = synchronized(this) {
+                    savePending = false
+                    if (!dirty || saver == null) null
+                    else {
+                        dirty = false
+                        unsavedUpdates = 0
+                        serialize()
+                    }
+                }
+                if (encoded != null) saver?.invoke(encoded)
             }
         }
     }
 
-    @Synchronized fun save() {
-        if (!dirty) return
-        val saver = onSave ?: return
-        dirty = false
-        unsavedUpdates = 0
-        saver(serialize())
+    /** Queues a background save if there are unsaved mutations, returning immediately without I/O. */
+    fun saveAsync() {
+        if (!dirty || onSave == null) return
+        synchronized(this) {
+            if (dirty) scheduleSave()
+        }
+    }
+
+    fun save() {
+        synchronized(writeLock) {
+            val saver = onSave ?: return
+            val encoded = synchronized(this) {
+                if (!dirty) return
+                dirty = false
+                unsavedUpdates = 0
+                serialize()
+            }
+            saver(encoded)
+        }
     }
 
     @Synchronized fun reset() {

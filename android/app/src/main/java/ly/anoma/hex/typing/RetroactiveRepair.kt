@@ -186,19 +186,31 @@ internal class RetroactiveRepair {
 
         var best: Candidate? = null
         var bestScore = Double.NEGATIVE_INFINITY
+        val filtered = ArrayList<Pair<Candidate, Int>>(snapshot.candidates.size)
         for (candidate in snapshot.candidates) {
-            val word = candidate.word
-            val wordIndex = model.index(word)
+            val wordIndex = model.index(candidate.word)
             if (wordIndex < 0) continue
             if (model.neverSuggest.blocks(wordIndex, suggestSwearWords, model.neverSuggest.restrictedContext(previousIndex))) continue
             if (nextIndex >= 0 && model.neverSuggest.blocksFollowing(nextIndex, suggestSwearWords, wordIndex)) continue
+            filtered.add(candidate to wordIndex)
+        }
+        val neuralScores = if (filtered.isNotEmpty() && neural != null && neural.language == snapshot.language) {
+            val words = ArrayList<String>(filtered.size + 1)
+            words.add(lit)
+            for ((cand, _) in filtered) words.add(cand.word)
+            neural.scoreReplacements(NeuralContext.words(snapshot.before), words, nextLower)
+        } else null
+        val nWords = filtered.size + 1
 
+        for ((idx, entry) in filtered.withIndex()) {
+            val (candidate, wordIndex) = entry
+            val word = candidate.word
             val hasRightPair = model.hasPair(word, nextLower)
             val clCand = pairCost(model, word, wordIndex, previousIndex)
             val crCand = pairCost(model, nextLower, nextIndex, wordIndex)
             val leftGain = clLit - clCand
             val rightGain = crLit - crCand
-            val blended = blend(leftGain + rightGain, leftGain, rightGain, snapshot.before, snapshot.language, lit, word, nextLower, neural)
+            val blended = blendScores(leftGain + rightGain, leftGain, rightGain, neuralScores, nWords, idx + 1)
             // The pair model must know the pair; the neural model may answer for it instead.
             if (!hasRightPair && !blended.neural) continue
             if (previous != null && hasLeftLit && !model.hasPair(previous, word) && !blended.neural) continue
@@ -268,6 +280,7 @@ internal class RetroactiveRepair {
 
         var best: String? = null
         var bestScore = Double.NEGATIVE_INFINITY
+        val filtered = ArrayList<Triple<String, String, Int>>(snapshot.alternatives.size)
         for (reading in snapshot.alternatives) {
             if (reading.isEmpty() || ' ' in reading || reading.equals(snapshot.word, ignoreCase = true)) continue
             val word = reading.lowercase(Locale.ROOT)
@@ -275,11 +288,22 @@ internal class RetroactiveRepair {
             if (wordIndex < 0) continue
             if (model.neverSuggest.blocks(wordIndex, suggestSwearWords, model.neverSuggest.restrictedContext(previousIndex))) continue
             if (nextIndex >= 0 && model.neverSuggest.blocksFollowing(nextIndex, suggestSwearWords, wordIndex)) continue
+            filtered.add(Triple(reading, word, wordIndex))
+        }
+        val neuralScores = if (filtered.isNotEmpty() && neural != null && neural.language == snapshot.language) {
+            val words = ArrayList<String>(filtered.size + 1)
+            words.add(lit)
+            for ((_, word, _) in filtered) words.add(word)
+            neural.scoreReplacements(NeuralContext.words(snapshot.before), words, nextLower)
+        } else null
+        val nWords = filtered.size + 1
 
+        for ((idx, entry) in filtered.withIndex()) {
+            val (reading, word, wordIndex) = entry
             val hasRightPair = model.hasPair(word, nextLower)
             val leftGain = clLit - pairCost(model, word, wordIndex, previousIndex)
             val rightGain = crLit - pairCost(model, nextLower, nextIndex, wordIndex)
-            val blended = blend(leftGain + rightGain, leftGain, rightGain, snapshot.before, lit, word, nextLower, snapshot.language, neural)
+            val blended = blendScores(leftGain + rightGain, leftGain, rightGain, neuralScores, nWords, idx + 1)
             if (!hasRightPair && !blended.neural) continue
             if (previous != null && hasLeftLit && !model.hasPair(previous, word) && !blended.neural) continue
             val strongRight = blended.right >= 1.5 || (!hasRightLit && blended.right >= 1.0 && blended.total >= 5.5)
@@ -353,28 +377,26 @@ internal class RetroactiveRepair {
     private fun pairCost(model: TypingModel, word: String, index: Int, previousIndex: Int): Double =
         if (index >= 0) model.languageCost(previousIndex, index) else (model.validCost(word) ?: OOV_COST)
 
-    private fun blend(
+    private fun blendScores(
         totalHextm: Double,
         leftHextm: Double,
         rightHextm: Double,
-        before: String,
-        language: String,
-        lit: String,
-        candidate: String,
-        next: String,
-        neural: NeuralLanguageModel?,
+        scores: FloatArray?,
+        nWords: Int,
+        candPos: Int,
     ): Blend {
-        if (neural == null || neural.language != language)
+        if (scores == null || scores.size < nWords * 2) {
             return Blend(totalHextm, leftHextm, rightHextm, neural = false)
-        val left = neural.scoreWords(NeuralContext.words(before), listOf(lit, candidate))
-        if (left.size < 2 || !left[0].isFinite() || !left[1].isFinite())
+        }
+        val litLeft = scores[0]
+        val candLeft = scores[candPos]
+        val litRight = scores[nWords]
+        val candRight = scores[nWords + candPos]
+        if (!litLeft.isFinite() || !candLeft.isFinite() || !litRight.isFinite() || !candRight.isFinite()) {
             return Blend(totalHextm, leftHextm, rightHextm, neural = false)
-        val rightLit = neural.scoreWords(NeuralContext.words(before + " " + lit), listOf(next))
-        val rightCand = neural.scoreWords(NeuralContext.words(before + " " + candidate), listOf(next))
-        if (rightLit.isEmpty() || rightCand.isEmpty() || !rightLit[0].isFinite() || !rightCand[0].isFinite())
-            return Blend(totalHextm, leftHextm, rightHextm, neural = false)
-        val leftGain = (left[1] - left[0]).toDouble()
-        val rightGain = (rightCand[0] - rightLit[0]).toDouble()
+        }
+        val leftGain = (candLeft - litLeft).toDouble()
+        val rightGain = (candRight - litRight).toDouble()
         val w = NEURAL_WEIGHT
         return Blend(
             total = w * (leftGain + rightGain) + (1.0 - w) * totalHextm,

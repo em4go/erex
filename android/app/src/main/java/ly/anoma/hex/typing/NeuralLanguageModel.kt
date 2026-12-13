@@ -11,6 +11,30 @@ internal interface NeuralLanguageModel {
     val language: String
     fun predict(contextWords: List<String>, prefix: String = "", limit: Int = 6): List<String>
     fun scoreWords(contextWords: List<String>, candidates: List<String>): FloatArray
+
+    /**
+     * Scores [words] in [contextWords] (first N entries) and [nextWord] after each `contextWords + words[i]`
+     * (second N entries) in one pass, keeping the primary LSTM context snapshot at [contextWords].
+     */
+    fun scoreReplacements(
+        contextWords: List<String>,
+        words: List<String>,
+        nextWord: String,
+    ): FloatArray {
+        val n = words.size
+        val out = FloatArray(n * 2) { Float.NaN }
+        if (n == 0) return out
+        val left = scoreWords(contextWords, words)
+        for (i in 0 until minOf(n, left.size)) out[i] = left[i]
+        if (!out[0].isFinite()) return out
+        val nextList = listOf(nextWord)
+        for (i in 0 until n) {
+            if (!out[i].isFinite()) continue
+            val right = scoreWords(contextWords + words[i], nextList)
+            if (right.isNotEmpty()) out[n + i] = right[0]
+        }
+        return out
+    }
 }
 
 /** Sentence context extraction and log-probability blending shared across typing, disambiguation, and swipe. */
@@ -68,6 +92,9 @@ internal class NativeNeuralLm private constructor(
     private val scoreMemo = object : LinkedHashMap<Pair<List<String>, List<String>>, FloatArray>(16, 0.75f, true) {
         override fun removeEldestEntry(e: Map.Entry<Pair<List<String>, List<String>>, FloatArray>?) = size > 64
     }
+    private val replaceMemo = object : LinkedHashMap<Triple<List<String>, List<String>, String>, FloatArray>(16, 0.75f, true) {
+        override fun removeEldestEntry(e: Map.Entry<Triple<List<String>, List<String>, String>, FloatArray>?) = size > 32
+    }
 
     override fun predict(contextWords: List<String>, prefix: String, limit: Int): List<String> {
         if (limit <= 0) return emptyList()
@@ -91,6 +118,23 @@ internal class NativeNeuralLm private constructor(
             scoreMemo[key]?.let { return it.clone() }
             val result = nativeScoreWords(ptr, contextWords.toTypedArray(), candidates.toTypedArray())
             scoreMemo[key] = result
+            return result.clone()
+        }
+    }
+
+    override fun scoreReplacements(
+        contextWords: List<String>,
+        words: List<String>,
+        nextWord: String,
+    ): FloatArray {
+        if (words.isEmpty()) return FloatArray(0)
+        synchronized(callLock) {
+            val ptr = handle
+            if (ptr == 0L) return FloatArray(words.size * 2) { Float.NaN }
+            val key = Triple(contextWords.toList(), words.toList(), nextWord)
+            replaceMemo[key]?.let { return it.clone() }
+            val result = nativeScoreReplacements(ptr, contextWords.toTypedArray(), words.toTypedArray(), nextWord)
+            replaceMemo[key] = result
             return result.clone()
         }
     }
@@ -137,6 +181,12 @@ internal class NativeNeuralLm private constructor(
             handle: Long,
             contextWords: Array<String>,
             candidates: Array<String>,
+        ): FloatArray
+        @JvmStatic private external fun nativeScoreReplacements(
+            handle: Long,
+            contextWords: Array<String>,
+            words: Array<String>,
+            nextWord: String,
         ): FloatArray
     }
 }

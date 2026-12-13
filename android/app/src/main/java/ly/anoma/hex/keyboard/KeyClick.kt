@@ -1,9 +1,13 @@
 package ly.anoma.hex.keyboard
 
 import android.content.Context
+import android.database.ContentObserver
 import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.pow
 
 /** The key click each key plays as it goes down. With Labs › Keyboard › Key click volume off ([percent] null) it is
@@ -21,6 +25,9 @@ internal object KeyClick {
 
     /** The system has one audio service; looking it up on every key press is pure overhead. */
     @Volatile private var audioService: AudioManager? = null
+    @Volatile private var touchSoundsCache: Boolean? = null
+    @Volatile private var touchSoundsObserved = false
+    private val touchSoundsInit = AtomicBoolean(false)
     private val scalars = ConcurrentHashMap<Int, Float>()
 
     /** The raw amplitude scalar [AudioManager.playSoundEffect] takes for [percent]: 1 at 100%, 3 dB less per 10%. */
@@ -40,7 +47,23 @@ internal object KeyClick {
      * it sounds exactly as they will (nothing with Touch sounds off). */
     fun preview(context: Context, percent: Int) = play(context, AudioManager.FX_KEYPRESS_STANDARD, percent)
 
-    /** Android's Touch sounds (Sound & vibration › Touch sounds), on unless the phone says off. */
-    private fun touchSounds(context: Context) =
-        Settings.System.getInt(context.contentResolver, Settings.System.SOUND_EFFECTS_ENABLED, 1) != 0
+    /** Android's Touch sounds (Sound & vibration › Touch sounds), cached and invalidated by [ContentObserver]. */
+    private fun touchSounds(context: Context): Boolean {
+        if (touchSoundsInit.compareAndSet(false, true)) {
+            runCatching {
+                val uri = Settings.System.getUriFor(Settings.System.SOUND_EFFECTS_ENABLED)
+                val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                    override fun onChange(selfChange: Boolean) {
+                        touchSoundsCache = null
+                    }
+                }
+                context.contentResolver.registerContentObserver(uri, false, observer)
+                touchSoundsObserved = true
+            }
+        }
+        if (touchSoundsObserved) touchSoundsCache?.let { return it }
+        val enabled = Settings.System.getInt(context.contentResolver, Settings.System.SOUND_EFFECTS_ENABLED, 1) != 0
+        if (touchSoundsObserved) touchSoundsCache = enabled
+        return enabled
+    }
 }

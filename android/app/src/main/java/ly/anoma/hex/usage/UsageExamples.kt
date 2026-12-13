@@ -159,9 +159,10 @@ internal class UsageExamples(
     }
 
     private fun drain() {
+        var hasUnflushed = false
         while (true) {
             val first = try {
-                queue.poll(1, TimeUnit.SECONDS)
+                if (hasUnflushed) queue.poll(1, TimeUnit.SECONDS) else queue.take()
             } catch (_: InterruptedException) {
                 break
             }
@@ -169,14 +170,24 @@ internal class UsageExamples(
                 var item: Item? = first
                 while (item != null) {
                     when (item) {
-                        is Item.Record -> if (item.generation == generation) write(item.record, item.generation)
-                        Item.Flush -> flushWriter()
+                        is Item.Record -> if (item.generation == generation) {
+                            write(item.record, item.generation)
+                            hasUnflushed = true
+                        }
+                        Item.Flush -> {
+                            flushWriter()
+                            hasUnflushed = false
+                        }
                     }
                     item = queue.poll()
                 }
-                flushWriter()
+                if (hasUnflushed) {
+                    flushWriter()
+                    hasUnflushed = false
+                }
             } else {
                 flushWriter()
+                hasUnflushed = false
             }
             if (!running) break
         }

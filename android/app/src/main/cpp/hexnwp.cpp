@@ -3,9 +3,11 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <mutex>
 #include <string>
@@ -81,15 +83,42 @@ bool startsWith(std::string_view str, std::string_view prefix) {
     return str.size() >= prefix.size() && str.compare(0, prefix.size(), prefix) == 0;
 }
 
+size_t bucketFor(std::string_view folded) {
+    if (folded.empty()) return 26;
+    const unsigned char c = static_cast<unsigned char>(folded[0]);
+    return (c >= 'a' && c <= 'z') ? size_t(c - 'a') : 26;
+}
+
+void copyVec(const std::vector<float> &src, std::vector<float> &dst) {
+    if (dst.size() != src.size()) dst.resize(src.size());
+    if (!src.empty()) std::memcpy(dst.data(), src.data(), src.size() * sizeof(float));
+}
+
+void copyState(const swipekb::NwpModel::State &src, swipekb::NwpModel::State &dst) {
+    copyVec(src.h, dst.h);
+    copyVec(src.c, dst.c);
+    if (dst.hs.size() != src.hs.size()) dst.hs.resize(src.hs.size());
+    for (size_t i = 0; i < src.hs.size(); ++i) copyVec(src.hs[i], dst.hs[i]);
+    if (dst.cs.size() != src.cs.size()) dst.cs.resize(src.cs.size());
+    for (size_t i = 0; i < src.cs.size(); ++i) copyVec(src.cs[i], dst.cs[i]);
+    copyVec(src.out, dst.out);
+}
+
 struct NwpHandle {
     std::mutex lock;
     swipekb::NwpModel model;
     // Flat contiguous buffer + offsets for folded vocabulary words (~600 KB vs ~2 MB for 50k std::string allocations).
     std::string foldedBuf;
     std::vector<uint32_t> foldedOff;
+    // 27-bucket index by first folded character ('a'..'z' plus non-ASCII/other), preserving ascending token order.
+    std::array<uint32_t, 28> bucketOff{};
+    std::vector<uint32_t> bucketTokens;
+    swipekb::NwpModel::State zeroState;
     swipekb::NwpModel::State state;
+    swipekb::NwpModel::State scratchState;
     std::vector<uint32_t> cachedSeq;
     std::vector<float> logp;
+    std::vector<float> scratchLogp;
     bool logpValid = false;
 
     std::string_view foldedWord(uint32_t idx) const {
@@ -103,20 +132,36 @@ struct NwpHandle {
         foldedOff.reserve(size_t(n) + 1);
         foldedBuf.clear();
         foldedBuf.reserve(size_t(n) * 9);
+        std::array<uint32_t, 27> counts{};
         for (uint32_t i = 0; i < n; ++i) {
-            foldedOff.push_back(static_cast<uint32_t>(foldedBuf.size()));
+            const uint32_t start = static_cast<uint32_t>(foldedBuf.size());
+            foldedOff.push_back(start);
             appendFoldedSpanishUtf8(model.word(i + 3), foldedBuf);
+            std::string_view folded(foldedBuf.data() + start, foldedBuf.size() - start);
+            counts[bucketFor(folded)]++;
         }
         foldedOff.push_back(static_cast<uint32_t>(foldedBuf.size()));
         foldedBuf.shrink_to_fit();
+
+        bucketOff[0] = 0;
+        for (size_t b = 0; b < 27; ++b) bucketOff[b + 1] = bucketOff[b] + counts[b];
+        bucketTokens.resize(n);
+        std::array<uint32_t, 28> cursor = bucketOff;
+        for (uint32_t i = 0; i < n; ++i) {
+            const size_t b = bucketFor(foldedWord(i));
+            bucketTokens[cursor[b]++] = i + 3u;
+        }
+
+        zeroState = model.start();
         state = model.start();
+        scratchState = model.start();
+        scratchLogp.reserve(model.vocabSize());
         cachedSeq.clear();
         logp.clear();
         logpValid = false;
     }
 
-    // Advances or resets the LSTM state incrementally for the context sequence (capped at 20 words).
-    void prepareLocked(const std::vector<std::string> &ctx) {
+    std::vector<uint32_t> buildSeq(const std::vector<std::string> &ctx) const {
         constexpr size_t kMaxCtx = 20;
         size_t offset = ctx.size() > kMaxCtx ? ctx.size() - kMaxCtx : 0;
         std::vector<uint32_t> seq;
@@ -125,10 +170,16 @@ struct NwpHandle {
         for (size_t i = offset; i < ctx.size(); ++i) {
             if (!ctx[i].empty()) seq.push_back(model.token(ctx[i]));
         }
+        return seq;
+    }
+
+    // Advances or resets the LSTM state incrementally for the context sequence (capped at 20 words).
+    void prepareLocked(const std::vector<std::string> &ctx) {
+        auto seq = buildSeq(ctx);
         bool extends = cachedSeq.size() <= seq.size() &&
                        std::equal(cachedSeq.begin(), cachedSeq.end(), seq.begin());
         if (!extends) {
-            state = model.start();
+            copyState(zeroState, state);
             cachedSeq.clear();
             logpValid = false;
         }
@@ -140,6 +191,38 @@ struct NwpHandle {
             model.logProbs(state, logp);
             logpValid = true;
         }
+    }
+
+    // Runs 1-2 word probes (such as spanishSmartSplit) in scratch buffers so the sentence LSTM cache stays intact.
+    const std::vector<float> &prepareForReadLocked(const std::vector<std::string> &ctx) {
+        auto seq = buildSeq(ctx);
+        bool extends = cachedSeq.size() <= seq.size() &&
+                       std::equal(cachedSeq.begin(), cachedSeq.end(), seq.begin());
+        if (extends) {
+            if (cachedSeq.size() != seq.size() || !logpValid) {
+                for (size_t i = cachedSeq.size(); i < seq.size(); ++i) {
+                    model.step(state, seq[i]);
+                }
+                cachedSeq = std::move(seq);
+                model.logProbs(state, logp);
+                logpValid = true;
+            }
+            return logp;
+        }
+        if (seq.size() <= 2 && cachedSeq.size() > 2) {
+            copyState(zeroState, scratchState);
+            for (uint32_t tok : seq) model.step(scratchState, tok);
+            model.logProbs(scratchState, scratchLogp);
+            return scratchLogp;
+        }
+        copyState(zeroState, state);
+        cachedSeq.clear();
+        logpValid = false;
+        for (uint32_t tok : seq) model.step(state, tok);
+        cachedSeq = std::move(seq);
+        model.logProbs(state, logp);
+        logpValid = true;
+        return logp;
     }
 };
 
@@ -241,13 +324,12 @@ Java_ly_anoma_hex_typing_NativeNeuralLm_nativePredict(JNIEnv *env, jclass, jlong
     {
         std::lock_guard<std::mutex> guard(handle->lock);
         if (!handle->model.loaded()) return empty();
-        handle->prepareLocked(ctx);
+        const auto &logp = handle->prepareForReadLocked(ctx);
 
         const uint32_t V = handle->model.vocabSize();
-        const auto &logp = handle->logp;
         const bool checkPrefix = !prefix.empty();
         const bool exactPrefix = checkPrefix && hasNonAscii(prefix);
-        const std::string foldedPrefix = exactPrefix ? std::string() : foldSpanishUtf8(prefix);
+        const std::string foldedPrefix = checkPrefix ? foldSpanishUtf8(prefix) : std::string();
 
         // Min-heap of top k (score, token) pairs.
         std::vector<std::pair<float, uint32_t>> heap;
@@ -256,9 +338,13 @@ Java_ly_anoma_hex_typing_NativeNeuralLm_nativePredict(JNIEnv *env, jclass, jlong
             return a.first > b.first;
         };
 
-        for (uint32_t t = 3; t < V; ++t) {
-            if (heap.size() == k && logp[t] <= heap.front().first) continue;
-            if (checkPrefix) {
+        if (checkPrefix) {
+            const size_t bucket = bucketFor(foldedPrefix);
+            const uint32_t begin = handle->bucketOff[bucket];
+            const uint32_t end = handle->bucketOff[bucket + 1];
+            for (uint32_t idx = begin; idx < end; ++idx) {
+                const uint32_t t = handle->bucketTokens[idx];
+                if (heap.size() == k && logp[t] <= heap.front().first) continue;
                 const std::string_view w = handle->model.word(t);
                 if (w == prefix) continue;
                 if (exactPrefix) {
@@ -266,13 +352,23 @@ Java_ly_anoma_hex_typing_NativeNeuralLm_nativePredict(JNIEnv *env, jclass, jlong
                 } else {
                     if (!startsWith(handle->foldedWord(t - 3), foldedPrefix)) continue;
                 }
+                if (heap.size() == k) {
+                    std::pop_heap(heap.begin(), heap.end(), worse);
+                    heap.pop_back();
+                }
+                heap.emplace_back(logp[t], t);
+                std::push_heap(heap.begin(), heap.end(), worse);
             }
-            if (heap.size() == k) {
-                std::pop_heap(heap.begin(), heap.end(), worse);
-                heap.pop_back();
+        } else {
+            for (uint32_t t = 3; t < V; ++t) {
+                if (heap.size() == k && logp[t] <= heap.front().first) continue;
+                if (heap.size() == k) {
+                    std::pop_heap(heap.begin(), heap.end(), worse);
+                    heap.pop_back();
+                }
+                heap.emplace_back(logp[t], t);
+                std::push_heap(heap.begin(), heap.end(), worse);
             }
-            heap.emplace_back(logp[t], t);
-            std::push_heap(heap.begin(), heap.end(), worse);
         }
         std::sort(heap.begin(), heap.end(), [](const auto &a, const auto &b) {
             return a.first > b.first;
@@ -308,15 +404,62 @@ Java_ly_anoma_hex_typing_NativeNeuralLm_nativeScoreWords(JNIEnv *env, jclass, jl
         auto words = jarrayToStrings(env, candidates);
         std::lock_guard<std::mutex> guard(handle->lock);
         if (handle->model.loaded()) {
-            handle->prepareLocked(ctx);
+            const auto &logp = handle->prepareForReadLocked(ctx);
             for (jsize i = 0; i < n; ++i) {
                 uint32_t tok = handle->model.token(words[size_t(i)]);
-                if (tok >= 3 && tok < handle->logp.size()) {
-                    scores[size_t(i)] = handle->logp[tok];
+                if (tok >= 3 && tok < logp.size()) {
+                    scores[size_t(i)] = logp[tok];
                 }
             }
         }
     }
     env->SetFloatArrayRegion(out, 0, n, scores.data());
+    return out;
+}
+
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_ly_anoma_hex_typing_NativeNeuralLm_nativeScoreReplacements(
+    JNIEnv *env, jclass, jlong handlePtr, jobjectArray contextWords, jobjectArray wordsArr, jstring nextWordStr) {
+    if (!wordsArr) return nullptr;
+    jsize n = env->GetArrayLength(wordsArr);
+    jfloatArray out = env->NewFloatArray(n * 2);
+    if (!out) return nullptr;
+    std::vector<float> scores(size_t(n) * 2, std::numeric_limits<float>::quiet_NaN());
+    if (handlePtr != 0 && n > 0) {
+        auto *handle = reinterpret_cast<NwpHandle *>(handlePtr);
+        auto ctx = jarrayToStrings(env, contextWords);
+        auto words = jarrayToStrings(env, wordsArr);
+        std::string nextWord = jstringToUtf8(env, nextWordStr);
+        std::lock_guard<std::mutex> guard(handle->lock);
+        if (handle->model.loaded()) {
+            handle->prepareLocked(ctx);
+            std::vector<uint32_t> toks(size_t(n), swipekb::NwpModel::kUnk);
+            bool anyCandidateKnown = false;
+            for (jsize i = 0; i < n; ++i) {
+                uint32_t tok = handle->model.token(words[size_t(i)]);
+                toks[size_t(i)] = tok;
+                if (tok >= 3 && tok < handle->logp.size()) {
+                    scores[size_t(i)] = handle->logp[tok];
+                    if (i > 0) anyCandidateKnown = true;
+                }
+            }
+            const uint32_t nextTok = nextWord.empty() ? swipekb::NwpModel::kUnk : handle->model.token(nextWord);
+            const bool literalKnown = toks[0] >= 3 && toks[0] < handle->logp.size();
+            if (literalKnown && nextTok >= 3 && nextTok < handle->model.vocabSize() &&
+                (n == 1 || anyCandidateKnown)) {
+                // Evaluate P(next | ctx, word_i) from the cached ctx snapshot without evicting cachedSeq.
+                for (jsize i = 0; i < n; ++i) {
+                    if (toks[size_t(i)] < 3 || toks[size_t(i)] >= handle->logp.size()) continue;
+                    copyState(handle->state, handle->scratchState);
+                    handle->model.step(handle->scratchState, toks[size_t(i)]);
+                    handle->model.logProbs(handle->scratchState, handle->scratchLogp);
+                    if (nextTok < handle->scratchLogp.size()) {
+                        scores[size_t(n) + size_t(i)] = handle->scratchLogp[nextTok];
+                    }
+                }
+            }
+        }
+    }
+    env->SetFloatArrayRegion(out, 0, n * 2, scores.data());
     return out;
 }
