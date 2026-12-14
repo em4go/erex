@@ -23,9 +23,23 @@ actions at the end. A feature that is off shows its setup screen without that
 header: the setup's own icon, heading, and line name the pane, and its one
 button turns the feature on. Search settings (⌘K or Ctrl+K) lives in the
 sidebar, including during setup. A result names its destination and moves
-focus there without changing a setting. Pane search stays local: Labs and
-Annotations search from the header, while a list with a detail view keeps
-search over the list. Scroll bars rest hidden, whatever the system
+focus there without changing a setting; its row stays shaded for a moment,
+and a draft still saving keeps it from opening. One index
+([`find_popover/catalog.rs`](../src/rune_ui/find_popover/catalog.rs)) serves
+the popover and the sidebar: every row `copy_row` draws needs an entry with
+its title in the interface language, its English source, English keywords
+(former titles included), and the heading the row sits under.
+`scripts/check find_popover` renders every scene and fails when a row has no
+entry or its title or section drifts; a row of a feature that is off says so
+("Meetings is off") and leads to where it turns on. Labs › Inline settings search in
+sidebar (off by default, `labs.sidebar_search`) turns the button into a
+field with no box at rest, as OpenCode's Settings search: typing replaces the
+navigation with results grouped by sidebar item, and labs stop at three before
+"Show all N labs". ⌘F (Ctrl+F) focuses the field, except in Labs, which keeps
+its own search; ⌘K still opens the popover. Results stay after a pick, the first
+Escape clears them, the next leaves the field. Pane search stays local: Labs
+and Annotations search from the header, while a list with a detail view
+keeps search over the list. Scroll bars rest hidden, whatever the system
 preference, and show while a body scrolls or the pointer is over it, so a
 pointer without a wheel still finds a thumb to drag. The Paste Last picker's
 list is the one exception: its scroll bar rests in view when the list
@@ -90,7 +104,7 @@ by a Rune overlay's compositor on every OS, hand-tuned in HUD Lab.
   and startup options with Launch at login. History links back to its
   retention control in General.
 - **Use tone to group rows.** `card_surface` sits on `surface_base` with
-  `border_muted` hairlines, inset between rows. Save elevation for controls
+  `border_muted` hairlines from edge to edge between rows. Save elevation for controls
   and overlays. Labs gives a category the full column, with switches on
   the same right edge and enabled options under their own switch.
 - **Leave room for the words.** A heading with actions takes the height of
@@ -103,7 +117,9 @@ by a Rune overlay's compositor on every OS, hand-tuned in HUD Lab.
   selected page a stronger label and an accent glyph. Labs participates in
   the same arrow navigation as the other panes. Select on press, cancel an
   outgoing recorder or confirmation, and give each scroll body its own key.
-  The update footer reserves a second line for status.
+  What's new follows Labs. A full-width rule separates the two 24 pt
+  footer rows from navigation. Update messages appear above the version
+  and credit so the refresh button stays put without an empty status row.
 
 ## Spatial scale (4 pt base)
 
@@ -127,10 +143,10 @@ uses the search icon's inset (10) for the text inside its selection.
 | `METRICS.header_h` | 56 | Pane header height |
 | `METRICS.row_h_compact` | 28 | Menu row |
 | `METRICS.row_h` | 44 | Minimum for a one-line setting |
-| `METRICS.row_h_described` | 60 | Minimum for a title and description |
+| `METRICS.row_h_described` | 60 | Minimum for a title and description or an agent prompt |
 | `METRICS.copy_tail` | 2 | Extra space below a title and description to centre the visible letters in the row |
 | `METRICS.value_bleed` | 8 | How far the value button extends beyond its chevron's alignment line |
-| `METRICS.item_h` | 52 | Two-line list item or agent prompt |
+| `METRICS.item_h` | 52 | Two-line list item in split panes |
 | `METRICS.icon` / `icon_lead` | 16 / 28 | `p.row_icon` and `lists::lead_mark` centre icons and marks on the first title line |
 | `METRICS.list_w` / `reading_w` | 320 / 320 | Preferred list width and minimum text width in a reading pane |
 | `METRICS.detail_pad` | 24 | From the split rule to the detail text; the far side follows the page edge |
@@ -166,11 +182,11 @@ the inner shape is free and takes its component's own token.
 | Capsule push button, inset 8 | 6 | `radius.md` | `14 - 8` (compile-time assert) |
 | Dot, knob, switch | `h / 2` | pill | |
 
-A prompt is one button. Centre both 20 pt icons on the whole 52 pt row,
-with 16 pt around each icon and 16 pt between the icon and the copy.
-The hover sits 4 pt inside the card, so the heading and install button
-line up with the icons 20 pt in. A translated title can make a row taller;
-both icons stay centred on it.
+Agent prompts have the same icon size, title weight and text column as the
+settings above them. Each is a two-line row. Its hover sits 4 pt inside the
+card and the dividers, so it needs only 12 pt of padding to put both icons
+on the usual 16 pt inset. Centre both icons on the whole prompt, even when
+the title wraps.
 
 ## Typography by role
 
@@ -236,7 +252,7 @@ These live in [`rune_ui/controls.rs`](../src/rune_ui/controls.rs) and
 | Short message under a control | `note` |
 | Wrapped text | Rune's pretty wrapping is on for every window (`rune::text::set_pretty_wrap`, set in `rune_ui::build` and `offscreen::runtime`), so no paragraph ends on a lone short word. Text cut with `max_lines` wraps greedily, so show a description whole where it fits; text that grows while it's read opts out with `wrap_greedy` |
 | Text entry saved when typing pauses | `text_field` |
-| Keyboard highlight in a search popover | `Highlight` |
+| Keyboard highlight in a search popover, and the shade on the row a result opens | `Highlight`, `landing_shade` (through `copy_row`'s `.landing`) |
 | Reading panes (Meetings, History) | `list_detail::body` splits `list_column` and the document with a hairline. Put search over the list, aligned with the detail header. Group labels and row text start under the search icon. `row_end` reserves the width of hover actions that replace the timestamp. The document uses `card_header`, `card_title`, `meta_text`, `ghost_icon`, `card_scroll` and `facts`, or `empty_state` with no selection. |
 | List + detail (Activity, Modes) | `split` with a fixed-width list, `list_row`, `group_label`, `detail_header`, `detail_title`, `section_label`, `fact` |
 | Keyboard-selectable list (sidebar, list + detail, picker languages) | `source_list` around rows made with `list_row` or `source_item` |
@@ -288,6 +304,7 @@ cargo run -- app -- --snap /tmp/hex-modes.png --scene modes
 cargo run -- app -- --snap /tmp/hex-modes-light.png --scene modes --theme light
 cargo run -- app -- --snap /tmp/hex-mac-settings.png --scene mac-settings
 cargo run -- app -- --snap /tmp/hex-find.png --scene mac-settings-search --size 860x560
+cargo run -- app -- --snap /tmp/hex-sidebar-search.png --scene mac-sidebar-search
 # Both themes of several scenes into one folder:
 OUT=/tmp/hex-snaps scripts/snap-set.sh modes mac-settings
 # Goldens (light and dark) and pane behavior:

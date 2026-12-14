@@ -59,7 +59,7 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
     let fold = search_fold();
     let newest = rows.iter().map(|row| row.lab.added()).max().unwrap_or(0);
     let is_new = |row: &Row| newest > 0 && row.lab.added() == newest;
-    let mut content = controls::page("content");
+    let mut content = controls::page(p, "content");
     let browsing = store.tab == Tab::Discover && store.group.is_none() && query.is_empty();
     // A featured lab only appears once.
     let mut featured_labs = Vec::new();
@@ -160,9 +160,8 @@ fn search_fold() -> rune_kit::search::Fold {
 fn matches(row: &Row, query: &str, fold: rune_kit::search::Fold) -> bool {
     let note = row.note.as_deref().unwrap_or("");
     query.is_empty()
-        || [row.title, row.about.as_ref(), note, group::name(row.group)]
-            .iter()
-            .any(|copy| fold.contains(copy, query))
+        || super::super::find_popover::matches_lab(super::SearchEntry::from(row), query)
+        || fold.contains(note, query)
 }
 
 /// A heading over its cards, as far apart as a settings section's label
