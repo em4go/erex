@@ -1,0 +1,711 @@
+diff -ruN a/src/arch/cohere_v2/cohere_v2.h b/src/arch/cohere_v2/cohere_v2.h
+--- a/src/arch/cohere_v2/cohere_v2.h	2026-12-15 08:50:47.230577180 +0000
++++ b/src/arch/cohere_v2/cohere_v2.h	2026-12-15 08:50:57.077070278 +0000
+@@ -57,7 +57,8 @@
+     ggml_tensor *         cross_v = nullptr;
+     ggml_type             type    = GGML_TYPE_F32;
+     int                   n_ctx   = 0;
+-    int                   T       = 0;
++    int                   T       = 0;      // current encoder-frame count
++    int                   T_cap   = 0;      // allocated encoder-frame capacity (>= T)
+ 
+     bool init(ggml_backend_t backend, const HParams & hp, int n_ctx, int T, ggml_type type);
+     void free();
+@@ -107,9 +108,12 @@
+     // Erex: persistent CPU threadpool reused across encoder and per-token decoder graphs, paused when idle.
+     struct ggml_threadpool *              tp         = nullptr;
+     int                                   tp_threads = 0;
++    // Erex: capacity of the reusable no-alloc graph context (reset with ggml_reset per graph).
++    size_t                                compute_ctx_bytes = 0;
+ 
+     CohereV2Session() = default;
+     ~CohereV2Session() override;
++    void on_scratch_released() noexcept override;
+ };
+ 
+ }  // namespace transcribe::cohere_v2
+diff -ruN a/src/arch/cohere_v2/decoder.cpp b/src/arch/cohere_v2/decoder.cpp
+--- a/src/arch/cohere_v2/decoder.cpp	2026-12-15 08:50:47.230708520 +0000
++++ b/src/arch/cohere_v2/decoder.cpp	2026-12-15 08:17:18.576264658 +0000
+@@ -19,6 +19,15 @@
+ namespace transcribe::cohere_v2 {
+ 
+ bool KvCache::init(ggml_backend_t backend, const HParams & hp, int n_ctx_, int T_, ggml_type type_) {
++    // Erex: keep the allocation across clips / long-form chunks. The self-attention writes positions
++    // 0..n_past before reading them and masks the future; the cross-attention rewrites every valid
++    // frame before reading it. Changing T within the allocated capacity therefore needs neither a
++    // reallocation nor a clear of the whole cache. The capacity is sized for the largest chunk the
++    // model's own chunker can produce, so typical dictations stay on the same buffer.
++    if (buffer != nullptr && n_ctx == n_ctx_ && type == type_ && T_ <= T_cap) {
++        T = T_;
++        return true;
++    }
+     free();
+     ggml_init_params ip{};
+     ip.mem_size   = 8 * ggml_tensor_overhead() + 256;
+@@ -30,10 +39,16 @@
+     }
+     const int64_t hd = hp.dec_head_dim;
+     const int64_t L  = hp.dec_n_layers;
++    // Largest valid encoder-frame count the chunker can emit for one piece.
++    int max_samples = hp.chunk_max_audio_clip_s > 0.0f && hp.fe_sample_rate > 0
++        ? static_cast<int>(std::ceil(static_cast<double>(hp.chunk_max_audio_clip_s) *
++                                     static_cast<double>(hp.fe_sample_rate))) : T_;
++    int max_T = subsample_length(max_samples / hp.fe_hop_length, hp) + 4;
++    if (max_T < T_) max_T = T_;
+     self_k           = ggml_new_tensor_4d(ctx, type_, hd, n_ctx_, hp.dec_n_kv_heads, L);
+     self_v           = ggml_new_tensor_4d(ctx, type_, n_ctx_, hd, hp.dec_n_kv_heads, L);
+-    cross_k          = ggml_new_tensor_4d(ctx, type_, hd, T_, hp.dec_n_heads, L);
+-    cross_v          = ggml_new_tensor_4d(ctx, type_, T_, hd, hp.dec_n_heads, L);
++    cross_k          = ggml_new_tensor_4d(ctx, type_, hd, max_T, hp.dec_n_heads, L);
++    cross_v          = ggml_new_tensor_4d(ctx, type_, max_T, hd, hp.dec_n_heads, L);
+     ggml_set_name(self_k, "dec.cache.self_k");
+     ggml_set_name(self_v, "dec.cache.self_v");
+     ggml_set_name(cross_k, "dec.cache.cross_k");
+@@ -47,6 +62,7 @@
+     ggml_backend_buffer_clear(buffer, 0);
+     n_ctx = n_ctx_;
+     T     = T_;
++    T_cap = max_T;
+     type  = type_;
+     return true;
+ }
+@@ -61,7 +77,7 @@
+         ctx = nullptr;
+     }
+     self_k = self_v = cross_k = cross_v = nullptr;
+-    n_ctx = T = 0;
++    n_ctx = T = T_cap = 0;
+ }
+ 
+ namespace {
+@@ -123,7 +139,7 @@
+     const float eps      = hp.dec_rms_eps;
+     const float kq_scale = static_cast<float>(std::pow(static_cast<double>(hd), -0.5));
+ 
+-    dg.graph = ggml_new_graph_custom(ctx, 16384, false);
++    dg.graph = ggml_new_graph_custom(ctx, 4096, false);
+ 
+     auto keep = [&](ggml_tensor * t, const std::string & name) {
+         transcribe::debug::mark_tensor_for_dump(t);
+diff -ruN a/src/arch/cohere_v2/encoder.cpp b/src/arch/cohere_v2/encoder.cpp
+--- a/src/arch/cohere_v2/encoder.cpp	2026-12-15 08:50:47.230796443 +0000
++++ b/src/arch/cohere_v2/encoder.cpp	2026-12-15 08:17:18.576761953 +0000
+@@ -209,7 +209,7 @@
+     const int nh    = hp.enc_n_heads;
+     const int hd    = hp.enc_head_dim;
+ 
+-    eg.graph = ggml_new_graph_custom(ctx, 32768, false);
++    eg.graph = ggml_new_graph_custom(ctx, 8192, false);
+ 
+     eg.mel_in = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, T_mel, hp.n_mels);
+     ggml_set_name(eg.mel_in, "enc.mel.in");
+diff -ruN a/src/arch/cohere_v2/model.cpp b/src/arch/cohere_v2/model.cpp
+--- a/src/arch/cohere_v2/model.cpp	2026-12-15 08:50:47.230920363 +0000
++++ b/src/arch/cohere_v2/model.cpp	2026-12-15 08:50:57.077346417 +0000
+@@ -90,6 +90,7 @@
+ typedef void (*pfn_cohere_tp_free)(ggml_threadpool_t);
+ typedef void (*pfn_cohere_tp_pause)(ggml_threadpool_t);
+ typedef void (*pfn_cohere_set_tp)(ggml_backend_t, ggml_threadpool_t);
++typedef void (*pfn_cohere_set_abort)(ggml_backend_t, ggml_abort_callback, void *);
+ 
+ void * cohere_cpu_proc(ggml_backend_t backend, const char * name) {
+     ggml_backend_dev_t dev = backend != nullptr ? ggml_backend_get_device(backend) : nullptr;
+@@ -110,6 +111,59 @@
+     }
+ }
+ 
++bool cohere_abort_callback(void * data) {
++    auto * s = static_cast<CohereV2Session *>(data);
++    return s != nullptr && s->poll_abort();
++}
++
++// transcribe.h allows one compute at a time across all sessions of a model, so a callback on the
++// model's shared backend is safe.
++bool cohere_arm_abort(CohereV2Session * s) {
++    if (s == nullptr || s->model == nullptr) {
++        return false;
++    }
++    auto * m = static_cast<CohereV2Model *>(s->model);
++    if (m->plan.primary_kind != transcribe::BackendKind::Cpu || m->plan.primary == nullptr) {
++        return false;
++    }
++    auto set_fn = reinterpret_cast<pfn_cohere_set_abort>(
++        cohere_cpu_proc(m->plan.primary, "ggml_backend_set_abort_callback"));
++    if (set_fn == nullptr) {
++        return false;
++    }
++    set_fn(m->plan.primary, cohere_abort_callback, s);
++    return true;
++}
++
++void cohere_disarm_abort(CohereV2Session * s) {
++    if (s == nullptr || s->model == nullptr) {
++        return;
++    }
++    auto * m = static_cast<CohereV2Model *>(s->model);
++    if (m->plan.primary_kind != transcribe::BackendKind::Cpu || m->plan.primary == nullptr) {
++        return;
++    }
++    auto set_fn = reinterpret_cast<pfn_cohere_set_abort>(
++        cohere_cpu_proc(m->plan.primary, "ggml_backend_set_abort_callback"));
++    if (set_fn != nullptr) {
++        set_fn(m->plan.primary, nullptr, nullptr);
++    }
++}
++
++struct CohereAbortGuard {
++    CohereV2Session * s;
++    bool              armed;
++    explicit CohereAbortGuard(CohereV2Session * session) : s(session), armed(cohere_arm_abort(session)) {}
++    ~CohereAbortGuard() {
++        if (armed) {
++            cohere_disarm_abort(s);
++        }
++        cohere_pause_threadpool(s);
++    }
++    CohereAbortGuard(const CohereAbortGuard &)             = delete;
++    CohereAbortGuard & operator=(const CohereAbortGuard &) = delete;
++};
++
+ void cohere_free_threadpool(CohereV2Session * s) {
+     if (s == nullptr || s->tp == nullptr) {
+         return;
+@@ -137,6 +191,10 @@
+     caches.clear();  // frees the KV buffers before the base frees sched / compute_ctx
+ }
+ 
++void CohereV2Session::on_scratch_released() noexcept {
++    compute_ctx_bytes = 0;
++}
++
+ namespace {
+ 
+ constexpr const char * kTag = "cohere_v2";
+@@ -492,8 +550,8 @@
+     }
+     m->backend         = ggml_backend_name(m->plan.primary);
+     m->primary_backend = m->plan.primary;
+-    if (const auto st =
+-            load_common::load_weights(loader.path(), gguf_data, m->ctx_meta, m->plan, params, kTag, m->weight_storage);
++    if (const auto st = load_common::load_weights_packed(loader.path(), gguf_data, m->ctx_meta, m->plan, params, kTag,
++                                                         m->weight_storage);
+         st != TRANSCRIBE_OK) {
+         gguf_free(gguf_data);
+         return st;
+@@ -645,23 +703,38 @@
+     return m->plan.primary_kind == transcribe::BackendKind::Cpu;
+ }
+ 
+-transcribe_status new_compute_ctx(CohereV2Session * s, size_t n_tensors, size_t graph_size) {
++// Build graphs inside one reusable no-alloc context: ggml_reset keeps the allocated metadata arena
++// instead of malloc/freeing it for every encoder pass, cross-KV pass and decoded token.
++transcribe_status prepare_compute_ctx(CohereV2Session * s, size_t n_tensors, size_t graph_size) {
++    const size_t bytes = n_tensors * ggml_tensor_overhead() + ggml_graph_overhead_custom(graph_size, false) + 4096;
+     if (s->compute_ctx != nullptr) {
++        if (s->compute_ctx_bytes >= bytes) {
++            ggml_reset(s->compute_ctx);
++            return TRANSCRIBE_OK;
++        }
+         ggml_free(s->compute_ctx);
+         s->compute_ctx = nullptr;
++        s->compute_ctx_bytes = 0;
+     }
+     ggml_init_params ip{};
+-    ip.mem_size    = n_tensors * ggml_tensor_overhead() + ggml_graph_overhead_custom(graph_size, false) + 4096;
++    ip.mem_size    = bytes;
+     ip.mem_buffer  = nullptr;
+     ip.no_alloc    = true;
+     s->compute_ctx = ggml_init(ip);
+-    return s->compute_ctx != nullptr ? TRANSCRIBE_OK : TRANSCRIBE_ERR_OOM;
++    if (s->compute_ctx == nullptr) {
++        return TRANSCRIBE_ERR_OOM;
++    }
++    s->compute_ctx_bytes = bytes;
++    return TRANSCRIBE_OK;
+ }
+ 
+ transcribe_status ensure_sched(CohereV2Session * s, CohereV2Model * m) {
+     if (s->sched == nullptr) {
++        // The scheduler's graph_size sizes its bookkeeping tables (hash set, backend ids, split context
++        // buffer), not the compute graph: 8192 is well above the encoder/decoder node counts and cuts
++        // the scheduler's zeroed arrays by 4x (about 24 MiB RSS).
+         s->sched = ggml_backend_sched_new(m->plan.scheduler_list.data(), nullptr,
+-                                          static_cast<int>(m->plan.scheduler_list.size()), 32768, false, true);
++                                          static_cast<int>(m->plan.scheduler_list.size()), 8192, false, true);
+         if (s->sched == nullptr) {
+             log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: ggml_backend_sched_new failed", kTag);
+             return TRANSCRIBE_ERR_BACKEND;
+@@ -698,6 +771,9 @@
+     }
+     fill();
+     if (const ggml_status gs = ggml_backend_sched_graph_compute(s->sched, g); gs != GGML_STATUS_SUCCESS) {
++        if (gs == GGML_STATUS_ABORTED || s->was_aborted) {
++            return TRANSCRIBE_ERR_ABORTED;
++        }
+         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: %s compute failed (%d)", kTag, what, static_cast<int>(gs));
+         return TRANSCRIBE_ERR_BACKEND;
+     }
+@@ -793,7 +869,10 @@
+                                          shape, 2, kTag);
+     }
+ 
+-    if (const auto st = new_compute_ctx(s, 65536, 32768); st != TRANSCRIBE_OK) {
++    if (s->poll_abort()) {
++        return TRANSCRIBE_ERR_ABORTED;
++    }
++    if (const auto st = prepare_compute_ctx(s, 32768, 8192); st != TRANSCRIBE_OK) {
+         return st;
+     }
+     EncoderConfig cfg;
+@@ -828,6 +907,9 @@
+     }
+     std::vector<float> cos_tab, sin_tab;
+     const bool         dump_rope = !opt.long_form && opt.dump >= DumpLevel::Full;
++    if (s->poll_abort()) {
++        return TRANSCRIBE_ERR_ABORTED;
++    }
+     const int64_t      t_enc0    = ggml_time_us();
+     if (const auto st = alloc_and_compute(
+             s, eg.graph,
+@@ -902,10 +984,9 @@
+     if (!c) {
+         c = std::make_unique<KvCache>();
+     }
+-    if (c->buffer == nullptr || c->n_ctx != n_ctx || c->T != T || c->type != type) {
+-        if (!c->init(m->plan.primary, m->hparams, n_ctx, T, type)) {
+-            return nullptr;
+-        }
++    // init() keeps the allocation when only T changes within its capacity (see KvCache::init).
++    if (!c->init(m->plan.primary, m->hparams, n_ctx, T, type)) {
++        return nullptr;
+     }
+     return c.get();
+ }
+@@ -943,8 +1024,11 @@
+         }
+         streams[b].cache  = c;
+         streams[b].n_past = 0;
++        if (s->poll_abort()) {
++            return TRANSCRIBE_ERR_ABORTED;
++        }
+         // Cross K/V from the enc_dec projection of the valid frames.
+-        if (const auto st = new_compute_ctx(s, 4096, 1024); st != TRANSCRIBE_OK) {
++        if (const auto st = prepare_compute_ctx(s, 4096, 1024); st != TRANSCRIBE_OK) {
+             return st;
+         }
+         CrossKvGraph cg = build_cross_kv_graph(s->compute_ctx, m->weights, hp, *c);
+@@ -971,12 +1055,15 @@
+     // ---- prefill (step 0) ----
+     std::vector<int32_t> next(B, 0);
+     {
++        if (s->poll_abort()) {
++            return TRANSCRIBE_ERR_ABORTED;
++        }
+         DecodeOptions opt;
+         opt.n_tok         = P;
+         opt.force_vec_dot = force_for(P, B);
+         opt.dumps_decoder = single && !req.long_form && req.dump >= DumpLevel::Decoder;
+         opt.dumps_full    = single && !req.long_form && req.dump >= DumpLevel::Full;
+-        if (const auto st = new_compute_ctx(s, 65536, 16384); st != TRANSCRIBE_OK) {
++        if (const auto st = prepare_compute_ctx(s, 8192, 4096); st != TRANSCRIBE_OK) {
+             return st;
+         }
+         DecodeGraph          dg = build_decode_graph(s->compute_ctx, m->weights, hp, streams, opt);
+@@ -1059,7 +1146,7 @@
+                 opt.static_kv     = req.cap;
+                 opt.static_window = win;
+                 sg_window         = win;
+-                if (const auto st = new_compute_ctx(s, 65536, 16384); st != TRANSCRIBE_OK) {
++                if (const auto st = prepare_compute_ctx(s, 8192, 4096); st != TRANSCRIBE_OK) {
+                     return st;
+                 }
+                 sg        = build_decode_graph(s->compute_ctx, m->weights, hp, act, opt);
+@@ -1086,14 +1173,14 @@
+                 for (auto & ws : worst) {
+                     ws.n_past = req.cap - 2;
+                 }
+-                if (new_compute_ctx(s, 65536, 16384) == TRANSCRIBE_OK) {
++                if (prepare_compute_ctx(s, 8192, 4096) == TRANSCRIBE_OK) {
+                     DecodeGraph wg = build_decode_graph(s->compute_ctx, m->weights, hp, worst, opt);
+                     ggml_backend_sched_reset(s->sched);
+                     ggml_backend_sched_reserve(s->sched, wg.graph);
+                 }
+                 reserved = true;
+             }
+-            if (const auto st = new_compute_ctx(s, 65536, 16384); st != TRANSCRIBE_OK) {
++            if (const auto st = prepare_compute_ctx(s, 8192, 4096); st != TRANSCRIBE_OK) {
+                 return st;
+             }
+             dg = build_decode_graph(s->compute_ctx, m->weights, hp, act, opt);
+@@ -1148,7 +1235,7 @@
+             };
+             DecodeOptions opt;
+             opt.n_tok = static_cast<int>(seq.size());
+-            if (new_compute_ctx(s, 65536, 16384) == TRANSCRIBE_OK) {
++            if (prepare_compute_ctx(s, 8192, 4096) == TRANSCRIBE_OK) {
+                 DecodeGraph dg = build_decode_graph(s->compute_ctx, m->weights, hp, one, opt);
+                 if (alloc_and_compute(
+                         s, dg.graph, [&]() { fill_decode_inputs(dg, hp, one, opt.n_tok, seq); }, "teacher-forced") ==
+@@ -1434,10 +1521,7 @@
+         return st;
+     }
+     s->clear_result();
+-    struct PauseGuard {
+-        CohereV2Session * s;
+-        ~PauseGuard() { cohere_pause_threadpool(s); }
+-    } pause_guard{ s };
++    CohereAbortGuard abort_guard{ s };
+     return transcribe_one(s, m, pcm, static_cast<size_t>(n_samples), rc, /*allow_dumps=*/true);
+ }
+ 
+@@ -1467,6 +1551,7 @@
+     if (const auto st = make_run_config(s, m, params, rc); st != TRANSCRIBE_OK) {
+         return st;
+     }
++    CohereAbortGuard abort_guard{ s };
+     const HParams & hp = m->hparams;
+     ChunkerParams   cp;
+     cp.sample_rate      = hp.fe_sample_rate;
+diff -ruN a/src/transcribe-load-common.cpp b/src/transcribe-load-common.cpp
+--- a/src/transcribe-load-common.cpp	2026-12-15 08:50:47.231108764 +0000
++++ b/src/transcribe-load-common.cpp	2026-12-15 08:50:57.077635180 +0000
+@@ -7,6 +7,7 @@
+ 
+ #include "ggml-alloc.h"
+ #include "ggml-backend.h"
++#include "ggml-cpu.h"
+ #include "ggml.h"
+ #include "gguf.h"
+ // Under GGML_BACKEND_DL the Metal symbols live in a loadable module and are
+@@ -496,6 +497,8 @@
+     mapped_buffer_ = nullptr;
+     safe_buffer_free(copy_buffer_);
+     copy_buffer_ = nullptr;
++    safe_buffer_free(extra_buffer_);
++    extra_buffer_ = nullptr;
+     file_.reset();
+ }
+ 
+@@ -541,18 +544,138 @@
+     size_t n_misaligned = 0;  // file offset not aligned for the device
+ };
+ 
++// Optional CPU weight packing: CPU_REPACK (interleaved Q8_0 blocks, same numeric values).
++// Only 2-D Q8_0 tensors used as MUL_MAT weights are packed; token embeddings stay native
++// because GET_ROWS needs the original layout. KleidiAI is not used: its Q8_0 repack collapses
++// block scales into one symmetric per-row scale, which is lossy for these weights.
++enum class CpuPackKind { None, Repack };
++
++typedef ggml_backend_buffer_type_t * (*extra_bufts_fn_t)(ggml_backend_dev_t);
++
++ggml_backend_buffer_type_t find_cpu_extra_buft(ggml_backend_dev_t dev, const char * name) {
++    if (dev == nullptr || name == nullptr) {
++        return nullptr;
++    }
++    ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
++    if (reg == nullptr) {
++        return nullptr;
++    }
++    auto fn = reinterpret_cast<extra_bufts_fn_t>(ggml_backend_reg_get_proc_address(reg, "ggml_backend_dev_get_extra_bufts"));
++    if (fn == nullptr) {
++        return nullptr;
++    }
++    ggml_backend_buffer_type_t * bufts = fn(dev);
++    if (bufts == nullptr) {
++        return nullptr;
++    }
++    for (; *bufts != nullptr; ++bufts) {
++        const char * n = ggml_backend_buft_name(*bufts);
++        if (n != nullptr && std::strcmp(n, name) == 0) {
++            return *bufts;
++        }
++    }
++    return nullptr;
++}
++
++CpuPackKind select_cpu_pack(const BackendPlan & plan, ggml_backend_dev_t dev, ggml_backend_buffer_type_t & buft) {
++    buft = nullptr;
++    if (plan.primary_kind != BackendKind::Cpu || dev == nullptr) {
++        return CpuPackKind::None;
++    }
++    const char * env = std::getenv("TRANSCRIBE_CPU_PACK");
++    const std::string mode = env != nullptr && env[0] != '\0' ? env : "auto";
++    if (mode == "none") {
++        return CpuPackKind::None;
++    }
++    if (mode == "repack") {
++        if (ggml_backend_buffer_type_t found = find_cpu_extra_buft(dev, "CPU_REPACK"); found != nullptr) {
++            buft = found;
++            return CpuPackKind::Repack;
++        }
++        log_msg(TRANSCRIBE_LOG_LEVEL_WARN, "cpu pack: CPU_REPACK buffer type not available; keeping native weights");
++        return CpuPackKind::None;
++    }
++    if (mode != "auto") {
++        log_msg(TRANSCRIBE_LOG_LEVEL_WARN, "cpu pack: unknown mode '%s'; keeping native weights", mode.c_str());
++        return CpuPackKind::None;
++    }
++    // Auto/default: on dotprod builds use the bit-preserving Q8_0 layout repack. Baseline
++    // armv8-a keeps mmap.
++    if (!ggml_cpu_has_dotprod()) {
++        return CpuPackKind::None;
++    }
++    if (ggml_backend_buffer_type_t found = find_cpu_extra_buft(dev, "CPU_REPACK"); found != nullptr) {
++        buft = found;
++        return CpuPackKind::Repack;
++    }
++    return CpuPackKind::None;
++}
++
++bool pack_eligible(const ggml_tensor * t, CpuPackKind kind, ggml_backend_buffer_type_t buft) {
++    if (kind == CpuPackKind::None || t == nullptr || buft == nullptr) {
++        return false;
++    }
++    if (t->type != GGML_TYPE_Q8_0 || ggml_n_dims(t) != 2 || t->ne[0] <= 0 || t->ne[1] <= 0 ||
++        !ggml_is_contiguous(t) || (t->ne[1] % 4) != 0 || (t->ne[0] % 32) != 0) {
++        return false;
++    }
++    const char * name = ggml_get_name(t);
++    if (name != nullptr && (std::strstr(name, "embed") != nullptr || std::strstr(name, "token") != nullptr)) {
++        return false;
++    }
++    // ggml_repack_get_optimal_repack_type only has Q8_0 layouts on ARM NEON.
++    return ggml_cpu_has_neon() != 0;
++}
++
++// Allocate packed tensors in one extra buffer so the file streamer can repack each whole tensor.
++transcribe_status allocate_packed_weights(ggml_context *                  ctx_meta,
++                                          const char *                    error_tag,
++                                          CpuPackKind                     kind,
++                                          ggml_backend_buffer_type_t      buft,
++                                          ggml_backend_buffer_t &         out_buffer) {
++    out_buffer = nullptr;
++    if (kind == CpuPackKind::None || buft == nullptr) {
++        return TRANSCRIBE_OK;
++    }
++    std::vector<ggml_tensor *> packed;
++    for (ggml_tensor * t = ggml_get_first_tensor(ctx_meta); t != nullptr; t = ggml_get_next_tensor(ctx_meta, t)) {
++        if (t->data == nullptr && t->view_src == nullptr && pack_eligible(t, kind, buft)) {
++            packed.push_back(t);
++        }
++    }
++    if (packed.empty()) {
++        return TRANSCRIBE_OK;
++    }
++    ggml_backend_buffer_t buffer = ggml_backend_buft_alloc_buffer_n(buft, packed.data(), static_cast<int>(packed.size()));
++    if (buffer == nullptr) {
++        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: packed weight buffer allocation failed", error_tag);
++        return TRANSCRIBE_ERR_OOM;
++    }
++    ggml_backend_buffer_set_usage(buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++    size_t bytes = 0;
++    for (ggml_tensor * t : packed) {
++        bytes += ggml_nbytes(t);
++    }
++    log_msg(TRANSCRIBE_LOG_LEVEL_INFO, "%s: packed %zu Q8_0 tensors (%.1f MiB) into %s", error_tag, packed.size(),
++            static_cast<double>(bytes) / k_mib, ggml_backend_buft_name(buft));
++    out_buffer = buffer;
++    return TRANSCRIBE_OK;
++}
++
+ // Map every tensor of ctx_meta whose file bytes are usable as-is. When nothing
+ // can be mapped, `file` and `out_buffer` are left empty, `why` says why, and
+ // the result is still TRANSCRIBE_OK: the caller copies everything instead.
+-transcribe_status map_weights(const std::string &     path,
+-                              const gguf_context *    gguf_data,
+-                              ggml_context *          ctx_meta,
+-                              ggml_backend_dev_t      dev,
+-                              const char *            error_tag,
+-                              MappedFile &            file,
+-                              ggml_backend_buffer_t & out_buffer,
+-                              MapCounts &             counts,
+-                              std::string &           why) {
++transcribe_status map_weights(const std::string &              path,
++                              const gguf_context *             gguf_data,
++                              ggml_context *                   ctx_meta,
++                              ggml_backend_dev_t               dev,
++                              const char *                     error_tag,
++                              CpuPackKind                      pack_kind,
++                              ggml_backend_buffer_type_t       pack_buft,
++                              MappedFile &                     file,
++                              ggml_backend_buffer_t &          out_buffer,
++                              MapCounts &                      counts,
++                              std::string &                    why) {
+     if (!file.open(path, &why)) {
+         log_msg(TRANSCRIBE_LOG_LEVEL_WARN, "%s: cannot memory-map %s (%s); copying weights instead", error_tag,
+                 path.c_str(), why.c_str());
+@@ -576,6 +699,9 @@
+             if (t->data != nullptr || t->buffer != nullptr || t->view_src != nullptr) {
+                 continue;  // already has storage
+             }
++            if (pack_eligible(t, pack_kind, pack_buft)) {
++                continue;  // allocate in the packed CPU buffer instead
++            }
+             const int64_t idx = gguf_find_tensor(gguf_data, ggml_get_name(t));
+             if (idx < 0) {
+                 continue;  // stream_tensor_data reports it
+@@ -682,12 +808,19 @@
+                                    const BackendPlan &                  plan,
+                                    const transcribe_model_load_params * params,
+                                    const char *                         error_tag,
+-                                   WeightStorage &                      out) {
++                                   WeightStorage &                      out,
++                                   bool                                 allow_pack) {
+     if (plan.primary == nullptr || gguf_data == nullptr || ctx_meta == nullptr) {
+         return TRANSCRIBE_ERR_INVALID_ARG;
+     }
+     ggml_backend_dev_t dev = ggml_backend_get_device(plan.primary);
+ 
++    CpuPackKind               pack_kind = CpuPackKind::None;
++    ggml_backend_buffer_type_t pack_buft = nullptr;
++    if (allow_pack) {
++        pack_kind = select_cpu_pack(plan, dev, pack_buft);
++    }
++
+     std::string why;
+     MapCounts   counts;
+     if (!mmap_allowed(params)) {
+@@ -696,12 +829,17 @@
+         why = "memory mapping unsupported on this platform";
+     } else if (!device_can_map(plan, dev)) {
+         why = "device keeps weights in its own memory";
+-    } else if (const transcribe_status st =
+-                   map_weights(path, gguf_data, ctx_meta, dev, error_tag, out.file_, out.mapped_buffer_, counts, why);
++    } else if (const transcribe_status st = map_weights(path, gguf_data, ctx_meta, dev, error_tag, pack_kind, pack_buft,
++                                                        out.file_, out.mapped_buffer_, counts, why);
+                st != TRANSCRIBE_OK) {
+         return st;
+     }
+ 
++    if (const transcribe_status st = allocate_packed_weights(ctx_meta, error_tag, pack_kind, pack_buft, out.extra_buffer_);
++        st != TRANSCRIBE_OK) {
++        return st;
++    }
++
+     if (const transcribe_status st = allocate_copied_weights(ctx_meta, plan, error_tag, out); st != TRANSCRIBE_OK) {
+         return st;
+     }
+@@ -744,7 +882,21 @@
+                                const transcribe_model_load_params * params,
+                                const char *                         error_tag,
+                                WeightStorage &                      out) {
+-    if (const transcribe_status st = allocate_weights(path, gguf_data, ctx_meta, plan, params, error_tag, out);
++    if (const transcribe_status st = allocate_weights(path, gguf_data, ctx_meta, plan, params, error_tag, out, false);
++        st != TRANSCRIBE_OK) {
++        return st;
++    }
++    return stream_tensor_data(path, gguf_data, ctx_meta, error_tag, &out);
++}
++
++transcribe_status load_weights_packed(const std::string &                  path,
++                                      const gguf_context *                 gguf_data,
++                                      ggml_context *                       ctx_meta,
++                                      const BackendPlan &                  plan,
++                                      const transcribe_model_load_params * params,
++                                      const char *                         error_tag,
++                                      WeightStorage &                      out) {
++    if (const transcribe_status st = allocate_weights(path, gguf_data, ctx_meta, plan, params, error_tag, out, true);
+         st != TRANSCRIBE_OK) {
+         return st;
+     }
+@@ -799,9 +951,12 @@
+         // Host buffers (the CPU) take the file bytes directly: no staging
+         // copy. Everything else (Metal, Vulkan, CUDA, ...) is uploaded in
+         // chunks through ggml_backend_tensor_set, which needs a buffer type
+-        // that accepts partial writes: every default one does (ggml's CPU
+-        // repack buffers would not, and assert).
+-        if (t->buffer != nullptr && ggml_backend_buffer_is_host(t->buffer)) {
++        // that accepts partial writes: every default one does. Packed CPU
++        // buffers (CPU_REPACK) repack the whole tensor in one set_tensor call,
++        // so read the complete tensor before uploading it.
++        const char * bname = t->buffer != nullptr ? ggml_backend_buffer_name(t->buffer) : nullptr;
++        const bool packed_cpu = bname != nullptr && std::strcmp(bname, "CPU_REPACK") == 0;
++        if (t->buffer != nullptr && ggml_backend_buffer_is_host(t->buffer) && !packed_cpu) {
+             fin.read(static_cast<char *>(t->data), static_cast<std::streamsize>(nbytes));
+             if (!fin) {
+                 log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: short read for tensor \"%s\" (%zu bytes)", error_tag, t->name,
+@@ -810,6 +965,19 @@
+             }
+             continue;
+         }
++        if (packed_cpu) {
++            if (staging.size() < nbytes) {
++                staging.resize(nbytes);
++            }
++            fin.read(reinterpret_cast<char *>(staging.data()), static_cast<std::streamsize>(nbytes));
++            if (!fin) {
++                log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: short read for tensor \"%s\" (%zu bytes)", error_tag, t->name,
++                        nbytes);
++                return TRANSCRIBE_ERR_GGUF;
++            }
++            ggml_backend_tensor_set(t, staging.data(), 0, nbytes);
++            continue;
++        }
+ 
+         const size_t chunk = std::min(nbytes, k_stage_chunk);
+         if (staging.size() < chunk) {
+diff -ruN a/src/transcribe-load-common.h b/src/transcribe-load-common.h
+--- a/src/transcribe-load-common.h	2026-12-15 08:50:47.231247249 +0000
++++ b/src/transcribe-load-common.h	2026-12-15 08:50:57.077758010 +0000
+@@ -107,9 +107,9 @@
+     WeightStorage(WeightStorage &&)                  = delete;
+     WeightStorage & operator=(WeightStorage &&)      = delete;
+ 
+-    // Free both buffers, then unmap. Call it where the family used to free
+-    // its weight buffer (before the plan's backends); the destructor calls it
+-    // again harmlessly.
++    // Free the mapped, copy and packed buffers, then unmap. Call it where the family used to
++    // free its weight buffer (before the plan's backends); the destructor calls it again
++    // harmlessly.
+     void reset() noexcept;
+ 
+     // True when `t`'s data lives in the file mapping.
+@@ -122,7 +122,8 @@
+                                               const BackendPlan &                  plan,
+                                               const transcribe_model_load_params * params,
+                                               const char *                         error_tag,
+-                                              WeightStorage &                      out);
++                                              WeightStorage &                      out,
++                                              bool                                 allow_pack);
+     friend transcribe_status allocate_copied_weights(ggml_context *      ctx_meta,
+                                                      const BackendPlan & plan,
+                                                      const char *        error_tag,
+@@ -131,6 +132,7 @@
+     MappedFile            file_;
+     ggml_backend_buffer_t mapped_buffer_ = nullptr;
+     ggml_backend_buffer_t copy_buffer_   = nullptr;
++    ggml_backend_buffer_t extra_buffer_  = nullptr;  // repacked CPU weights (CPU_REPACK)
+ };
+ 
+ // Whether a load may memory-map weights: false when params->no_mmap is set
+@@ -164,7 +166,8 @@
+                                    const BackendPlan &                  plan,
+                                    const transcribe_model_load_params * params,
+                                    const char *                         error_tag,
+-                                   WeightStorage &                      out);
++                                   WeightStorage &                      out,
++                                   bool                                 allow_pack = false);
+ 
+ // Allocate every still-unallocated tensor in `ctx_meta` in an ordinary
+ // buffer on plan.primary (no mapping). For loaders whose weights are not
+@@ -210,6 +213,19 @@
+                                const char *                         error_tag,
+                                WeightStorage &                      out);
+ 
++// Same as load_weights, but on an eligible CPU primary additionally packs 2-D Q8_0 matmul
++// weights into a CPU rolling/repacked buffer (CPU_REPACK, selected by TRANSCRIBE_CPU_PACK=repack|none|auto;
++// default auto, repack on CPUs with dotprod). Other tensors stay memory-mapped/copied exactly as
++// load_weights does. Used by Cohere v2. Packing changes only where/how the matmul reads the
++// same quantized weights.
++transcribe_status load_weights_packed(const std::string &                  path,
++                                      const gguf_context *                 gguf_data,
++                                      ggml_context *                       ctx_meta,
++                                      const BackendPlan &                  plan,
++                                      const transcribe_model_load_params * params,
++                                      const char *                         error_tag,
++                                      WeightStorage &                      out);
++
+ // A single F16 → F32 promotion target: `dst_slot` is a pointer into a
+ // family weights struct (e.g. &block.conv_pw1_w) that currently holds
+ // the F16 source tensor and will be repointed to the F32 replacement.
