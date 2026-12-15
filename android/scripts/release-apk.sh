@@ -213,7 +213,7 @@ else
 APK for Android 12 or later, ARM64.
 
 - Package: dev.em4go.erex. Installs beside the official Hex app.
-- Signature: debug.
+- Signature: Erex upload key (certificate SHA-256 ${signer:-unknown}).
 - Faro NWP ES model included.
 
 ## Changes
