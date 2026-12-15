@@ -96,12 +96,13 @@ internal class EmojiSearch private constructor(private val emoji: List<String>, 
         }
 
         private val marks = Regex("\\p{Mn}+")
+        private val separators = Regex("[^\\p{L}\\p{N}']+")
 
         /** Folded words, as the iPhone's EmojiText.words: accents dropped, lowercased, curly apostrophes straightened,
          * split on anything but letters, digits and apostrophes, an apostrophe's tail dropped ("that's" → "that"). */
         fun words(text: String): List<String> =
             marks.replace(Normalizer.normalize(text.replace('\u2019', '\''), Normalizer.Form.NFD), "").lowercase()
-                .split(Regex("[^\\p{L}\\p{N}']+"))
+                .split(separators)
                 .mapNotNull { part -> part.substringBefore('\'').takeIf { it.isNotEmpty() } }
     }
 }

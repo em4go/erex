@@ -9,6 +9,9 @@ import java.text.Normalizer
 import java.util.Locale
 import java.util.concurrent.Executors
 
+private val SPACES = Regex("""\s+""")
+private val MARKS = Regex("""\p{M}+""")
+
 /** Labs › Keyboard › Contact names: reads contact display names locally into memory only when enabled
  * and READ_CONTACTS permission is granted. Never written to disk, logs, or shared anywhere. */
 internal object ContactNames {
@@ -115,7 +118,7 @@ internal object OwnProfile {
     /** A profile name worth offering whole: trimmed, one space between words, letters in it, and never an
      * email address standing in for a name. */
     fun cleanName(raw: String?): String? {
-        val cleaned = raw?.trim()?.replace(Regex("""\s+"""), " ") ?: return null
+        val cleaned = raw?.trim()?.replace(SPACES, " ") ?: return null
         if (cleaned.isEmpty() || cleaned.length > 80 || '@' in cleaned || cleaned.none { it.isLetter() }) return null
         return cleaned
     }
@@ -139,7 +142,7 @@ internal object OwnProfile {
     fun nextPart(parts: List<String>, before: String): String? {
         if (parts.isEmpty()) return null
         if (before.isNotBlank() && !before.last().isWhitespace()) return null
-        val typed = before.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }
+        val typed = before.trim().split(SPACES).filter { it.isNotEmpty() }
         if (typed.size >= parts.size) return null
         for (i in typed.indices) {
             if (fold(typed[i]) != fold(parts[i])) return null
@@ -149,7 +152,7 @@ internal object OwnProfile {
 
     private fun fold(text: String): String =
         Normalizer.normalize(text.lowercase(Locale.ROOT), Normalizer.Form.NFD)
-            .replace(Regex("""\p{M}+"""), "")
+            .replace(MARKS, "")
 
     /** Profile addresses worth offering: whole addresses only ([RememberedEmails]), deduplicated, cap 5. */
     fun cleanEmails(raw: Sequence<String?>): List<String> {

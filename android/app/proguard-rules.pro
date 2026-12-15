@@ -1,8 +1,11 @@
-# libhexspeech and libhexenglish resolve these classes and methods by their JNI names.
+# libhexspeech, libhexenglish and libhexnwp resolve these classes and methods by their JNI names.
 -keep class ly.anoma.hex.speech.Whisper {
     native <methods>;
 }
 -keep class ly.anoma.hex.speech.Parakeet {
+    native <methods>;
+}
+-keep class ly.anoma.hex.typing.NativeNeuralLm {
     native <methods>;
 }
 

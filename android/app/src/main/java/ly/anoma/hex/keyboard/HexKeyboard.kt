@@ -1093,10 +1093,12 @@ class HexKeyboard : InputMethodService() {
             view?.trimMemory(releaseHiddenViews = level >= TRIM_MEMORY_UI_HIDDEN && !viewing)
             engine.trimMemory(evictInactive = level >= TRIM_MEMORY_RUNNING_LOW)
         }
-        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+        // UI_HIDDEN (20) and BACKGROUND (40) are lifecycle states, not memory pressure: don't drop the speech model
+        // each time the keyboard hides; it still frees after KEEP_MS in Whisper.kt or under real pressure.
+        if ((level in TRIM_MEMORY_RUNNING_LOW..TRIM_MEMORY_RUNNING_CRITICAL) || level >= TRIM_MEMORY_MODERATE) {
             SpeechModel.releaseSoon()
-            ClipboardHistory.trimMemory()
         }
+        if (level >= TRIM_MEMORY_RUNNING_LOW) ClipboardHistory.trimMemory()
         // Only unload Faro NWP under severe memory pressure or deep background (never on routine UI_HIDDEN=20).
         if (level == TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_MODERATE) {
             NeuralLmStore.unloadAll()

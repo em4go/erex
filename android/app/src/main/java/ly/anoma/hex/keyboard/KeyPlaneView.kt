@@ -39,6 +39,7 @@ import ly.anoma.hex.usage.Usage
 import ly.anoma.hex.usage.encodeSwipePath
 import ly.anoma.hex.useInter
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /** The keys: three rows from the page's layout, then ?123, comma, space, period and enter. Every
  * point of the area types a key (KeyRowLayout); the bottom row stays mounted across page changes.
@@ -104,6 +105,8 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
      * never resizes the keyboard. */
     val menuHeight get() = upperHeight(current) + rowHeight + bottomExtra + reach
     private val letters = LinkedHashMap<Char, KeyCap>()
+    /** Reused by [likelier] so a key press doesn't allocate a HashMap for the few neighbours inside reach. */
+    private val nearTouches = HashMap<Char, Double>(32)
     private var grid: KeyGrid? = null
     private var pendingAccents: Runnable? = null
     private val rows = LinearLayout(context)
@@ -1401,14 +1404,18 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     /** The letter a touch types: its own key's, or a neighbour's the word list makes likelier when the
      * touch is within TypingWord.REACH dp of that neighbour's touch area (never from a key's centre). */
     private fun likelier(c: Char, text: String, touch: KeyPoint): String {
-        val near = HashMap<Char, Double>()
+        val near = nearTouches
+        near.clear()
+        val upper = text.single().isUpperCase()
+        val reach = TypingWord.REACH * density
+        val reach2 = reach * reach
         for ((other, cap) in letters) {
             if (other == c) continue
             val row = cap.parent as View
             val dx = maxOf(cap.left - touch.x, 0.0, touch.x - cap.right)
             val dy = maxOf(row.top - touch.y, 0.0, touch.y - row.bottom)
-            val dp = Math.hypot(dx, dy) / density
-            if (dp < TypingWord.REACH) near[if (text.single().isUpperCase()) LetterCase.upper(other, current?.letterLayout) else other] = dp
+            val d2 = dx * dx + dy * dy
+            if (d2 < reach2) near[if (upper) LetterCase.upper(other, current?.letterLayout) else other] = sqrt(d2) / density
         }
         if (near.isEmpty()) return text
         return ime.engine.likelierLetter(text.single(), near, letters.keys).toString()

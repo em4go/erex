@@ -26,6 +26,13 @@
     <application android:label="@string/app_name" android:icon="@mipmap/ic_launcher"
         android:theme="@style/HexApp" android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules" android:usesCleartextTraffic="false" android:supportsRtl="true">
+        <!-- Skip AndroidX Startup's initializers: EmojiCompat is configured manually with LOAD_STRATEGY_MANUAL off
+             the main thread by EmojiSupport, and ProcessLifecycleOwner is unused. -->
+        <provider android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup" tools:node="merge">
+            <meta-data android:name="androidx.emoji2.text.EmojiCompatInitializer" tools:node="remove" />
+            <meta-data android:name="androidx.lifecycle.ProcessLifecycleInitializer" tools:node="remove" />
+        </provider>
         <activity android:name=".MainActivity" android:exported="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

@@ -56,6 +56,7 @@ internal class SpeechMenu(context: Context, private val ime: HexKeyboard,
     fun trimMemory() = clipboard.clearThumbs()
     fun clipboardPage(direct: Boolean) {
         this.direct = direct; clipboard.holding = null; clipboard.clearing = false; show(Page.Clipboard)
+        scrollTo(0, 0)
     }
 
     private fun show(next: Page) {

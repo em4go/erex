@@ -100,18 +100,31 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard, val 
         params.height = keys.menuHeight
         menu.layoutParams = params
     }
-    fun openMenu() {
-        if (compact || strip.recording) return
+    /** Shows the menu shell without a page; false when the keys cannot be replaced. */
+    private fun showMenu(): Boolean {
+        if (compact || strip.recording) return false
         closeEmoji()
         resizeMenu()
         keys.visibility = GONE; menu.visibility = VISIBLE
-        strip.choosing = true; strip.menuOpened(); menu.home(); strip.update()
+        strip.choosing = true; strip.menuOpened()
+        return true
     }
-    fun openLanguageMenu() { openMenu(); menu.language() }
+    fun openMenu() {
+        if (!showMenu()) return
+        menu.home(); strip.update()
+    }
+    fun openLanguageMenu() {
+        if (!showMenu()) return
+        strip.update(); menu.language()
+    }
     /** The strip's Clipboard tool: the menu's Clipboard page, which going back closes. */
-    fun openClipboard() { openMenu(); if (menu.visibility == VISIBLE) menu.clipboardPage(direct = true) }
+    fun openClipboard() {
+        if (!showMenu()) return
+        strip.update(); menu.clipboardPage(direct = true)
+    }
     fun openAccents(accents: List<String>, from: View) {
-        openMenu(); if (menu.visibility != VISIBLE) return
+        if (!showMenu()) return
+        strip.update()
         heldAt = IntArray(2).also(from::getLocationInWindow).let { intArrayOf(it[0] + from.width / 2, it[1] + from.height / 2) }
         menu.accents(accents) { accent -> closeMenu(); ime.engine.type(accent) }
     }
