@@ -13,8 +13,8 @@ Replace Parakeet Ultra only if Cohere:
 3. keeps its p95 decode time per second at most 80 % of Parakeet's, and
 4. peaks below 900 MB of native RSS.
 
-Whisper small is not a candidate; it is the fallback for Norwegian, Russian and translation, and
-the baseline.
+Whisper small is not a candidate; it is the fallback for Norwegian, Russian, Hungarian, Swedish,
+Turkish and translation, and the baseline.
 
 ## Device and state
 
@@ -116,7 +116,7 @@ inside foreign names. Whisper small made 21 edits, e.g. "habladuría" → "habla
 
 All four conditions hold: equal WER, 41 % less paired time (limit 25 %), p95 at 57 % of
 Parakeet's (limit 80 %), and 602 MB of RSS (limit 900 MB). **Switched to Cohere Nano** for the lab,
-with Whisper kept for Norwegian, Russian and translation, and the English 110M lab untouched.
+with Whisper kept for Norwegian, Russian, Hungarian, Swedish, Turkish and translation, and the English 110M lab untouched.
 
 ## Limits
 

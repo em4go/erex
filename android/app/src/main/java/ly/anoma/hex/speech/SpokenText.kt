@@ -1,11 +1,23 @@
 package ly.anoma.hex.speech
 
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import ly.anoma.hex.typing.SpanishQuestionMarks
 
 /** iOS's DictationPipeline and TranscriptFormatter: string rules and Labs › Learn from my fixes' local word
  * pairs, no remote rewriting. */
 internal object SpokenText {
+    private val spaces = Regex("[ \\t]+")
+    private val fillersByPattern = ConcurrentHashMap<String, Regex>()
+    private val beforePunctuation = Regex("\\s+([,.;:!?])(?!-?[()])")
+    private val leadingPunctuation = Regex("^[,;:]+\\s*")
+    private fun pronounI(from: String) = Regex("(?<![\\p{L}\\p{N}@.'’])$from(?=(?:['’](?:m|ll|ve|d))?(?![\\p{L}\\p{N}@'’]|\\.\\p{L}))")
+    private val lowerI = pronounI("i")
+    private val upperI = pronounI("I")
+    private val newParagraph = Regex("(?i)\\bnew paragraph\\b[,.]?\\s*")
+    private val newLine = Regex("(?i)\\bnew line\\b[,.]?\\s*")
+    private val bullet = Regex("(?i)(?:^|\\s+)(?:bullet point|next bullet|bullet)\\b[:,-]?\\s*")
+
     /** Custom vocabulary's Word replacements, Labs › Learn from my fixes' fixes (a Word replacement wins over a fix
      * for the same heard words), custom vocabulary, spoken symbols and counts, cleanup, the style,
      * the vocabulary's spellings again (a style can capitalize "iPhone"), then Lowercase, the same wherever Hex
@@ -79,15 +91,16 @@ internal object SpokenText {
 
     private fun stripFillers(text: String, fillers: String?): String {
         if (fillers == null) return collapse(text)
-        return collapse(text.replace(Regex("(?iu)(?:^|(?<=[\\s,]))(?:$fillers)(?=[\\s,.!?]|$),?\\s*"), " "))
+        val pattern = fillersByPattern.getOrPut(fillers) { Regex("(?iu)(?:^|(?<=[\\s,]))(?:$fillers)(?=[\\s,.!?]|$),?\\s*") }
+        return collapse(text.replace(pattern, " "))
     }
 
     private fun collapse(text: String) =
-        text.split('\n').joinToString("\n") { it.replace(Regex("[ \\t]+"), " ").trim(' ', '\t') }.trim()
+        text.split('\n').joinToString("\n") { it.replace(spaces, " ").trim(' ', '\t') }.trim()
 
     private fun fixSpacing(text: String) = text
-        .replace(Regex("\\s+([,.;:!?])(?!-?[()])"), "$1")
-        .replace(Regex("^[,;:]+\\s*"), "").trim()
+        .replace(beforePunctuation, "$1")
+        .replace(leadingPunctuation, "").trim()
 
     // Polished
 
@@ -179,7 +192,11 @@ internal object SpokenText {
     /** The English pronoun "I" (alone or in "I'm", "I'll", "I've", "I'd"); never "i.e." or an address. */
     private fun recasingI(text: String, from: String, to: String): String {
         if (from !in text) return text
-        return text.replace(Regex("(?<![\\p{L}\\p{N}@.'’])$from(?=(?:['’](?:m|ll|ve|d))?(?![\\p{L}\\p{N}@'’]|\\.\\p{L}))"), to)
+        return when (from) {
+            "i" -> lowerI.replace(text, to)
+            "I" -> upperI.replace(text, to)
+            else -> text.replace(pronounI(from), to)
+        }
     }
 
     private fun capitalizeSentenceStarts(text: String, language: String?): String {
@@ -287,9 +304,9 @@ internal object SpokenText {
 
     private fun notes(text: String, english: Boolean, language: String?): String {
         if (text.isEmpty()) return ""
-        val working = text.replace(Regex("(?i)\\bnew paragraph\\b[,.]?\\s*"), "\n\n")
-            .replace(Regex("(?i)\\bnew line\\b[,.]?\\s*"), "\n")
-            .replace(Regex("(?i)(?:^|\\s+)(?:bullet point|next bullet|bullet)\\b[:,-]?\\s*"), "\n- ")
+        val working = newParagraph.replace(text, "\n\n")
+            .let { newLine.replace(it, "\n") }
+            .let { bullet.replace(it, "\n- ") }
         var lines = working.split('\n')
         if (lines.size == 1) {
             val line = fixSpacing(collapse(lines[0]))

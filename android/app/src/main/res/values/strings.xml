@@ -169,7 +169,7 @@
     <!-- Dictation › Speech model, while Faster English dictation is on and downloaded. -->
     <string name="fast_english_in_use">English uses faster dictation (Labs).</string>
     <string name="parakeet_ultra">Cohere Nano (Q8)</string>
-    <string name="parakeet_ultra_detail">Multilingual speech model (Cohere Transcribe 2 Nano Q8_0) after a one-time %1$d MB download. Covers all languages except Norwegian and Russian; translation stays on Whisper.</string>
+    <string name="parakeet_ultra_detail">Multilingual speech model (Cohere Transcribe 2 Nano Q8_0) after a one-time %1$d MB download. Covers English, Spanish, German, French, Italian, Dutch, Portuguese and Polish; other languages and translation stay on Whisper.</string>
     <string name="parakeet_ultra_in_use">Supported languages use Cohere Nano (Labs).</string>
     <!-- On mobile data or a metered Wi-Fi, as model_waiting_wifi: the download waits for Wi-Fi unless the person taps
          model_use_mobile_data, whether a tap or Labs › Pick the English model for this phone asked for it. -->

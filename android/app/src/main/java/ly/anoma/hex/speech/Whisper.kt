@@ -127,7 +127,9 @@ internal object SpeechModel {
      * replace them, whether it loaded a model itself, the model that wrote the text, the threads it ran on and the language
      * Labs › Automatic listens for the language chose. Only [decode] writes it; the speed test's [measure] never does. */
     class Spent(val job: Long, val startedAt: Long, val endedAt: Long, val cpuMs: Long, val timings: LongArray?, val loaded: Boolean,
-                val ran: RanOn = RanOn.Standard, val threads: Int = 0, val choice: LanguageChoice? = null)
+                val ran: RanOn = RanOn.Standard, val threads: Int = 0, val choice: LanguageChoice? = null,
+                /** Actual decode compute time (ms) of this segment or of all segments of the dictation. */
+                val decodeMs: Long = (endedAt - startedAt) / 1_000_000)
     @Volatile private var spent: Spent? = null
     fun spent(job: Long) = spent?.takeIf { it.job == job }
     private fun cpuMs() = runCatching { android.os.Process.getElapsedCpuTime() }.getOrDefault(-1L)
@@ -209,7 +211,9 @@ internal object SpeechModel {
     private fun decodeUltra(pcm: ShortArray, count: Int, spoken: DictationLanguage, vocabulary: List<String>,
                             language: String?, job: Long): EnglishResult {
         decodeStarts()
-        return Parakeet.decode(parakeet, pcm, count, vocabulary.takeIf { it.isNotEmpty() }?.toTypedArray(), language, false, job)
+        // Cohere ignores recognition hints and does not echo a prompt (it takes none), so don't copy the vocabulary
+        // across JNI or run PromptEcho on its text. SpokenNumbers still uses the terms for spoken numbers.
+        return Parakeet.decode(parakeet, pcm, count, null, language, false, job)
             ?.decodeToString()?.substringBefore('\n')?.let { text ->
                 if (spoken != DictationLanguage.English) text else try {
                     SpokenNumbers.digits(text, vocabulary)
@@ -217,7 +221,7 @@ internal object SpeechModel {
                     Log.w("HexSpeech", "numbers as digits skipped: ${e.javaClass.simpleName}")
                     text
                 }
-            }?.let { PromptEcho.drop(it, vocabulary) }?.trim()
+            }?.trim()
             ?.let(EnglishResult::Text) ?: EnglishResult.Failed
     }
 
@@ -340,13 +344,17 @@ internal object SpeechModel {
     private fun unload() { if (handle != 0L) Whisper.free(handle); handle = 0L; loaded = null }
 
     /** Opens the requested transcribe.cpp model ([Engine.English] or [Engine.Ultra]), freeing any other loaded;
-     * null when ready, else why it can't run. Its file is hashed once per process ([ModelStore.verified]). */
+     * null when ready, else why it can't run. Its file is checked by SHA-256 ([ModelStore.verified]); a marker with its
+     * length and mtime lets later processes skip hashing it again. */
     private fun openParakeet(app: Context, kind: Engine): EnglishResult.Unavailable? {
         if (parakeet != 0L && parakeetKind == kind) return null
         val store = if (kind == Engine.Ultra) ModelStore.ultra else ModelStore.english
-        val file = store.verified(app) ?: return EnglishResult.Unavailable(Unready.NoFile)
+        if (store.installed(app) == null) return EnglishResult.Unavailable(Unready.NoFile)
         val minMem = if (kind == Engine.Ultra) SHORT_OF_MEMORY_ULTRA else SHORT_OF_MEMORY
+        // Check memory before hashing a model file that wouldn't be loaded anyway (the marker makes this cheap after
+        // the first check, but a fresh or changed file is 135–528 MB).
         if (shortOfMemory(app, minMem)) return EnglishResult.Unavailable(Unready.LowMemory)
+        val file = store.verified(app) ?: return EnglishResult.Unavailable(Unready.NoFile)
         unload(); freeParakeet()
         val loadedSession = try {
             Parakeet.load(file.absolutePath, threads, poolMask)

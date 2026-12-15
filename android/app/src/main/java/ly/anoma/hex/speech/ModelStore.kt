@@ -41,7 +41,7 @@ internal interface OfflineScreen
  * SHA-256 ([small] from setup or Dictation settings, [english] from Labs or, with Labs › Pick the English model for this
  * phone, when Hex is opened). The keyboard never calls it. A wifiFirst download (both models, whoever asked) waits for
  * an unmetered network ([State.WaitingForWifi]) unless the person chooses mobile data. */
-internal class ModelStore private constructor(private val name: String, private val size: Long, private val hash: String,
+internal class ModelStore internal constructor(private val name: String, private val size: Long, private val hash: String,
                                               private val url: String, private val extension: String,
                                               internal val wifiFirst: Boolean = false) {
     companion object {
@@ -92,6 +92,9 @@ internal class ModelStore private constructor(private val name: String, private 
     private var transferring = -1
     /** The installed file's name, after its SHA-256. */
     internal val fileName get() = "$name-$hash.$extension"
+    private fun marker(file: File) = File(file.parentFile, "${file.name}.verified")
+    private fun markerText(length: Long, modified: Long) = "$length:$modified:$hash"
+    private fun markerText(file: File) = markerText(file.length(), file.lastModified())
     private fun path(context: Context) = File(context.noBackupFilesDir, fileName)
     private fun part(context: Context) = partIn(context.noBackupFilesDir)
     private fun partIn(dir: File) = File(dir, "$name-$hash.part")
@@ -99,20 +102,44 @@ internal class ModelStore private constructor(private val name: String, private 
     internal fun installedIn(dir: File) = File(dir, fileName).takeIf { it.isFile && it.length() == size }
     /** The download's size, said before it starts. */
     val megabytes get() = ((size + 500_000) / 1_000_000).toInt()
-    /** The file checked against its SHA-256 in this process, so it is hashed once, not at every load. */
+    /** The file already verified in this process, so it is checked once, not at every load. */
     @Volatile private var checked: File? = null
 
-    /** [installed], once its contents match the pinned SHA-256 (hashed the first time in each process, on the caller's
-     * thread). A file that doesn't is deleted, so its row offers the download again. */
+    /** [installed], once its contents match the pinned SHA-256. A successful verification leaves a marker beside the
+     * file with its length, mtime and pinned hash so a new process doesn't read and hash 190–528 MB on its first
+     * dictation; a different length or mtime fails the marker and the file is hashed again. A file that doesn't
+     * match is deleted, so its row offers the download again. */
     fun verified(context: Context) = verifiedIn(context.noBackupFilesDir)
     internal fun verifiedIn(dir: File): File? {
         val file = installedIn(dir) ?: return null
         if (checked == file) return file
+        val mine = generation
+        val length = file.length()
+        val modified = file.lastModified()
+        val expected = markerText(length, modified)
+        if (runCatching { marker(file).isFile && marker(file).readText() == expected }.getOrDefault(false)) {
+            checked = file
+            return file
+        }
         val digest = MessageDigest.getInstance("SHA-256")
         val ok = runCatching { file.inputStream().use { input -> pump(input) { buffer, count -> digest.update(buffer, 0, count) } } }.isSuccess &&
             digest.digest().joinToString("") { "%02x".format(it) } == hash
-        if (ok) { checked = file; return file }
-        synchronized(this) { file.delete(); if (!running) progress.value = State.Available }
+        synchronized(this) {
+            // A delete or replacement while hashing must not delete or vouch for the new file.
+            if (mine != generation) return null
+            if (ok) {
+                if (file.length() == length && file.lastModified() == modified) {
+                    checked = file
+                    runCatching { marker(file).writeText(expected) }
+                    return file
+                }
+                return null
+            }
+            if (file.length() == length && file.lastModified() == modified) {
+                file.delete(); marker(file).delete()
+                if (!running) progress.value = State.Available
+            }
+        }
         return null
     }
 
@@ -129,7 +156,7 @@ internal class ModelStore private constructor(private val name: String, private 
         running = false
         waiting = false
         checked = null
-        File(dir, fileName).delete(); partIn(dir).delete()
+        File(dir, fileName).delete(); marker(File(dir, fileName)).delete(); partIn(dir).delete()
         progress.value = State.Available
     }
     /** Whether a transfer of the current generation runs. */
@@ -287,7 +314,10 @@ internal class ModelStore private constructor(private val name: String, private 
         if (digest.digest().joinToString("") { "%02x".format(it) } != hash) { owned(mine) { part.delete() }; return false }
         synchronized(this) {
             if (generation != mine) throw Deleted()
-            Files.move(part.toPath(), path(app).toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            val installed = path(app)
+            Files.move(part.toPath(), installed.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            runCatching { marker(installed).writeText(markerText(installed)) }
+            checked = installed
             forgetMobileData(app)
         }
         return true

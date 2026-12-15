@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /** Fase 2 close-out: desktop prompt_echo.rs ported to plain text for the long-form Whisper path (no native
- * retry there) and the Parakeet/Cohere vocabulary paths. */
+ * retry there) and the Parakeet English vocabulary path. */
 class PromptEchoTest {
     @Test fun aWholeTranscriptThatIsThePromptIsDropped() {
         assertEquals("", PromptEcho.drop("GitHub, Claude, Kubernetes", listOf("GitHub", "Claude", "Kubernetes")))

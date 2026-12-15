@@ -147,7 +147,7 @@
     <string name="fast_english_no_space">No hay espacio suficiente</string>
     <string name="fast_english_in_use">El inglés usa el dictado más rápido (Labs).</string>
     <string name="parakeet_ultra">Cohere Nano (Q8)</string>
-    <string name="parakeet_ultra_detail">Modelo de voz multilingüe (Cohere Transcribe 2 Nano Q8_0) tras una descarga única de %1$d MB. Cubre todos los idiomas excepto el noruego y el ruso; la traducción sigue con Whisper.</string>
+    <string name="parakeet_ultra_detail">Modelo de voz multilingüe (Cohere Transcribe 2 Nano Q8_0) tras una descarga única de %1$d MB. Cubre inglés, español, alemán, francés, italiano, neerlandés, portugués y polaco; los demás idiomas y la traducción siguen con Whisper.</string>
     <string name="parakeet_ultra_in_use">Los idiomas compatibles usan Cohere Nano (Labs).</string>
     <string name="fast_english_waiting_wifi">%1$d MB. Se inicia solo con Wi-Fi.</string>
     <string name="fast_english_chosen">El inglés usa el dictado más rápido, elegido para este teléfono.</string>

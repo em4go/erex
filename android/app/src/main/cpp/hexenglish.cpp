@@ -20,7 +20,7 @@
 
 // The dictation the person discarded (✕, or Home's Cancel), by MicCapture's job number, as in hexspeech.cpp.
 // transcribe.cpp asks before each stretch of speech it decodes, so a discarded dictation ends there.
-static std::atomic<jlong> abandoned{0};
+static std::atomic<jlong> abandoned{-1};
 // Why the last load failed (transcribe_status), so the app can tell running out of memory from an unusable file.
 static std::atomic<int> failure{TRANSCRIBE_OK};
 
@@ -145,7 +145,7 @@ Java_ly_anoma_hex_speech_Parakeet_free(JNIEnv *, jobject, jlong handle) {
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_ly_anoma_hex_speech_Parakeet_abort(JNIEnv *, jobject, jlong job) { abandoned.store(job); }
+Java_ly_anoma_hex_speech_Parakeet_abort(JNIEnv *, jobject, jlong job) { if (job != 0) abandoned.store(job); }
 
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_ly_anoma_hex_speech_Parakeet_decode(JNIEnv *env, jobject, jlong handle, jshortArray samples, jint count,
@@ -188,7 +188,10 @@ Java_ly_anoma_hex_speech_Parakeet_decode(JNIEnv *env, jobject, jlong handle, jsh
         transcribe_session *s;
         ~AbortGuard() { transcribe_set_abort_callback(s, nullptr, nullptr); }
     } clear_abort{session};
-    transcribe_set_abort_callback(session, [](void *mine) { return abandoned.load() == *static_cast<const jlong *>(mine); }, &job);
+    transcribe_set_abort_callback(session, [](void *mine) {
+        const jlong job = *static_cast<const jlong *>(mine);
+        return job != 0 && abandoned.load() == job;
+    }, &job);
     jlong mask = 0;
     {
         std::lock_guard<std::mutex> hold(masks_lock);
@@ -207,11 +210,17 @@ Java_ly_anoma_hex_speech_Parakeet_decode(JNIEnv *env, jobject, jlong handle, jsh
 #ifndef NDEBUG
     // As hexspeech.cpp's line: the engine and outcome only, never audio or words.
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+    const char *outcome = status == TRANSCRIBE_OK ? "complete"
+        : status == TRANSCRIBE_ERR_ABORTED ? "abandoned"
+        : (status == TRANSCRIBE_ERR_OUTPUT_TRUNCATED || status == TRANSCRIBE_ERR_OUTPUT_REPETITION) ? "partial"
+        : "failed";
     __android_log_print(ANDROID_LOG_DEBUG, "HexSpeech", "english %s in %lld ms, %d samples, %d terms",
-                        status == TRANSCRIBE_OK ? "complete" : status == TRANSCRIBE_ERR_ABORTED ? "abandoned" : "failed",
-                        static_cast<long long>(ms), count, static_cast<int>(words.size()));
+                        outcome, static_cast<long long>(ms), count, static_cast<int>(words.size()));
 #endif
-    if (status != TRANSCRIBE_OK) return nullptr;
+    // A truncated or repetition-stopped decode keeps the text it wrote in transcribe.cpp; use that partial text
+    // instead of failing back to the slower model (as desktop's salvage_recoverable_outcome does).
+    if (status != TRANSCRIBE_OK && status != TRANSCRIBE_ERR_OUTPUT_TRUNCATED && status != TRANSCRIBE_ERR_OUTPUT_REPETITION)
+        return nullptr;
     const char *text = transcribe_full_text(session);
     if (!text) return nullptr;
     // The text on the first line, then one "start\tend\tword" line (milliseconds) per word.

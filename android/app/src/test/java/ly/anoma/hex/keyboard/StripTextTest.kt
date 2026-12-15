@@ -295,6 +295,12 @@ class StripTextTest {
         assertEquals("4 threads started for every graph", threadWords(longArrayOf(0, 0, 0, 0, 0, 0, 4, -1)))
         assertEquals("4 threads", threadWords(longArrayOf(0, 0, 0, 0, 0, 0, 4)))
     }
+    @Test fun aDictationReportsItsSummedDecodeTime() {
+        val t = DictationTimes(DictationPlace.Keyboard, 12_000, 11_500, ModelAtTick.Loaded, 0, true, 400, 1_000, 6_200,
+            6_300, 2_000, null, RanOn.Ultra, 2, decodeWallMs = 1_200)
+        assertTrue(lastDictationLines(t).contains("after ✓: recording stopped 400 ms, decode started 1000 ms, decode finished 6200 ms"))
+        assertTrue(lastDictationLines(t).contains("decode 1200 ms"))
+    }
     @Test fun diagnosticsSayWhereTheModelWasAtTheTick() {
         assertEquals(ModelAtTick.Loaded, modelAtTick(tick = 100, prepared = 50, prepareLoaded = false, decodeLoaded = false))
         assertEquals(ModelAtTick.LoadedWhileSpeaking, modelAtTick(tick = 100, prepared = 50, prepareLoaded = true, decodeLoaded = false))

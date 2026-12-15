@@ -50,11 +50,14 @@ internal enum class DictationLanguage(val code: String, val label: String, val l
     Polish("pl", "Polski", null), Russian("ru", "Русский", Spoken.Russian), Hungarian("hu", "Magyar", Spoken.Hungarian),
     Swedish("sv", "Svenska", Spoken.Swedish), Turkish("tr", "Türkçe", Spoken.Turkish);
 
-    /** Cohere Transcribe 2.0 Nano covers 14 languages: every Hex Android language but Norwegian and Russian. (The lab's
-     * identifiers keep the old "Parakeet Ultra" names so saved settings load.) */
-    val supportedByParakeetUltra get() = this != Norwegian && this != Russian
+    /** Cohere Transcribe 2.0 Nano covers 14 languages, of which Hex Android dictates these eight: English, Spanish,
+     * German, French, Italian, Dutch, Portuguese and Polish. Norwegian, Russian, Hungarian, Swedish and Turkish stay
+     * on Whisper (and translation always does). (The lab's identifiers keep the old "Parakeet Ultra" names so saved
+     * settings load.) */
+    val supportedByParakeetUltra get() = code in ULTRA_LANGUAGES
 
     companion object {
+        private val ULTRA_LANGUAGES = setOf("en", "es", "de", "fr", "it", "nl", "pt", "pl")
         fun matching(code: String?): DictationLanguage? = when (code) {
             "no", "nb", "nn" -> Norwegian
             else -> entries.firstOrNull { it.code == code }

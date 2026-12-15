@@ -152,7 +152,7 @@
     <string name="fast_english_no_space">存储空间不足</string>
     <string name="fast_english_in_use">英语使用更快的听写（实验室）。</string>
     <string name="parakeet_ultra">Cohere Nano (Q8)</string>
-    <string name="parakeet_ultra_detail">一次性下载 %1$d MB 后使用多语言语音模型（Cohere Transcribe 2 Nano Q8_0）。支持除挪威语和俄语外的所有语言；翻译仍使用 Whisper。</string>
+    <string name="parakeet_ultra_detail">一次性下载 %1$d MB 后使用多语言语音模型（Cohere Transcribe 2 Nano Q8_0）。支持英语、西班牙语、德语、法语、意大利语、荷兰语、葡萄牙语和波兰语；其他语言和翻译仍使用 Whisper。</string>
     <string name="parakeet_ultra_in_use">支持的语言使用 Cohere Nano（实验室）。</string>
     <string name="fast_english_waiting_wifi">%1$d MB，连上 Wi-Fi 后自动开始下载。</string>
     <string name="fast_english_chosen">英语使用更快的听写，已为这台手机选定。</string>

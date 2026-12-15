@@ -105,19 +105,24 @@ class FastEnglishRoutingTest {
         SpeechOptions(Style.Polished, spoken, clean = false, translate = translate, vocabulary = vocabulary, fastEnglish = fastEnglish,
             parakeetUltra = parakeetUltra, candidates = candidates)
 
-    @Test fun parakeetUltraRoutesSupportedLanguagesAndFallsBackForNorwegianRussianAndTranslation() {
-        for (language in DictationLanguage.entries - DictationLanguage.Norwegian - DictationLanguage.Russian)
-            assertEquals(language.name, Engine.Ultra, engineFor(options(spoken = language, fastEnglish = false, parakeetUltra = true)))
-        assertEquals(Engine.Standard, engineFor(options(spoken = DictationLanguage.Norwegian, fastEnglish = false, parakeetUltra = true)))
-        assertEquals(Engine.Standard, engineFor(options(spoken = DictationLanguage.Russian, fastEnglish = false, parakeetUltra = true)))
+    @Test fun parakeetUltraRoutesSupportedLanguagesAndFallsBackForUnsupportedOnesAndTranslation() {
+        val supported = setOf(DictationLanguage.English, DictationLanguage.Spanish, DictationLanguage.German,
+            DictationLanguage.French, DictationLanguage.Italian, DictationLanguage.Dutch,
+            DictationLanguage.Portuguese, DictationLanguage.Polish)
+        for (language in DictationLanguage.entries) {
+            val expected = if (language in supported) Engine.Ultra else Engine.Standard
+            assertEquals(language.name, expected, engineFor(options(spoken = language, fastEnglish = false, parakeetUltra = true)))
+        }
         assertEquals(Engine.Standard, engineFor(options(spoken = DictationLanguage.Spanish, fastEnglish = false, parakeetUltra = true, translate = true)))
-        // Multi-language Automatic: uses Ultra when all candidates are supported, Standard if Norwegian or Russian is included.
+        // Multi-language Automatic: uses Ultra when all candidates are supported, Standard if any unsupported one is included.
         assertEquals(Engine.Ultra, engineFor(options(fastEnglish = false, parakeetUltra = true,
             candidates = listOf(DictationLanguage.English, DictationLanguage.Spanish))))
         assertEquals(Engine.Standard, engineFor(options(fastEnglish = false, parakeetUltra = true,
             candidates = listOf(DictationLanguage.English, DictationLanguage.Norwegian))))
         assertEquals(Engine.Standard, engineFor(options(fastEnglish = false, parakeetUltra = true,
             candidates = listOf(DictationLanguage.English, DictationLanguage.Russian))))
+        assertEquals(Engine.Standard, engineFor(options(fastEnglish = false, parakeetUltra = true,
+            candidates = listOf(DictationLanguage.English, DictationLanguage.Hungarian))))
     }
 
     @Test fun parakeetUltraTranscribeSuccessAndFallback() {

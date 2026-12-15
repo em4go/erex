@@ -6,9 +6,9 @@ internal enum class Engine { Standard, English, Ultra }
 
 /** Decides the engine from the options captured when the dictation started, so changing the language before it finishes
  * doesn't move it. Paste in English (translating Spanish) always stays with Whisper, which translates natively.
- * Cohere Nano handles all languages it covers (every Hex Android language but Norwegian and Russian), including
- * multi-language Automatic when every candidate is supported. Faster English dictation takes English only with a single
- * language. */
+ * Cohere Nano handles English, Spanish, German, French, Italian, Dutch, Portuguese and Polish, including multi-language
+ * Automatic when every candidate is supported. Norwegian, Russian, Hungarian, Swedish and Turkish stay on Whisper, as
+ * does translation. Faster English dictation takes English only with a single language. */
 internal fun engineFor(options: SpeechOptions): Engine {
     if (options.translate) return Engine.Standard
     if (options.parakeetUltra) {

@@ -100,10 +100,10 @@ Java_ly_anoma_hex_speech_Whisper_free(JNIEnv *, jobject, jlong ctx) {
 // The dictation the person discarded (✕, or Home's Cancel), by MicCapture's job number. whisper.cpp asks after each
 // encoder pass and each decoded token, so its decode ends within one of those and the next dictation's load and
 // decode no longer wait for the whole abandoned one. Set from any thread, outside the model's lock.
-static std::atomic<jlong> abandoned{0};
+static std::atomic<jlong> abandoned{-1};
 
 extern "C" JNIEXPORT void JNICALL
-Java_ly_anoma_hex_speech_Whisper_abort(JNIEnv *, jobject, jlong job) { abandoned.store(job); }
+Java_ly_anoma_hex_speech_Whisper_abort(JNIEnv *, jobject, jlong job) { if (job != 0) abandoned.store(job); }
 
 // A bit per core in [set].
 static jlong core_bits(const cpu_set_t &set) {
@@ -333,6 +333,10 @@ Java_ly_anoma_hex_speech_Whisper_decode(JNIEnv *env, jobject, jlong handle, jboo
     try {
     auto ctx = reinterpret_cast<whisper_context *>(handle);
     if (!ctx || !samples || count < 1 || count > env->GetArrayLength(samples)) return nullptr;
+    // A failed or aborted decode must not leave the previous decode's timings or language choice for Diagnostics.
+    std::fill(std::begin(last), std::end(last), 0);
+    chosen[0] = -1; chosen[1] = 0;
+    std::fill(std::begin(chosen) + 2, std::end(chosen), -1);
     std::vector<float> pcm(count);
     jshort page[2048];
     for (int i = 0; i < count; i += 2048) {
@@ -392,7 +396,10 @@ Java_ly_anoma_hex_speech_Whisper_decode(JNIEnv *env, jobject, jlong handle, jboo
     params.greedy.best_of = 1;
     params.temperature = -0.8f;
     params.temperature_inc = 1.0f;
-    params.abort_callback = [](void *mine) { return abandoned.load() == *static_cast<const jlong *>(mine); };
+    params.abort_callback = [](void *mine) {
+        const jlong job = *static_cast<const jlong *>(mine);
+        return job != 0 && abandoned.load() == job;
+    };
     params.abort_callback_user_data = &job;
     params.no_context = true;
     // Audio longer than Whisper's 30 s window is decoded with timestamps, as Whisper decodes long audio: each window

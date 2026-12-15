@@ -108,6 +108,10 @@ internal class PauseSegmenter(private val rate: Int = 16_000, private val pauseM
 internal fun joinedSegments(heards: List<Heard>): String =
     heards.mapNotNull { it.text }.filter { it.isNotBlank() }.joinToString(" ")
 
+/** Whether a silent final segment can be skipped: only once a voiced segment was sealed before it, so a short
+ * dictation with no seal still decodes whatever the edge detector saw. */
+internal fun skipFinalSegment(segFirst: Int, sealedAny: Boolean) = segFirst < 0 && sealedAny
+
 /** The options segments' text is formatted and inserted in: the language Automatic listens for the language
  * chose, from the latest segment that chose one (else the first that did, else the dictation's own). */
 internal fun segmentOptions(base: SpeechOptions, heards: List<Heard>): SpeechOptions {
@@ -181,7 +185,10 @@ internal fun modelAtTick(tick: Long, prepared: Long, prepareLoaded: Boolean, dec
 internal class DictationTimes(val place: DictationPlace, val recordedMs: Long, val keptMs: Long, val model: ModelAtTick,
                               val modelReadyMs: Long, val tick: Boolean, val stoppedMs: Long, val decodeStartedMs: Long,
                               val decodeEndedMs: Long, val insertedMs: Long?, val cpuMs: Long, val timings: LongArray?,
-                              val ran: RanOn = RanOn.Standard, val threads: Int = 0, val choice: LanguageChoice? = null)
+                              val ran: RanOn = RanOn.Standard, val threads: Int = 0, val choice: LanguageChoice? = null,
+                              /** Time spent decoding, summed across live segments; unlike the start/end span it excludes
+                               * the time between them spent recording. */
+                              val decodeWallMs: Long = decodeEndedMs - decodeStartedMs)
 
 /** Held in memory only, so it goes when Hex's process ends; Home and the keyboard share the process. */
 internal val lastDictation = MutableStateFlow<DictationTimes?>(null)
@@ -252,6 +259,8 @@ internal class MicCapture(
         val segmentHeards = mutableListOf<Heard>()
         /** Kept samples across sealed segments, so Diagnostics' kept time spans the whole dictation. */
         @Volatile var segmentKept = 0
+        /** At least one voiced segment was sealed, queued or held for the end; a silent final segment isn't decoded. */
+        var sealedAny = false
         /** Segment PCM waiting behind the backlog bound, decoded as one batch inside the final decode. */
         val pendingChunks = mutableListOf<ShortArray>()
         /** Samples sealed but not yet decoded (queued jobs' PCM plus [pendingChunks]). */
@@ -259,6 +268,7 @@ internal class MicCapture(
         /** Decode times accumulated over sealed segments, so Diagnostics/Usage/ModelChoice see the whole
          * dictation's decode, not only its last segment's. */
         var segDecodeFirstAt = 0L
+        var segDecodeMs = 0L
         var segCpuMs = -1L
         var segLoaded = false
     }
@@ -282,7 +292,7 @@ internal class MicCapture(
     private val queue = ArrayDeque<Ticket>()
     /** The dictation Whisper is decoding, so discarding it stops the decode. */
     @Volatile private var decoding: Ticket? = null
-    var phase = SpeechPhase.Idle
+    @Volatile var phase = SpeechPhase.Idle
         private set
     /** Whether a new dictation can start: nothing holds the microphone. */
     val canStart get() = active == null
@@ -373,6 +383,7 @@ internal class MicCapture(
         synchronized(ticket) {
             if (ticket.segDecodeFirstAt == 0L || spent.startedAt < ticket.segDecodeFirstAt)
                 ticket.segDecodeFirstAt = spent.startedAt
+            ticket.segDecodeMs += spent.decodeMs
             ticket.segCpuMs = if (ticket.segCpuMs < 0 || spent.cpuMs < 0) -1L else ticket.segCpuMs + spent.cpuMs
             ticket.segLoaded = ticket.segLoaded || spent.loaded
         }
@@ -412,7 +423,7 @@ internal class MicCapture(
                 // The usage study's decode timing: durations only, only where the surface gates it in
                 // (the keyboard's field/incognito state) and only for the keyboard's own dictations.
                 if (place == DictationPlace.Keyboard && decodeGate())
-                    try { Usage.dictationDecode(times.decodeEndedMs - times.decodeStartedMs) } catch (_: Exception) {}
+                    try { Usage.dictationDecode(times.decodeWallMs) } catch (_: Exception) {}
                 // Labs › Pick the English model for this phone: numbers only, and never at a dictation's cost.
                 try { recognizer.timed(times, next.options) } catch (_: Exception) {}
             }
@@ -447,7 +458,8 @@ internal class MicCapture(
             modelAtTick(ticket.tickAt, ticket.preparedAt, ticket.prepareLoaded, spent.loaded),
             if (ticket.preparedAt != 0L) ms(ticket.preparedAt) else 0,
             ticket.tickAt != 0L, ms(ticket.stoppedAt), ms(spent.startedAt), ms(spent.endedAt),
-            if (inserted != 0L) ms(inserted) else null, spent.cpuMs, spent.timings, spent.ran, spent.threads, spent.choice)
+            if (inserted != 0L) ms(inserted) else null, spent.cpuMs, spent.timings, spent.ran, spent.threads, spent.choice,
+            spent.decodeMs)
     }
 
     /** The final decode failed: whatever segments already decoded still go in (with the failure as their
@@ -493,13 +505,22 @@ internal class MicCapture(
                 }
                 val heard = if (skipFinal) Heard("") else recognizer.decode(pcm, count, ticket.options, ticket.job)
                 ticket.spent = recognizer.spent(ticket.job)?.let { final ->
-                    // The whole dictation's decode span and processor time, not only this last segment's.
-                    val (firstAt, cpuTotal, loadedAny) = synchronized(ticket) {
-                        Triple(ticket.segDecodeFirstAt, ticket.segCpuMs, ticket.segLoaded)
+                    // The whole dictation's decode span, summed decode time and processor time, not only this last segment's.
+                    var firstAt = 0L
+                    var segMs = 0L
+                    var cpuTotal = -1L
+                    var loadedAny = false
+                    synchronized(ticket) {
+                        firstAt = ticket.segDecodeFirstAt
+                        segMs = ticket.segDecodeMs
+                        cpuTotal = ticket.segCpuMs
+                        loadedAny = ticket.segLoaded
                     }
+                    val finalCpu = if (skipFinal) 0L else final.cpuMs
                     SpeechModel.Spent(ticket.job, if (firstAt != 0L) firstAt else final.startedAt, final.endedAt,
-                        if (cpuTotal < 0 || final.cpuMs < 0) -1L else cpuTotal + final.cpuMs,
-                        final.timings, final.loaded || loadedAny, final.ran, final.threads, final.choice)
+                        if (cpuTotal < 0 || finalCpu < 0) -1L else cpuTotal + finalCpu,
+                        final.timings, final.loaded || loadedAny, final.ran, final.threads, final.choice,
+                        segMs + if (skipFinal) 0L else final.decodeMs)
                 }
                 if (ticket.cancelled) return@execute
                 // Fase 2: segments sealed while recording decoded ahead of this final one (same single
@@ -654,7 +675,10 @@ internal class MicCapture(
                         pcm.copyInto(segmentPcm, 0, span.first, span.last + 1)
                         if (Log.isLoggable(LOG_TAG, Log.DEBUG))
                             Log.d(LOG_TAG, "sealed segment $keptSeg samples at $totalCount, dictation continues")
-                        val behind = synchronized(ticket) { ticket.backlogSamples }
+                        val behind = synchronized(ticket) {
+                            ticket.sealedAny = true
+                            ticket.backlogSamples
+                        }
                         if (behind > rate.toLong() * SEGMENT_BACKLOG_MS / 1000) {
                             // Decode is running slower than speech: hold this segment's PCM for one batch
                             // decode at the end instead of queueing ever more work ahead of the final text.
@@ -771,10 +795,9 @@ internal class MicCapture(
         // a 1-minute stop: the buffer bound is per segment, and the segmenter seals long before it.
         // A final segment with no voiced block at all (the dictation ended right after a seal, the
         // SpeechEnd routine case) is not decoded: the sealed segments already say everything.
-        val skipFinal = segEdges.first < 0 && synchronized(ticket) {
-            ticket.pendingChunks.isNotEmpty() ||
-                synchronized(ticket.segmentHeards) { ticket.segmentHeards.any { !it.text.isNullOrBlank() } }
-        }
+        // Sealed segments may still be decoding on the transcriber when the final silent segment is judged, so
+        // check the synchronous seal flag rather than what has finished landing in segmentHeards.
+        val skipFinal = skipFinalSegment(segEdges.first, synchronized(ticket) { ticket.sealedAny })
         val kept = span.last + 1 - span.first
         ticket.kept = ticket.segmentKept + kept
         val padded = maxOf(kept, rate + rate / 10)

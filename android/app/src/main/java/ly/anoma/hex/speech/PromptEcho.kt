@@ -8,6 +8,7 @@ import java.util.Locale
  * no segment/word structure to trim); CJK spaceless joining is unnecessary for Hex's languages, clauses
  * rejoin with a space. Genuine speech that merely contains a term mid-clause is never touched. */
 internal object PromptEcho {
+    private val spaces = Regex("\\s+")
     private val wrappers = listOf(
         "vocabulary", "glossary", "hotwords", "hotword list", "terms", "keywords", "context", "prompt",
     )
@@ -31,7 +32,7 @@ internal object PromptEcho {
         return clauses.subList(lead, tail).joinToString(" ")
     }
 
-    private fun normalizeSpoken(text: String): String = text.split(Regex("\\s+"))
+    private fun normalizeSpoken(text: String): String = text.split(spaces)
         .mapNotNull { raw ->
             val word = raw.trim { it.isLetterOrDigit().not() }
             if (word.isEmpty()) null else digits[word.lowercase(Locale.ROOT)] ?: word.lowercase(Locale.ROOT)

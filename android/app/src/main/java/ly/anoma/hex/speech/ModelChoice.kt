@@ -48,7 +48,7 @@ internal object ModelChoice {
         if (options.fastEnglish || options.parakeetUltra || times.ran != RanOn.Standard || times.insertedMs == null) return null
         val retried = times.timings?.let { it.size >= 10 && it[8] > 0 } ?: false
         return ChoiceSample(engineFor(options.copy(fastEnglish = true)) == Engine.English, times.keptMs,
-            ((times.decodeEndedMs - times.decodeStartedMs) * scale).toLong(), times.model, retried)
+            (times.decodeWallMs * scale).toLong(), times.model, retried)
     }
 
     /** Why [s] doesn't count, or null when it does. A model that finished loading before ✓ (already loaded, or loaded while

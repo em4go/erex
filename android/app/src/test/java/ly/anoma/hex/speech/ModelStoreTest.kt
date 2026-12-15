@@ -5,6 +5,7 @@ import java.io.FileOutputStream
 import kotlin.io.path.createTempDirectory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -49,5 +50,38 @@ class ModelStoreTest {
         assertFalse(part.exists())
         assertEquals(ModelStore.State.Available, store.state.value)
         assertFalse(store.downloading)
+    }
+
+    @Test fun aVerifiedFileIsRememberedAndATouchedOrChangedOneIsCheckedAgain() {
+        val dir = createTempDirectory().toFile()
+        val hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" // SHA-256("abc").
+        val tiny = ModelStore("tiny", 3L, hash, "https://example.test/tiny", "bin")
+        val file = File(dir, tiny.fileName)
+        val marker = File(dir, "${tiny.fileName}.verified")
+        file.writeText("abc")
+        assertEquals(file, tiny.verifiedIn(dir))
+        assertTrue(marker.isFile)
+        assertEquals("3:${file.lastModified()}:$hash", marker.readText())
+        // A new process (a new store instance) accepts the marker for the unchanged file.
+        val next = ModelStore("tiny", 3L, hash, "https://example.test/tiny", "bin")
+        assertEquals(file, next.verifiedIn(dir))
+        // A new mtime fails the marker: the file is hashed again and the marker is rewritten for it.
+        file.setLastModified(file.lastModified() + 2_000)
+        val touched = ModelStore("tiny", 3L, hash, "https://example.test/tiny", "bin")
+        assertEquals(file, touched.verifiedIn(dir))
+        assertEquals("3:${file.lastModified()}:$hash", marker.readText())
+        // A different file of the right size with a new mtime fails the marker and is deleted.
+        file.writeText("abd")
+        file.setLastModified(file.lastModified() + 2_000)
+        val afterChange = ModelStore("tiny", 3L, hash, "https://example.test/tiny", "bin")
+        assertNull(afterChange.verifiedIn(dir))
+        assertFalse(file.exists())
+        assertFalse(marker.exists())
+        // deleteIn removes a marker left by an earlier verification.
+        file.writeText("abc")
+        assertEquals(file, afterChange.verifiedIn(dir))
+        assertTrue(marker.isFile)
+        afterChange.deleteIn(dir)
+        assertFalse(marker.exists())
     }
 }

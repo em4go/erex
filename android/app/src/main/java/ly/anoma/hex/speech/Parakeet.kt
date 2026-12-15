@@ -11,8 +11,8 @@ internal object Parakeet {
     external fun outOfMemory(): Boolean
     external fun free(handle: Long)
     /** UTF-8: the text, then one "start\tend\tword" line per word (ms), or null when it failed or [abort] stopped it.
-     * [vocabulary] is the person's own words, in order; [language] the dictation language, for the model that takes a
-     * hint (Cohere), and null for the one that doesn't (Parakeet 110M) or when Automatic chooses among several.
+     * [vocabulary] is the person's own words, in order, for Parakeet's rescoring (Cohere ignores it); [language] is the
+     * dictation language for Cohere (Parakeet 110M has no language input), or null when Automatic chooses among several.
      * [timestamps] asks for the word lines, which only SentenceEnds reads; Cohere's pass costs half the decode again. */
     external fun decode(handle: Long, pcm: ShortArray, count: Int, vocabulary: Array<String>?, language: String?,
                         timestamps: Boolean, job: Long): ByteArray?

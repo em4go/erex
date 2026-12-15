@@ -52,6 +52,10 @@ internal object SpokenNumbersSpanish {
     )
     private val currencies = mapOf("euros" to "€", "euro" to "€", "dolares" to "$", "dolar" to "$")
 
+    private val marks = Regex("\\p{Mn}+")
+    private val wordTokens = Regex("[\\p{L}\\p{N}]+")
+    private val spaces = Regex("\\s+")
+
     private class Tok(val start: Int, val end: Int, val raw: String) {
         val word: String = fold(raw)
         val capital = raw.isNotEmpty() && raw[0].isUpperCase()
@@ -60,13 +64,13 @@ internal object SpokenNumbersSpanish {
 
     private fun fold(s: String): String =
         Normalizer.normalize(s.lowercase(Locale.ROOT), Normalizer.Form.NFD)
-            .replace(Regex("\\p{Mn}+"), "").replace('’', '\'')
+            .replace(marks, "").replace('’', '\'')
 
     fun digits(text: String, protectedTerms: List<String> = emptyList()): String {
         if (text.isEmpty()) return text
-        val tokens = Regex("[\\p{L}\\p{N}]+").findAll(text).map { Tok(it.range.first, it.range.last + 1, it.value) }.toList()
+        val tokens = wordTokens.findAll(text).map { Tok(it.range.first, it.range.last + 1, it.value) }.toList()
         if (tokens.none { numberish(it) }) return text
-        val protectedWords = protectedTerms.flatMap { it.split(Regex("\\s+")) }.map { fold(it.trim { c -> !c.isLetterOrDigit() }) }
+        val protectedWords = protectedTerms.flatMap { it.split(spaces) }.map { fold(it.trim { c -> !c.isLetterOrDigit() }) }
             .filter { it.isNotEmpty() }.toSet()
         val edits = mutableListOf<Triple<Int, Int, String>>()
         var i = 0

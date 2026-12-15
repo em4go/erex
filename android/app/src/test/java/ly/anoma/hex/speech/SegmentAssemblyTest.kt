@@ -1,6 +1,8 @@
 package ly.anoma.hex.speech
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Fase 2 steps 1-2: segments join their raw words in spoken order for both the live preview and the
@@ -28,5 +30,11 @@ class SegmentAssemblyTest {
         val options = SpeechOptions(Style.Polished, DictationLanguage.Spanish, false, false)
         val preview = SpokenText.format(joinedSegments(listOf(Heard("llegue manana"), Heard("punto nos vemos"))), options)
         assertEquals("Llegue manana punto nos vemos.", preview)
+    }
+
+    @Test fun silentFinalSegmentIsSkippedOnlyAfterAVoicedSeal() {
+        assertTrue(skipFinalSegment(-1, sealedAny = true))
+        assertFalse(skipFinalSegment(-1, sealedAny = false))
+        assertFalse(skipFinalSegment(0, sealedAny = true))
     }
 }

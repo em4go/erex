@@ -634,7 +634,7 @@ internal fun lastDictationLines(t: DictationTimes?): String = buildString {
     append("  after $mark: ")
     append("recording stopped ${t.stoppedMs} ms, decode started ${t.decodeStartedMs} ms, decode finished ${t.decodeEndedMs} ms, ")
     append(t.insertedMs?.let { "text inserted $it ms" } ?: "no text inserted").append('\n')
-    val wall = t.decodeEndedMs - t.decodeStartedMs
+    val wall = t.decodeWallMs
     append("  decode $wall ms")
     if (timings != null) {
         val encoder = timings[1] / 1000
