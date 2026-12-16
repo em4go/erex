@@ -42,6 +42,7 @@ mod last_session;
 mod meet_app;
 mod meeting_audio_source;
 mod meeting_events;
+mod meeting_exclude_dictation;
 mod meeting_menu_bar_timer;
 mod meeting_mute;
 mod meeting_radar;
@@ -73,12 +74,14 @@ mod sound_server;
 mod speaker_diarization;
 mod speaker_names;
 mod start_in_menu_bar;
+mod stills;
 mod strings;
 mod style;
 mod text_language;
 mod toggle_stop_immediately;
 mod traditional_chinese;
 mod transcript_edits;
+mod translate_lab;
 mod turkish;
 mod unified_capture;
 mod vocabulary_spellings;
@@ -345,6 +348,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(meeting_menu_bar_timer::TRANSLATIONS)
         .chain(dictation_menu::TRANSLATIONS)
         .chain(meeting_mute::TRANSLATIONS)
+        .chain(meeting_exclude_dictation::TRANSLATIONS)
         .chain(meeting_radar::TRANSLATIONS)
         .chain(meeting_shortcut::TRANSLATIONS)
         .chain(confirm_cancel::TRANSLATIONS)
@@ -363,6 +367,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(menu::TRANSLATIONS)
         .chain(history::TRANSLATIONS)
         .chain(screenshots::TRANSLATIONS)
+        .chain(stills::TRANSLATIONS)
         .chain(unified_capture::TRANSLATIONS)
         .chain(routing::TRANSLATIONS)
         .chain(chinese_output::TRANSLATIONS)
@@ -397,6 +402,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(sound_server::TRANSLATIONS)
         .chain(toggle_stop_immediately::TRANSLATIONS)
         .chain(hide_unanswered_invites::TRANSLATIONS)
+        .chain(translate_lab::TRANSLATIONS)
 }
 
 #[cfg(test)]
@@ -717,9 +723,14 @@ mod tests {
         include_str!("../rune_ui/labs/clipboard_phrase.rs"),
         include_str!("../rune_ui/labs/hud_height.rs"),
         include_str!("../rune_ui/labs/screenshots.rs"),
+        include_str!("../rune_ui/labs/screenshots/stills.rs"),
         include_str!("../rune_ui/labs/signature.rs"),
         include_str!("../rune_ui/labs/store.rs"),
         include_str!("../rune_ui/labs/stop_phrase.rs"),
+        include_str!("../rune_ui/labs/translate.rs"),
+        include_str!("../rune_ui/translate.rs"),
+        include_str!("../rune_ui/translate/view.rs"),
+        include_str!("../translate/session.rs"),
         include_str!("../rune_ui/labs/voice_prompt.rs"),
         include_str!("../rune_ui/linux_host.rs"),
         include_str!("../rune_ui/list_detail.rs"),
@@ -811,6 +822,7 @@ mod tests {
         include_str!("../rune_ui/capture_capsule/toolbar.rs"),
         include_str!("../rune_ui/settings.rs"),
         include_str!("../rune_ui/sidebar.rs"),
+        include_str!("../rune_ui/sidebar_update.rs"),
         include_str!("../rune_ui/shortcut_mode.rs"),
         include_str!("../rune_ui/sound_sets.rs"),
         include_str!("../rune_ui/calls.rs"),

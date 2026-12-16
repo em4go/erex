@@ -51,6 +51,7 @@ internal object UsageSettings {
         "hardware keyboard" to { p -> p.hardwareKeyboard },
         "hold space to dictate" to { p -> p.holdSpace == HoldSpace.Dictation },
         "remember my details" to { p -> p.rememberEmails },
+        "custom height" to { p -> p.customHeight },
     )
 
     fun mask(preferences: TypingPreferences): Long {

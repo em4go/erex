@@ -103,6 +103,9 @@
     <string name="keyboard_height_mid_tall">Media-alta</string>
     <string name="keyboard_height_tall">Alta</string>
     <string name="keyboard_height_extra_tall">Muy alta</string>
+    <string name="custom_height">Altura personalizada</string>
+    <string name="custom_height_detail" formatted="false">Ajusta la altura de las teclas en pasos del 1 % en lugar de los pasos de Altura, para coincidir exactamente con otro teclado</string>
+    <string name="custom_height_percent">%1$d%%</string>
     <string name="settings_autocorrect">Autocorrección</string>
     <string name="settings_autocorrect_detail">Corrige los errores tipográficos al pulsar la barra espaciadora</string>
     <string name="settings_spatial">Autocorrección espacial</string>
@@ -204,6 +207,7 @@
     <string name="hold_delay_short">Corto</string>
     <string name="hold_delay_default">Predeterminado</string>
     <string name="hold_delay_long">Largo</string>
+    <string name="hold_delay_custom">Personalizado</string>
     <string name="hold_delay_millis">%d ms</string>
     <string name="cursor_speed">Velocidad del cursor</string>
     <string name="cursor_speed_detail">Cuánto hay que deslizar en la barra espaciadora por cada carácter y línea</string>

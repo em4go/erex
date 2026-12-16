@@ -162,6 +162,16 @@ fn matches(row: &Row, query: &str, fold: rune_kit::search::Fold) -> bool {
     query.is_empty()
         || super::super::find_popover::matches_lab(super::SearchEntry::from(row), query)
         || fold.contains(note, query)
+        // Dev folds the screenshot companions into the Screenshots card, so
+        // searching their own names finds that card too.
+        || (row.lab == super::Lab::Feature(crate::labs::Feature::Screenshots)
+            && crate::dev_build::is_dev_build()
+            && [
+                crate::labs::Feature::ScreenshotAutoClose,
+                crate::labs::Feature::UnifiedCapture,
+            ]
+            .iter()
+            .any(|feature| fold.contains(tr(feature.title()), query)))
 }
 
 /// A heading over its cards, as far apart as a settings section's label
@@ -235,9 +245,8 @@ fn chips(ui: &Ui, p: Paint, rows: &[Row], width: f32, layer: &mut Vec<El>) -> El
     let mut bar = row()
         .key("chips")
         .px(CHIP_BAR_PX)
-        // As much room under the chips as over them, so the first heading
-        // doesn't crowd the row.
-        .py(super::super::list_detail::BODY_TOP)
+        .pt(tune!(p, title_gap, super::super::list_detail::BODY_TOP))
+        .pb(super::super::list_detail::BODY_TOP)
         .gap(CHIP_GAP)
         .child(chip(p, "chip-all", all, selected.is_none(), None));
     let mut groups = Vec::new();
@@ -391,7 +400,7 @@ fn lab_row(ui: &Ui, p: Paint, entry: &Row, new: bool, featured: bool, layer: &mu
         group = group.child(
             col()
                 .key("options")
-                .pl(METRICS.row_px + METRICS.icon_lead)
+                .pl(METRICS.row_px + if p.icons { METRICS.icon_lead } else { 0.0 })
                 .pr(METRICS.row_px)
                 .pb(12.0)
                 .gap(8.0)
