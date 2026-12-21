@@ -3,6 +3,8 @@
     <string name="keyboard_hint_hold">Mantén pulsado Hex para hablar</string>
     <string name="keyboard_hint_password">Dictado desactivado en los campos de contraseña</string>
     <string name="keyboard_hint_microphone">Permite el micrófono en Hex</string>
+    <string name="keyboard_hint_hardware">Toca Hex o pulsa %1$s para dictar</string>
+    <string name="keyboard_hint_hardware_tap">Toca Hex para dictar</string>
     <string name="voice_only_hint">Di lo que quieres escribir</string>
     <string name="voice_only_listening">Escuchando…</string>
     <string name="voice_only_unavailable">El dictado no puede empezar aquí</string>

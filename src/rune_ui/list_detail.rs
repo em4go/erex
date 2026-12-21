@@ -17,6 +17,10 @@ pub(super) const HANG: f32 = METRICS.edge();
 pub(super) const ROW_X: f32 = 10.0;
 /// How far a list fades as rows slide under the search field.
 const LIST_FADE: (f32, f32) = (18.0, 28.0);
+/// Gap above a filter rail between the search field and the list.
+const RAIL_TOP: f32 = 8.0;
+/// Top and bottom list fades when a filter rail sits under the search field.
+const RAIL_LIST_FADE: (f32, f32) = (10.0, LIST_FADE.1);
 /// The pane bar's thumb: a sleek 4 pt pill at rest and 6 under the pointer,
 /// 2 pt in from the scrolling body's right edge.
 const PANE_THUMB: f32 = 4.0;
@@ -29,7 +33,9 @@ const DETAIL_X: f32 = METRICS.detail_pad;
 /// The detail's inset from the panel's right edge: the page's edge, so its
 /// last action ends where the header's does.
 const DETAIL_END: f32 = HANG;
-/// From the rule under the header to the search field and the detail's title.
+/// Gap below the view title, shared by settings, lists and their details.
+pub(super) const TITLE_GAP: f32 = 10.0;
+/// Standard body inset for scroll fades and controls outside the title gap.
 pub(super) const BODY_TOP: f32 = 16.0;
 /// The search field's height (the kit's `TextInput`). The detail's first row
 /// is as tall and starts where the field does, so the field, the title and
@@ -52,32 +58,80 @@ pub(super) static EDIT_ICON: &Icon = &rune_theme_opencode::icons::EDIT;
 pub(super) static HISTORY_ICON: &Icon = &rune_theme_opencode::icons::STATUS;
 pub(super) static SEARCH_ICON: &Icon = &rune_theme_opencode::icons::MAGNIFYING_GLASS;
 
+/// Narrower than this, the main panel keeps list and detail proportional
+/// instead of giving the detail card a hard 360 pt floor that crushes the list.
+const NORMAL_SPLIT_PANEL: f32 = 652.0;
+/// Narrower than this (e.g. 2× text scaling in an unresized window), the list
+/// stacks above the detail so neither column clips.
+const STACKED_SPLIT_PANEL: f32 = 380.0;
+
+enum SplitMode {
+    Normal,
+    Compact { list_w: f32 },
+    Stacked { list_h: f32 },
+}
+
+fn split_mode(p: Paint) -> SplitMode {
+    if p.viewport.0 <= 0.0 {
+        return SplitMode::Normal;
+    }
+    let panel_w = p.viewport.0 - super::sidebar::sidebar_width(p) - 8.0;
+    if panel_w >= NORMAL_SPLIT_PANEL {
+        SplitMode::Normal
+    } else if panel_w >= STACKED_SPLIT_PANEL {
+        let list_w = (panel_w * 0.42).round().clamp(160.0, METRICS.list_w);
+        SplitMode::Compact { list_w }
+    } else {
+        let panel_h = (p.viewport.1 - METRICS.header_h - 16.0).max(160.0);
+        let list_h = (panel_h * 0.42).round().clamp(110.0, 220.0);
+        SplitMode::Stacked { list_h }
+    }
+}
+
 /// The pane's body, a full-bleed split under the pane header's rule:
 /// `list` (a [`list_column`]), a hairline divider, and the detail filling
-/// the panel to its right and bottom edges.
+/// the panel to its right and bottom edges. Stacks vertically when a zoomed
+/// viewport is too narrow for two side-by-side columns.
 pub(super) fn body(p: Paint, key: &str, list: El, detail: El) -> El {
     let inset = tune!(p, detail_pad, DETAIL_X);
-    col().key(key).grow(1.0).shrink().min_h(0.0).child(
-        row()
+    let mode = split_mode(p);
+    let detail_card = col()
+        .key("detail-card")
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .pl(inset)
+        .pr(DETAIL_END)
+        .pt(tune!(p, title_gap, TITLE_GAP))
+        .clip_soft(0.0)
+        .child(detail);
+    let split = match mode {
+        SplitMode::Normal => row()
             .key("split")
             .grow(1.0)
             .shrink()
             .min_h(0.0)
             .child(list)
             .child(hairline(p, "split-rule").w(p.hair).h_full())
-            .child(
-                col()
-                    .key("detail-card")
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(inset + METRICS.reading_w + DETAIL_END)
-                    .pl(inset)
-                    .pr(DETAIL_END)
-                    .pt(tune!(p, title_gap, BODY_TOP))
-                    .clip_soft(0.0)
-                    .child(detail),
-            ),
-    )
+            .child(detail_card.min_w(inset + METRICS.reading_w + DETAIL_END)),
+        SplitMode::Compact { .. } => row()
+            .key("split")
+            .grow(1.0)
+            .shrink()
+            .min_h(0.0)
+            .child(list)
+            .child(hairline(p, "split-rule").w(p.hair).h_full())
+            .child(detail_card.min_w(0.0)),
+        SplitMode::Stacked { .. } => col()
+            .key("split")
+            .grow(1.0)
+            .shrink()
+            .min_h(0.0)
+            .child(list)
+            .child(hairline(p, "split-rule").w_full().h(p.hair))
+            .child(detail_card.w_full().min_w(0.0)),
+    };
+    col().key(key).grow(1.0).shrink().min_h(0.0).child(split)
 }
 
 fn hairline(p: Paint, key: &str) -> El {
@@ -87,24 +141,65 @@ fn hairline(p: Paint, key: &str) -> El {
 /// The search field over the scrolling list, both inset alike from the
 /// panel's edge and the divider; the list's bar runs down the divider.
 pub(super) fn list_column(p: Paint, search: El, scroll_key: &str, list: El) -> El {
-    col()
-        .key("list-column")
-        .w(tune!(p, list_w, METRICS.list_w))
-        .shrink()
-        .min_w(0.0)
-        .h_full()
+    list_column_with_rail(p, search, None, scroll_key, list)
+}
+
+/// [`list_column`] with an optional rail tucked between the search field and
+/// the scrolling list, aligned to the list column's horizontal inset.
+pub(super) fn list_column_with_rail(
+    p: Paint,
+    search: El,
+    rail: Option<El>,
+    scroll_key: &str,
+    list: El,
+) -> El {
+    let column = match split_mode(p) {
+        SplitMode::Normal => col()
+            .key("list-column")
+            .w(tune!(p, list_w, METRICS.list_w))
+            .shrink()
+            .min_w(0.0)
+            .h_full(),
+        SplitMode::Compact { list_w } => col()
+            .key("list-column")
+            .w(list_w)
+            .shrink()
+            .min_w(0.0)
+            .h_full(),
+        SplitMode::Stacked { list_h } => col()
+            .key("list-column")
+            .w_full()
+            .h(list_h)
+            .shrink()
+            .min_h(0.0),
+    };
+    let fades = if rail.is_some() {
+        RAIL_LIST_FADE
+    } else {
+        LIST_FADE
+    };
+    column
         .child(
             col()
                 .key("search-row")
                 .px(LIST_X)
-                .pt(tune!(p, title_gap, BODY_TOP))
+                .pt(tune!(p, title_gap, TITLE_GAP))
                 .child(search),
         )
+        .children(rail.map(|rail| {
+            col()
+                .key("filter-rail")
+                .w_full()
+                .min_w(0.0)
+                .px(LIST_X)
+                .pt(RAIL_TOP)
+                .child(rail)
+        }))
         .child(super::faded_body(
             p.k,
             scroll_key,
             super::lists::source_list(list).px(LIST_X),
-            LIST_FADE,
+            fades,
         ))
 }
 
@@ -466,9 +561,7 @@ pub(super) fn card_scroll_sticky(p: Paint, key: &str, content: El, stick_bottom:
     .mr(-DETAIL_END)
 }
 
-/// How far a pane's scroll body fades at its top and bottom. The top inset
-/// is the room under the pane header's rule, so every pane's first card,
-/// field or row starts as far under it as the list-and-detail panes' do.
+/// Default top and bottom fades for scrolling bodies.
 pub(super) const SCROLL_FADE: (f32, f32) = (BODY_TOP, 24.0);
 /// A sheet's or a band's scroll body, which starts under its own header or
 /// controls rather than the pane header's rule.
@@ -488,10 +581,9 @@ pub(super) fn settings_body(p: Paint, key: &str, content: El) -> El {
     pane_scroll(p, key, content, SCROLL_FADE)
 }
 
-/// The Capture list has its own edge fades. Keep the original inset until
-/// the shared title gap is explicitly edited.
+/// Cap each pane's top fade at the gap so the first row stays clear of it.
 pub(super) fn pane_scroll(p: Paint, key: &str, content: El, (top, bottom): (f32, f32)) -> El {
-    let gap = tune!(p, title_gap, top);
+    let gap = tune!(p, title_gap, TITLE_GAP);
     let fade = gap.min(top);
     faded_body(p.k, key, content.mt(gap - fade), (fade, bottom))
 }

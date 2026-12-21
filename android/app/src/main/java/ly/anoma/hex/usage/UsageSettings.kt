@@ -52,6 +52,9 @@ internal object UsageSettings {
         "hold space to dictate" to { p -> p.holdSpace == HoldSpace.Dictation },
         "remember my details" to { p -> p.rememberEmails },
         "custom height" to { p -> p.customHeight },
+        "korean layout" to { p -> p.koreanLayout },
+        "hardware shortcut hold" to { p -> p.hardwareShortcutHold },
+        "custom hardware shortcut" to { p -> p.hardwareShortcut != ly.anoma.hex.keyboard.HardwareShortcut.CtrlSpace },
     )
 
     fun mask(preferences: TypingPreferences): Long {

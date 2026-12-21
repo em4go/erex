@@ -85,9 +85,10 @@ internal enum class Page(val title: Int) {
     Policy(R.string.settings_privacy_policy), Licences(R.string.settings_licences), Licence(R.string.settings_licences),
     Feedback(R.string.feedback_send_feedback), Diagnostics(R.string.diagnostics), Usage(R.string.usage_title),
     Replacements(R.string.words_replacements), WordsFile(R.string.words_file), KeyColors(R.string.key_color),
-    HoldDelays(R.string.hold_delay), CursorSpeeds(R.string.cursor_speed), Holds(R.string.hold_space), Sounds(R.string.dictation_sound);
+    HoldDelays(R.string.hold_delay), CursorSpeeds(R.string.cursor_speed), Holds(R.string.hold_space), Sounds(R.string.dictation_sound),
+    HardwareShortcuts(R.string.hardware_shortcut);
     val parent get() = when (this) {
-        Diagnostics, Usage, KeyColors, HoldDelays, CursorSpeeds, Holds, Sounds -> Labs
+        Diagnostics, Usage, KeyColors, HoldDelays, CursorSpeeds, Holds, Sounds, HardwareShortcuts -> Labs
         Language, Styles, Replacements, WordsFile -> Dictation
         Layout, Height -> Keyboard
         Policy, Licences -> Privacy
@@ -198,7 +199,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val selectedLanguage = remember(revision) { speech.language }
     val listening = selectedLanguage == null && automaticChoices.size > 1
     val languageList = automaticChoices.joinToString(stringResource(R.string.language_list_separator)) { it.label }
-    val selectedLayout = remember(revision) { typing.layout?.takeIf { !it.labs || (it == Spoken.Arabic && typing.arabicLayout) } }
+    val selectedLayout = remember(revision) { typing.pinnedLayout }
     val height = remember(revision) { typing.height }
     // Labs › Keyboard › Custom height: its percent stands in for Height's step while it is on.
     val customHeight = remember(revision) { if (typing.customHeight) typing.customHeightPercent else null }
@@ -260,6 +261,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val compactGerman = remember(revision) { typing.compactGerman }
     val hungarianQwerty = remember(revision) { typing.hungarianQwerty }
     val arabicLayout = remember(revision) { typing.arabicLayout }
+    val koreanLayout = remember(revision) { typing.koreanLayout }
     val learnWords = remember(revision) { typing.learnWords }
     val rememberEmails = remember(revision) { typing.rememberEmails }
     val contactNames = remember(revision) { typing.contactNames }
@@ -307,7 +309,6 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val soundSet = remember(revision) { speech.soundSet }
     val keyColors = remember(revision) { typing.keyColors }
     val keyColor = remember(revision) { typing.keyColor }
-    val hardwareKeyboard = remember(revision) { typing.hardwareKeyboard }
     val holdDelay = remember(revision) { typing.holdDelay }
     val testOnHome = remember(revision) { typing.testKeyboardOnHome }
     val usageStudy = remember(revision) { typing.usageStudy }
@@ -327,6 +328,8 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val letterSymbols = remember(revision) { typing.letterSymbols }
     val numberRow = remember(revision) { typing.numberRow }
     val localCurrency = remember(revision) { typing.localCurrency }
+    val hardwareKeyboardOn = remember(revision) { typing.hardwareKeyboard }
+    val hardwareShortcut = remember(revision) { typing.hardwareShortcut }
     var copied by remember(transcript) { mutableStateOf(false) }
     val settingAvailable: (SettingsEntry) -> Boolean = { entry ->
         when (entry.id) {
@@ -339,6 +342,8 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
             "Labs.adaptive_touch_reset" -> adaptiveTouch || touchStored
             "Labs.learn_fixes_delete" -> learnFixes || storedFixes
             "Labs.imported_words_import", "Labs.imported_words_remove" -> typing.importedWords
+            "Labs.hardware_shortcut" -> hardwareKeyboardOn
+            "Labs.hardware_shortcut_hold" -> hardwareKeyboardOn && hardwareShortcut != ly.anoma.hex.keyboard.HardwareShortcut.Off
             "Dictation.dictation_sound" -> dictationSounds
             else -> true
         }
@@ -805,10 +810,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                             Label(stringResource(R.string.labs_keyboard), muted = true, size = 14,
                                 mod = Modifier.padding(start = 16.dp))
                             Card {
-                                // Labs › Keyboard › Hardware keyboard: off, Android hides the input view with a
-                                // physical keyboard attached and no key of it is read.
-                                Toggle(stringResource(R.string.hardware_keyboard), stringResource(R.string.hardware_keyboard_detail),
-                                    hardwareKeyboard, noteLines = Int.MAX_VALUE) { typing.hardwareKeyboard = it }
+                                HardwareKeyboardRows(typing, revision) { open(Page.HardwareShortcuts) }
                                 Rule()
                                 Toggle(stringResource(R.string.letter_symbols), stringResource(R.string.letter_symbols_detail),
                                     letterSymbols) { typing.letterSymbols = it }
@@ -897,6 +899,11 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 // and a layout chosen before is kept until the lab is on again.
                                 Toggle(stringResource(R.string.arabic_layout), stringResource(R.string.arabic_layout_detail),
                                     arabicLayout, noteLines = Int.MAX_VALUE) { typing.arabicLayout = it }
+                                Rule()
+                                // Labs › Keyboard › Korean layout (#4252): off, 한국어 is not listed in Keyboard › Keyboard
+                                // layout, and a layout chosen before is kept until the lab is on again.
+                                Toggle(stringResource(R.string.korean_layout), stringResource(R.string.korean_layout_detail),
+                                    koreanLayout, noteLines = Int.MAX_VALUE) { typing.koreanLayout = it }
                                 Rule()
                                 Toggle(stringResource(R.string.learn_words), stringResource(R.string.learn_words_detail),
                                     learnWords) { typing.learnWords = it }
@@ -1143,6 +1150,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                         }
                     }
                     Page.Sounds -> SoundSetPage(soundSet) { speech.soundSet = it }
+                    Page.HardwareShortcuts -> HardwareShortcutPage(typing, revision) { open(Page.Labs) }
                     Page.Styles -> Card {
                         Style.entries.forEachIndexed { i, it ->
                             if (i != 0) Rule()
@@ -1153,7 +1161,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                         val layout = page == Page.Layout
                         // Layouts and dictation languages are separate lists that happen to match today.
                         val choices: List<Triple<String?, Boolean, () -> Unit>> =
-                            if (layout) (listOf(null) + Spoken.available(arabicLayout)).map { Triple(it?.label, it == selectedLayout, { typing.layout = it }) }
+                            if (layout) (listOf(null) + Spoken.available(arabicLayout, koreanLayout)).map { Triple(it?.label, it == selectedLayout, { typing.layout = it }) }
                             else (listOf(null) + DictationLanguage.entries).map { Triple(it?.label, it == selectedLanguage, { speech.language = it }) }
                         choices.forEachIndexed { i, (label, chosen, pick) ->
                             if (i != 0) Rule()
