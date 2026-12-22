@@ -89,6 +89,7 @@
     <string name="settings_translate_needs_spanish">Solo de español a inglés. Ajusta el idioma del dictado a Español para usarlo</string>
     <string name="settings_clean">Limpia lo que digo</string>
     <string name="settings_clean_detail">Elimina muletillas, repeticiones y palabras corregidas</string>
+    <string name="settings_clean_unavailable">Disponible para inglés, español, alemán, noruego e indonesio</string>
     <string name="dictation_vocabulary">Vocabulario personalizado</string>
     <string name="dictation_vocabulary_detail">Escribe nombres y términos a tu manera</string>
     <string name="dictation_vocabulary_hint">Un nombre o término por línea</string>
@@ -329,6 +330,8 @@
     <string name="adaptive_touch_reset_action">Restablecer</string>
     <string name="clipboard_history">Historial del portapapeles</string>
     <string name="clipboard_history_detail">Lee lo que copias y guarda los últimos 20 textos en este teléfono, cada uno durante una hora a menos que lo fijes. Omite el texto que una app marca como sensible. Si lo desactivas, se eliminan.</string>
+    <string name="clipboard_keys">Teclas del portapapeles</string>
+    <string name="clipboard_keys_detail">Iconos de copiar, pegar y portapapeles junto a la tecla Hex. Copiar toma el texto seleccionado o todo el campo si no hay selección. Portapapeles aparece con el historial del portapapeles activado. Nunca en campos de contraseña.</string>
     <string name="offer_copied">Ofrecer lo que acabo de copiar</string>
     <string name="offer_copied_detail">Con el historial del portapapeles y las herramientas del teclado activados, un texto copiado en los últimos 2 minutos aparece una vez en la barra de sugerencias de un campo vacío. Tócalo para escribirlo, o ✕ para ocultarlo.</string>
     <string name="password_manager_suggestions">Sugerencias del gestor de contraseñas</string>
@@ -347,6 +350,8 @@
     <string name="volume_in_menu_detail">Añade Volumen al menú de Hex, que abre los controles de volumen del teléfono</string>
     <string name="recent_languages_first">Idiomas recientes primero</string>
     <string name="recent_languages_first_detail">Lista primero los idiomas que elegiste por última vez en el menú de Hex, después de Automático</string>
+    <string name="silent_keys">Teclas silenciosas</string>
+    <string name="silent_keys_detail">Las teclas no hacen clic. La vibración y los sonidos de dictado se mantienen</string>
     <string name="key_click_volume">Volumen del clic de tecla</string>
     <string name="key_click_volume_detail">Reproduce el clic de tecla al nivel que elijas en lugar del del teléfono. Sigue a Sonidos táctiles</string>
     <string name="key_click_volume_percent">%1$d%%</string>

@@ -55,6 +55,8 @@ internal object UsageSettings {
         "korean layout" to { p -> p.koreanLayout },
         "hardware shortcut hold" to { p -> p.hardwareShortcutHold },
         "custom hardware shortcut" to { p -> p.hardwareShortcut != ly.anoma.hex.keyboard.HardwareShortcut.CtrlSpace },
+        "clipboard keys" to { p -> p.clipboardKeys },
+        "silent keys" to { p -> p.silentKeys },
     )
 
     fun mask(preferences: TypingPreferences): Long {

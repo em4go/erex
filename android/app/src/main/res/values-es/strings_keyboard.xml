@@ -51,6 +51,7 @@
     <string name="emoji_search_hint">Buscar emoji</string>
     <string name="emoji_search_none">No hay emoji</string>
     <string name="emoji_search_close">Cerrar búsqueda</string>
+    <string name="keyboard_tool_copy">Copiar</string>
     <string name="keyboard_tool_paste">Pegar</string>
     <string name="keyboard_tool_settings">Ajustes del teclado</string>
     <string name="keyboard_tool_undo">Deshacer</string>
