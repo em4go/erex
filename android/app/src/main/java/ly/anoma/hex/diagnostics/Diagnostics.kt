@@ -86,7 +86,7 @@ internal object Diagnostics {
             Mode(KEPT_SIX, 6, 6, SpeechModel.poolMask).takeIf { fastCores(capacities) >= 6 },
             // Labs › Faster English dictation's model, once it is downloaded, whether or not its switch is on.
             Mode(FASTER_MODE, threads, 0, english = true).takeIf { ModelStore.english.installed(c) != null },
-            // Labs › multilingual dictation (Cohere Nano), once downloaded, whether or not its switch is on.
+            // Cohere Nano (the default speech model), once downloaded.
             Mode(ULTRA_MODE, threads, 0, ultra = true).takeIf { ModelStore.ultra.installed(c) != null })
     }
 
@@ -233,12 +233,13 @@ internal object Diagnostics {
                 "build ${Build.ID}, security patch ${Build.VERSION.SECURITY_PATCH}",
             processorLine("${Build.SOC_MANUFACTURER} ${Build.SOC_MODEL}", cores, SpeechModel.debugRatings),
             "Memory: ${gb(memory.totalMem)} total, ${gb(memory.availMem)} available" + if (memory.lowMemory) ", low" else "",
-            "Speech: ${SpeechModel.threads} threads, $library, downloaded model " +
-                (if (ModelStore.small.installed(c) != null) "installed" else "not installed") +
+            "Speech: ${SpeechModel.threads} threads, $library, Cohere Nano " +
+                (if (ModelStore.ultra.installed(c) != null) "installed" else "not installed") +
+                (if (ModelStore.small.installed(c) != null) ", Whisper small installed" else ", Whisper tiny bundled") +
                 "; dictation threads: ${SpeechModel.threads} ${runCatching { poolWords(SpeechModel.dictationCores()) }.getOrDefault("not known")}",
             fasterEnglishLine(SpeechPreferences(c).fastEnglish, ModelStore.english.installed(c) != null,
                 engineFor(SpeechPreferences(c).options(null))),
-            parakeetUltraLine(SpeechPreferences(c).parakeetUltra, ModelStore.ultra.installed(c) != null,
+            cohereNanoLine(ModelStore.ultra.installed(c) != null,
                 engineFor(SpeechPreferences(c).options(null))),
         ) + SpeechPreferences(c).let { s ->
             modelChoiceLines(s.pickModel, s.fastEnglishOffByHand, s.fastEnglish, ModelChoiceStore(c).state, ModelChoiceStore.decodeScale())
@@ -496,9 +497,15 @@ internal fun fasterEnglishLine(on: Boolean, downloaded: Boolean, engine: Engine)
     "Faster English dictation: ${if (on) "on" else "off"}, ${if (downloaded) "downloaded" else "not downloaded"}; " +
         "the dictation language now uses ${if (engine == Engine.English && downloaded) "faster" else "standard"} dictation"
 
-internal fun parakeetUltraLine(on: Boolean, downloaded: Boolean, engine: Engine) =
-    "Cohere Nano: ${if (on) "on" else "off"}, ${if (downloaded) "downloaded" else "not downloaded"}; " +
-        "the dictation language now uses ${if (engine == Engine.Ultra && downloaded) "Cohere Nano" else "standard"} dictation"
+internal fun cohereNanoLine(downloaded: Boolean, engine: Engine): String {
+    val uses = when {
+        engine == Engine.Ultra && downloaded -> "Cohere Nano"
+        engine == Engine.English -> "faster English"
+        else -> "Whisper"
+    }
+    return "Cohere Nano: ${if (downloaded) "downloaded" else "not downloaded"}; " +
+        "the dictation language now uses $uses dictation"
+}
 
 /** Labs › Pick the English model for this phone in the report: whether it is on, what it decided and when, the median it
  * decides on against the threshold, how far along the English dictations in a row are, and how many dictations didn't
@@ -603,7 +610,10 @@ internal fun ranOn(ran: RanOn) = when (ran) {
     RanOn.LowMemory -> "standard dictation, as the phone was low on memory for faster English dictation"
     RanOn.LoadFailed -> "standard dictation, as faster English dictation's model didn't load"
     RanOn.FasterFailed -> "standard dictation, after faster English dictation failed (its try is in the decode's time)"
-    RanOn.UltraFailed -> "standard dictation, after Cohere Nano failed (its try is in the decode's time)"
+    RanOn.UltraFailed -> "no dictation, after Cohere Nano failed (its try is in the decode's time)"
+    RanOn.UltraNoFile -> "no dictation, as Cohere Nano's download is missing or failed its check"
+    RanOn.UltraLowMemory -> "no dictation, as the phone was low on memory for Cohere Nano"
+    RanOn.UltraLoadFailed -> "no dictation, as Cohere Nano's model didn't load"
 }
 
 /** The last real dictation's durations (MicCapture's [DictationTimes]), or that there was none since Hex started. */

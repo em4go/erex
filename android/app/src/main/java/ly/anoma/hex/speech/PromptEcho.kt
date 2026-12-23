@@ -58,6 +58,8 @@ internal object PromptEcho {
         if (candidate.isEmpty()) return false
         if (terms.size == 1) {
             val single = terms[0]
+            // A bare single term matching a whole sentence of real speech ("Claude. ¿Qué opinas?") is not
+            // an echo; only a wrapped prompt ("hotwords: Claude") or repeated term is dropped.
             return (wrapped != null && candidate == single) || isRepeatedTerm(candidate, single)
         }
         if (candidate == terms.joinToString(" ")) return true

@@ -112,6 +112,10 @@ int main(int argc, char **argv) {
         SherpaOnnxDestroyOfflineRecognizerResult(result);SherpaOnnxDestroyOfflineStream(stream);
 #elif defined(TRANSCRIBE)
         transcribe_run_params rp; transcribe_run_params_init(&rp);
+        // Match the app's Cohere path: the clip's language hint and no word timestamps (Cohere's timestamp pass
+        // costs about half a decode again and nothing in the app reads it).
+        rp.language=lang.c_str();
+        rp.timestamps=TRANSCRIBE_TIMESTAMPS_NONE;
         if (transcribe_run(ctx,audio.data(),(int)audio.size(),&rp)!=TRANSCRIBE_OK) return 6;
         text=transcribe_full_text(ctx);
 #else

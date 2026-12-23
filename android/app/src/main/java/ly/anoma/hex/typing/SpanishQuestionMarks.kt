@@ -1,5 +1,6 @@
 package ly.anoma.hex.typing
 
+import java.text.Normalizer
 import java.util.Locale
 
 /** Labs › Keyboard › Automatic ¿ and ¡: when typing `?` or `!` in Spanish, inserts the matching opening
@@ -11,7 +12,11 @@ internal object SpanishQuestionMarks {
     private const val MAX_CLAUSE = 160
 
     private val SENTENCE_BREAKS = setOf('.', '!', '?', '\n', ';', ':', '—', '–', '…')
-    private val LEADING_QUOTES = setOf('"', '«', '“', '‘', '\'', '(', '[')
+    private val LEADING_QUOTES = setOf('"', '«', '“', '‘', '\'', '(', '[', '¿', '¡')
+
+    /** Lowercase without diacritics, for matching accented words already present in the text. */
+    private fun fold(s: String): String = Normalizer.normalize(s.lowercase(Locale.ROOT), Normalizer.Form.NFD)
+        .replace(Regex("\\p{Mn}+"), "")
 
     private val PREPOSITIONS = setOf(
         "a", "de", "en", "por", "para", "con", "desde", "hasta", "hacia", "sobre", "entre", "según", "segun",
@@ -165,9 +170,9 @@ internal object SpanishQuestionMarks {
             val head = sentence.substring(0, comma).trim()
             val tail = sentence.substring(comma + 1).trimStart()
             val headWords = head.split(' ').filter { it.isNotEmpty() }
-            val firstHead = headWords.firstOrNull()?.lowercase(Locale.ROOT)?.trimStart { it in LEADING_QUOTES }
-            val tailFirst = firstWord(tail)?.lowercase(Locale.ROOT)
-            val isVocative = (headWords.size <= 2 && firstHead in VOCATIVE_STARTERS) ||
+            val tailFirstRaw = firstWord(tail)?.lowercase(Locale.ROOT)
+            val tailFirst = tailFirstRaw?.let(::fold)
+            val isVocative = (headWords.size <= 2 && headWords.firstOrNull()?.let { fold(it.trimStart { c -> c in LEADING_QUOTES }) } in VOCATIVE_STARTERS) ||
                 head.equals("por cierto", ignoreCase = true) ||
                 head.equals("a ver", ignoreCase = true) ||
                 head.equals("buenos días", ignoreCase = true) ||
@@ -175,7 +180,7 @@ internal object SpanishQuestionMarks {
                 head.equals("buenas tardes", ignoreCase = true) ||
                 head.equals("buenas noches", ignoreCase = true)
             val tailStartsInterrogative = mark == '?' && (tailFirst in INTERROGATIVES || tailFirst == "porque" ||
-                (tailFirst in PREPOSITIONS && secondWord(tail)?.lowercase(Locale.ROOT) in INTERROGATIVES))
+                (tailFirst in PREPOSITIONS && secondWord(tail)?.let(::fold) in INTERROGATIVES))
             if (tail.any { it.isLetter() } && (isVocative || tailStartsInterrogative)) {
                 return skipLeading(sentence, comma + 1)
             }

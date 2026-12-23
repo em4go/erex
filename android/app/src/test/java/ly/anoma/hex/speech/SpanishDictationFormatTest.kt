@@ -1,6 +1,9 @@
 package ly.anoma.hex.speech
 
+import ly.anoma.hex.keyboard.insertion
+import ly.anoma.hex.speech.SpokenCleanup
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Fase 0 (2026-12 swarm, agent 10, B5): the Spanish examples that used to live only in the keyboard smoke
@@ -27,6 +30,21 @@ class SpanishDictationFormatTest {
     @Test fun spanishCleanUpRepairsItself() {
         assertEquals("¿El miércoles?", format("¿El martes, perdón, el miércoles?", clean = true))
         assertEquals("Te digo que no puedo ir.", format("Te digo que no puedo ir.", clean = true))
+    }
+
+    @Test fun cleanupKeepsLineBreaksAndEmailsAcceptPlusTags() {
+        assertEquals("Uno\ndos", SpokenCleanup.clean("Uno\ndos, mmm", "es"))
+        assertEquals("Escribe a juan+tag@gmail.com.", format("Escribe a juan+tag arroba gmail punto com"))
+        assertTrue("\n" in format("Hola\n. mundo"))
+        assertEquals("Qué hora es?", insertion("Qué hora es?", '¿', null))
+        assertEquals("hola", insertion("hola", null, '…'))
+    }
+
+    @Test fun spokenPunctuationCommandsAndQuestionMarksSurvive() {
+        assertEquals("Escribí hola: mundo.", format("Escribí hola dos puntos mundo"))
+        assertEquals("¿Qué tal?, luego.", format("¿Qué tal? coma luego"))
+        assertEquals("Quedamos a las 3:15.", format("Quedamos a las tres y cuarto"))
+        assertEquals("Oye, ¿dónde vas?", format("Oye, dónde vas?"))
     }
 
     @Test fun spanishNumbersBecomeDigits() {

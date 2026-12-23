@@ -45,7 +45,7 @@ internal class ModelStore internal constructor(private val name: String, private
                                               private val url: String, private val extension: String,
                                               internal val wifiFirst: Boolean = false) {
     companion object {
-        /** Whisper small, the default speech model. */
+        /** Whisper small, for Whisper languages and translation; the bundled tiny model is used when it isn't downloaded. */
         val small = ModelStore("whisper-small", 190085487L, "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
             "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin", "bin",
             wifiFirst = true)
@@ -53,8 +53,7 @@ internal class ModelStore internal constructor(private val name: String, private
         val english = ModelStore("parakeet-tdt_ctc-110m", 135373280L, "7dd44c74a331d788a4e5f8b16913b3feb29ced22cf5613aad0e0f6cd30516296",
             "https://huggingface.co/handy-computer/parakeet-tdt_ctc-110m-gguf/resolve/1c3f0d5378fdd358905cc410a93ed9e64f52d170/parakeet-tdt_ctc-110m-Q8_0.gguf",
             "gguf", wifiFirst = true)
-        /** Labs › multilingual dictation (was Parakeet Ultra; its setting key and identifiers keep the old name so saved
-         * settings load): Cohere Transcribe 2.0 Nano, 14 languages with automatic detection, quantized to Q8_0. */
+        /** Cohere Nano (the default speech model), downloaded once; other languages and translation use Whisper. */
         val ultra = ModelStore("cohere-transcribe-2.0-nano-q8_0", 527797280L, "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
             "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q8_0.gguf",
             "gguf", wifiFirst = true)

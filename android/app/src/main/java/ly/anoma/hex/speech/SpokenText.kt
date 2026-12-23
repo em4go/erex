@@ -9,7 +9,8 @@ import ly.anoma.hex.typing.SpanishQuestionMarks
 internal object SpokenText {
     private val spaces = Regex("[ \\t]+")
     private val fillersByPattern = ConcurrentHashMap<String, Regex>()
-    private val beforePunctuation = Regex("\\s+([,.;:!?])(?!-?[()])")
+    // Spaces and tabs before punctuation are removed; a line break before a mark stays a line break.
+    private val beforePunctuation = Regex("[ \\t]+([,.;:!?])(?!-?[()])")
     private val leadingPunctuation = Regex("^[,;:]+\\s*")
     private fun pronounI(from: String) = Regex("(?<![\\p{L}\\p{N}@.'’])$from(?=(?:['’](?:m|ll|ve|d))?(?![\\p{L}\\p{N}@'’]|\\.\\p{L}))")
     private val lowerI = pronounI("i")
@@ -126,7 +127,12 @@ internal object SpokenText {
         return line + if (ideographic(last)) "。" else "."
     }
 
-    private val abbreviations = setOf("mr", "mrs", "ms", "dr", "st", "jr", "sr", "prof", "vs", "etc", "inc", "ltd", "approx", "e.g", "i.e")
+    private val abbreviations = setOf("mr", "mrs", "ms", "dr", "st", "jr", "sr", "prof", "vs", "etc", "inc", "ltd", "approx", "e.g", "i.e",
+        "sra", "sres", "dra", "drs", "ud", "uds", "pag", "num", "av", "aprox", "ej")
+
+    /** A dictation preview's trailing full stop is provisional while the text is still growing: remove
+     * only a plain sentence-ending period, never `?`, `!`, ellipses or abbreviations like `etc.`/`U.S.`. */
+    fun provisionalPreview(text: String): String = droppingFinalFullStop(text)
 
     /** [line] without the full stop that ends it; an ellipsis, "etc." or "U.S." keeps it. */
     fun droppingFinalFullStop(line: String): String {

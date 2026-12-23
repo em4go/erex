@@ -99,39 +99,46 @@ class SignatureTest {
 // Kept here, in one class, until it has a file of its own.
 class FastEnglishRoutingTest {
     private fun options(spoken: DictationLanguage = DictationLanguage.English, fastEnglish: Boolean = true,
-                        parakeetUltra: Boolean = false,
                         translate: Boolean = false, vocabulary: List<String> = emptyList(),
                         candidates: List<DictationLanguage> = emptyList()) =
         SpeechOptions(Style.Polished, spoken, clean = false, translate = translate, vocabulary = vocabulary, fastEnglish = fastEnglish,
-            parakeetUltra = parakeetUltra, candidates = candidates)
+            candidates = candidates)
 
-    @Test fun parakeetUltraRoutesSupportedLanguagesAndFallsBackForUnsupportedOnesAndTranslation() {
+    @Test fun cohereRoutesSupportedLanguagesAndKeepsWhisperForUnsupportedOnesAndTranslation() {
         val supported = setOf(DictationLanguage.English, DictationLanguage.Spanish, DictationLanguage.German,
             DictationLanguage.French, DictationLanguage.Italian, DictationLanguage.Dutch,
             DictationLanguage.Portuguese, DictationLanguage.Polish)
         for (language in DictationLanguage.entries) {
             val expected = if (language in supported) Engine.Ultra else Engine.Standard
-            assertEquals(language.name, expected, engineFor(options(spoken = language, fastEnglish = false, parakeetUltra = true)))
+            assertEquals(language.name, expected, engineFor(options(spoken = language, fastEnglish = false)))
         }
-        assertEquals(Engine.Standard, engineFor(options(spoken = DictationLanguage.Spanish, fastEnglish = false, parakeetUltra = true, translate = true)))
-        // Multi-language Automatic: uses Ultra when all candidates are supported, Standard if any unsupported one is included.
-        assertEquals(Engine.Ultra, engineFor(options(fastEnglish = false, parakeetUltra = true,
+        assertEquals(Engine.Standard, engineFor(options(spoken = DictationLanguage.Spanish, fastEnglish = false, translate = true)))
+        // Multi-language Automatic: uses Cohere when all candidates are supported, Whisper if any unsupported one is included.
+        assertEquals(Engine.Ultra, engineFor(options(fastEnglish = false,
             candidates = listOf(DictationLanguage.English, DictationLanguage.Spanish))))
-        assertEquals(Engine.Standard, engineFor(options(fastEnglish = false, parakeetUltra = true,
+        assertEquals(Engine.Standard, engineFor(options(fastEnglish = false,
             candidates = listOf(DictationLanguage.English, DictationLanguage.Norwegian))))
-        assertEquals(Engine.Standard, engineFor(options(fastEnglish = false, parakeetUltra = true,
+        assertEquals(Engine.Standard, engineFor(options(fastEnglish = false,
             candidates = listOf(DictationLanguage.English, DictationLanguage.Russian))))
-        assertEquals(Engine.Standard, engineFor(options(fastEnglish = false, parakeetUltra = true,
+        assertEquals(Engine.Standard, engineFor(options(fastEnglish = false,
             candidates = listOf(DictationLanguage.English, DictationLanguage.Hungarian))))
     }
 
-    @Test fun parakeetUltraTranscribeSuccessAndFallback() {
+    @Test fun cohereTranscribeSucceedsAndNeverFallsBackToWhisper() {
         val ok = Models(EnglishResult.Text("Hola mundo."))
         assertEquals(Decoded("Hola mundo.", RanOn.Ultra), ok.run(Engine.Ultra, ShortArray(16_000)))
         val failed = Models(EnglishResult.Failed)
-        assertEquals(Decoded("standard text", RanOn.UltraFailed), failed.run(Engine.Ultra, ShortArray(16_000)))
+        assertEquals(Decoded(null, RanOn.UltraFailed, note = COHERE_FAILED_NOTE), failed.run(Engine.Ultra, ShortArray(16_000)))
+        assertTrue(failed.standardGot.isEmpty())
         val missing = Models(EnglishResult.Unavailable(Unready.NoFile))
-        assertEquals(Decoded("standard text", RanOn.NoFile), missing.run(Engine.Ultra, ShortArray(16_000)))
+        assertEquals(Decoded(null, RanOn.UltraNoFile, note = COHERE_MISSING_NOTE), missing.run(Engine.Ultra, ShortArray(16_000)))
+        assertTrue(missing.standardGot.isEmpty())
+        val low = Models(EnglishResult.Unavailable(Unready.LowMemory))
+        assertEquals(Decoded(null, RanOn.UltraLowMemory, note = COHERE_LOW_MEMORY_NOTE), low.run(Engine.Ultra, ShortArray(16_000)))
+        assertTrue(low.standardGot.isEmpty())
+        val loadFailed = Models(EnglishResult.Unavailable(Unready.LoadFailed))
+        assertEquals(Decoded(null, RanOn.UltraLoadFailed, note = COHERE_LOAD_FAILED_NOTE), loadFailed.run(Engine.Ultra, ShortArray(16_000)))
+        assertTrue(loadFailed.standardGot.isEmpty())
         assertEquals(528, ModelStore.ultra.megabytes)
     }
 
@@ -183,30 +190,35 @@ class FastEnglishRoutingTest {
     @Test fun englishWithTheSwitchOnUsesTheFasterModel() {
         assertEquals(Engine.English, engineFor(options()))
     }
-    @Test fun offEveryDictationUsesTodaysModel() {
-        assertEquals(Engine.Standard, engineFor(options(fastEnglish = false)))
+    @Test fun englishWithoutFasterDictationUsesCohereByDefault() {
+        assertEquals(Engine.Ultra, engineFor(options(fastEnglish = false)))
         val models = Models(EnglishResult.Text("never"))
         assertEquals(Decoded("standard text"), models.run(Engine.Standard, ShortArray(16_000)))
         assertTrue(models.englishGot.isEmpty())
     }
-    @Test fun everyOtherLanguageStaysWithTodaysModel() {
-        for (language in DictationLanguage.entries - DictationLanguage.English)
-            assertEquals(language.name, Engine.Standard, engineFor(options(spoken = language)))
+    @Test fun everyOtherLanguageUsesCohereWhenSupportedAndWhisperOtherwise() {
+        for (language in DictationLanguage.entries - DictationLanguage.English) {
+            val expected = if (language.supportedByCohereNano) Engine.Ultra else Engine.Standard
+            assertEquals(language.name, expected, engineFor(options(spoken = language)))
+        }
         // Automatic on a German layout resolves to German before the dictation's options are made.
         val automatic = DictationLanguage.automatic(Spoken.German, listOf("en"))
-        assertEquals(Engine.Standard, engineFor(options(spoken = automatic)))
+        assertEquals(Engine.Ultra, engineFor(options(spoken = automatic)))
     }
     @Test fun pasteInEnglishStaysWithTodaysModel() {
         // Translation is Spanish spoken, English written: today's model translates, the faster one can't.
         assertEquals(Engine.Standard, engineFor(options(spoken = DictationLanguage.Spanish, translate = true)))
         assertEquals(Engine.Standard, engineFor(options(translate = true)))
     }
-    @Test fun automaticChoosingAmongSeveralLanguagesStaysWithTodaysModel() {
-        // Labs › Automatic listens for the language: which one is spoken is known only once today's model heard it.
-        assertEquals(Engine.Standard, engineFor(options(candidates = listOf(DictationLanguage.English, DictationLanguage.Spanish))))
-        // With one candidate nothing is chosen: the dictation is today's, the faster model included.
+    @Test fun automaticChoosingAmongSeveralLanguagesUsesCohereWhenAllSupported() {
+        // Labs › Automatic listens for the language: Cohere handles all supported candidates; a mix with an unsupported
+        // language stays on Whisper.
+        assertEquals(Engine.Ultra, engineFor(options(candidates = listOf(DictationLanguage.English, DictationLanguage.Spanish))))
+        assertEquals(Engine.Standard, engineFor(options(candidates = listOf(DictationLanguage.English, DictationLanguage.Norwegian))))
+        // With one candidate nothing is chosen: English with the faster lab off uses Cohere; with it on, Parakeet.
         val one = options(candidates = listOf(DictationLanguage.English))
         assertEquals(Engine.English, engineFor(one))
+        assertEquals(Engine.Ultra, engineFor(one.copy(fastEnglish = false)))
         assertEquals(listOf(DictationLanguage.English), one.languages)
         assertEquals(options().languages, one.languages)
     }
@@ -229,7 +241,7 @@ class FastEnglishRoutingTest {
         val started = options()
         val changed = started.copy(spoken = DictationLanguage.Spanish)
         assertEquals(Engine.English, engineFor(started))
-        assertEquals(Engine.Standard, engineFor(changed))
+        assertEquals(Engine.Ultra, engineFor(changed))
     }
     @Test fun aMissingFileGoesToTodaysModelSilently() {
         val models = Models(EnglishResult.Unavailable(Unready.NoFile))

@@ -61,12 +61,11 @@ internal enum class DictationLanguage(val code: String, val label: String, val l
 
     /** Cohere Transcribe 2.0 Nano covers 14 languages, of which Hex Android dictates these eight: English, Spanish,
      * German, French, Italian, Dutch, Portuguese and Polish. Norwegian, Russian, Hungarian, Swedish and Turkish stay
-     * on Whisper (and translation always does). (The lab's identifiers keep the old "Parakeet Ultra" names so saved
-     * settings load.) */
-    val supportedByParakeetUltra get() = code in ULTRA_LANGUAGES
+     * on Whisper (and translation always does). */
+    val supportedByCohereNano get() = code in COHERE_LANGUAGES
 
     companion object {
-        private val ULTRA_LANGUAGES = setOf("en", "es", "de", "fr", "it", "nl", "pt", "pl")
+        private val COHERE_LANGUAGES = setOf("en", "es", "de", "fr", "it", "nl", "pt", "pl")
         fun matching(code: String?): DictationLanguage? = when (code) {
             "no", "nb", "nn" -> Norwegian
             // Android's Locale still names Indonesian by its legacy ISO 639 code, "in".
@@ -144,8 +143,6 @@ internal data class SpeechOptions(val style: Style, val spoken: DictationLanguag
                                    /** Custom terms plus any learned fixed word with a capital: formatting forces
                                     * exactly these spellings, never the plain learned words. */
                                    val vocabulary: List<String> = emptyList(), val fastEnglish: Boolean = false,
-                                   /** Labs › multilingual dictation: Cohere Transcribe 2.0 Nano for supported languages. */
-                                   val parakeetUltra: Boolean = false,
                                    /** Labs › Learn from my fixes' active fixes, applied to the raw transcript. */
                                    val fixes: List<DictationFix> = emptyList(),
                                    /** Whether the lab was on when the dictation started; its tracking is keyboard-only. */
@@ -263,10 +260,6 @@ internal class SpeechPreferences(private val context: Context) {
     var fastEnglish: Boolean
         get() = prefs.getBoolean("fastEnglish", false)
         set(value) { prefs.edit().putBoolean("fastEnglish", value).apply() }
-    // Labs › multilingual dictation, off by default: supported languages use the downloaded Cohere Nano model.
-    var parakeetUltra: Boolean
-        get() = prefs.getBoolean("parakeetUltra", false)
-        set(value) { prefs.edit().putBoolean("parakeetUltra", value).apply() }
     // Faster English dictation turned off by hand (its switch or Delete download): Labs › Pick the English model for this
     // phone never turns it on again. Kept when that lab goes off.
     var fastEnglishOffByHand: Boolean
@@ -313,7 +306,7 @@ internal class SpeechPreferences(private val context: Context) {
         // as iOS's spellings do; their other words are recognition hints alone.
         val vocabulary = forcedSpellings(terms, learned, learnFixes, translated)
         return SpeechOptions(style, spoken, clean, translated, lowercase, endWithPeriod, formatLists, spokenPunctuation,
-            vocabulary, fastEnglish, parakeetUltra, learned, learnFixes, recognitionHints(terms, learned, learnFixes, translated),
+            vocabulary, fastEnglish, learned, learnFixes, recognitionHints(terms, learned, learnFixes, translated),
             if (customVocabulary) wordReplacements else emptyList(), candidates)
     }
 }

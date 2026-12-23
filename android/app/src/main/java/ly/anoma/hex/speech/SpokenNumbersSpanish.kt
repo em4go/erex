@@ -107,7 +107,7 @@ internal object SpokenNumbersSpanish {
     private fun atSentenceStart(text: String, tokens: List<Tok>, i: Int): Boolean {
         if (i == 0) return true
         val gap = text.substring(tokens[i - 1].end, tokens[i].start)
-        return gap.any { it in ".!?\n" }
+        return gap.any { it in ".!?¿¡\n:;«»" }
     }
 
     /** A phrase with a capitalised word mid-sentence reads as a name, not a number. */
@@ -199,6 +199,8 @@ internal object SpokenNumbersSpanish {
             if (next != null && joinOk(text, tokens, hourParsed.second)) {
                 if (next.word == "y" && after?.word == "media" && joinOk(text, tokens, hourParsed.second + 1))
                     return (hourParsed.second + 2) to "$hour:30"
+                if (next.word == "y" && after?.word == "cuarto" && joinOk(text, tokens, hourParsed.second + 1))
+                    return (hourParsed.second + 2) to "$hour:15"
                 if (next.word == "menos" && after?.word == "cuarto" && joinOk(text, tokens, hourParsed.second + 1)) {
                     val h = if (hour == 1) 12 else hour - 1
                     return (hourParsed.second + 2) to "$h:45"
@@ -285,6 +287,16 @@ internal object SpokenNumbersSpanish {
             if (after.word == "por" && tokens.getOrNull(next + 1)?.word == "ciento" &&
                 joinOk(text, tokens, next + 1))
                 return (next + 2) to "${formatEs(value)}%"
+        }
+        // "dos puntos" is the spoken colon command (the time form "las tres dos puntos treinta" is handled
+        // above), never the number two before "puntos" — unless "puntos" is followed by a word that keeps
+        // it a plural noun ("tengo dos puntos en el examen").
+        val following = tokens.getOrNull(next)
+        if (tok.word == "dos" && following?.word == "puntos" && joinOk(text, tokens, next)) {
+            val after = tokens.getOrNull(next + 1)
+            if (after != null && joinOk(text, tokens, next + 1) &&
+                after.word !in setOf("de", "del", "es", "era", "fue", "son", "está", "estaba", "para", "en", "que"))
+                return null
         }
         if (!converts(text, tokens, i, value to next, protectedWords)) return null
         return next to formatEs(value)

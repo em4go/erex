@@ -52,6 +52,10 @@ import ly.anoma.hex.BuildConfig
 import ly.anoma.hex.MainActivity
 import ly.anoma.hex.R
 import ly.anoma.hex.diagnostics.Diagnostics
+import ly.anoma.hex.speech.COHERE_FAILED_NOTE
+import ly.anoma.hex.speech.COHERE_LOAD_FAILED_NOTE
+import ly.anoma.hex.speech.COHERE_LOW_MEMORY_NOTE
+import ly.anoma.hex.speech.COHERE_MISSING_NOTE
 import ly.anoma.hex.speech.LOW_MEMORY_NOTE
 import ly.anoma.hex.speech.MIC_MUTED_NOTE
 import ly.anoma.hex.speech.LocalSpeech
@@ -100,6 +104,10 @@ internal fun Context.speechNote(note: String?) = when (note) {
     "Recording interrupted" -> getString(R.string.keyboard_note_interrupted)
     "A segment couldn't be transcribed" -> getString(R.string.keyboard_note_segment)
     LOW_MEMORY_NOTE -> getString(R.string.keyboard_note_low_memory)
+    COHERE_MISSING_NOTE -> getString(R.string.keyboard_note_cohere_missing)
+    COHERE_LOW_MEMORY_NOTE -> getString(R.string.keyboard_note_cohere_low_memory)
+    COHERE_LOAD_FAILED_NOTE -> getString(R.string.keyboard_note_cohere_load)
+    COHERE_FAILED_NOTE -> getString(R.string.keyboard_note_cohere_failed)
     else -> note
 }
 
@@ -948,7 +956,7 @@ class HexKeyboard : InputMethodService() {
      * dropped when that field is gone. */
     private fun commitSpeech(text: String, heard: String, options: SpeechOptions, spokenIn: Int, job: Long) {
         if (field.takes(spokenIn, currentInputConnection != null, engine.secure)) {
-            if (!insertSpoken(text, heard, options)) {
+            if (!insertSpoken(text, heard, options, job)) {
                 // The editor refused the commit: keep the dictation (offered here once) instead of
                 // losing it silently, exactly as when its field went away.
                 engine.cancelDictationPreview(job)
@@ -961,14 +969,14 @@ class HexKeyboard : InputMethodService() {
         }
         leaveVoiceOnly()
     }
-    private fun insertSpoken(text: String, heard: String, options: SpeechOptions): Boolean {
+    private fun insertSpoken(text: String, heard: String, options: SpeechOptions, owner: Long = 0L): Boolean {
         // Read now, so a toggle or text changed while it transcribed applies to this dictation. Hex's own
         // fields, such as Settings' practice box, never get the signature.
         val own = currentInputEditorInfo?.packageName == packageName
         val signed = if (own) null else Signature.append(text, preferences.signatureText, preferences.signature,
             preferences.signatureSameLine)
         return engine.insertDictation(signed ?: text, if (options.translate) "en" else options.spoken.code, signed != null,
-            heard, options.learnFixes && preferences.learnFixes && !options.translate)
+            heard, options.learnFixes && preferences.learnFixes && !options.translate, owner)
     }
 
     /** A dictation whose field went away, held in memory only for [KEPT_MS], never written to disk, the clipboard or a
@@ -1133,9 +1141,7 @@ class HexKeyboard : InputMethodService() {
         }
         // UI_HIDDEN (20) and BACKGROUND (40) are lifecycle states, not memory pressure: don't drop the speech model
         // each time the keyboard hides; it still frees after KEEP_MS in Whisper.kt or under real pressure.
-        if ((level in TRIM_MEMORY_RUNNING_LOW..TRIM_MEMORY_RUNNING_CRITICAL) || level >= TRIM_MEMORY_MODERATE) {
-            SpeechModel.releaseSoon()
-        }
+        SpeechModel.onTrimMemory(level)
         if (level >= TRIM_MEMORY_RUNNING_LOW) ClipboardHistory.trimMemory()
         // Only unload Faro NWP under severe memory pressure or deep background (never on routine UI_HIDDEN=20).
         if (level == TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_MODERATE) {

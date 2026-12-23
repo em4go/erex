@@ -247,8 +247,11 @@ internal object SpokenPunctuation {
             fun spaced(rest: String) = if (rest.isEmpty() && wordAfter) " " else rest
             when (val mark = command.mark) {
                 is Attach -> {
-                    trimEnd(" \t" + pauseMarks)
-                    out.append(mark.mark).append(spaced(rest(" \t" + pauseMarks)))
+                    // Model-written commas/semicolons and a duplicate of the same mark give way; a sentence mark
+                    // such as `?` before a spoken command ("¿Qué tal? coma luego") is kept.
+                    val trim = " \t,;:" + mark.mark
+                    trimEnd(trim)
+                    out.append(mark.mark).append(spaced(rest(trim)))
                     capitalizeNext = mark.mark in ".?!"
                 }
                 is LineEnd -> {

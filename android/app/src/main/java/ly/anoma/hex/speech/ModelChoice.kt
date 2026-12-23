@@ -42,10 +42,12 @@ internal object ModelChoice {
     const val MIN_KEPT_MS = 6_000L
 
     /** [times] as the rule sees it, or null when it isn't measured at all: faster English dictation was on when it started
-     * ([SpeechOptions.fastEnglish]), another model than the standard one wrote it, or no text went in. [scale] multiplies
+     * ([SpeechOptions.fastEnglish]), another model than the default wrote it, or no text went in. [scale] multiplies
      * the decode's time (debug builds' HexDecodeScale; 1 elsewhere). */
     fun sample(times: DictationTimes, options: SpeechOptions, scale: Double = 1.0): ChoiceSample? {
-        if (options.fastEnglish || options.parakeetUltra || times.ran != RanOn.Standard || times.insertedMs == null) return null
+        if (options.fastEnglish || times.insertedMs == null) return null
+        // The default English model is Cohere Nano; a dictation it wrote counts like Whisper's did.
+        if (times.ran != RanOn.Standard && times.ran != RanOn.Ultra) return null
         val retried = times.timings?.let { it.size >= 10 && it[8] > 0 } ?: false
         return ChoiceSample(engineFor(options.copy(fastEnglish = true)) == Engine.English, times.keptMs,
             (times.decodeWallMs * scale).toLong(), times.model, retried)

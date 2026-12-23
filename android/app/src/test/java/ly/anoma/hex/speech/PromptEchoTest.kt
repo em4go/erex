@@ -35,6 +35,11 @@ class PromptEchoTest {
         assertEquals("Hello world.", PromptEcho.drop("Hello world.", listOf("GitHub")))
     }
 
+    @Test fun aRealSentenceMatchingASingleTermIsNotAnEcho() {
+        assertEquals("Claude. ¿Qué opinas?", PromptEcho.drop("Claude. ¿Qué opinas?", listOf("Claude")))
+        assertEquals("", PromptEcho.drop("hotwords: Claude", listOf("Claude")))
+    }
+
     @Test fun numberWordsFoldLikeTheScorer() {
         assertEquals("", PromptEcho.drop("one two three", listOf("1", "2", "3")))
     }

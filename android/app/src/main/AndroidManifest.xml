@@ -23,7 +23,7 @@
             <action android:name="androidx.content.action.LOAD_EMOJI_FONT" />
         </intent>
     </queries>
-    <application android:label="@string/app_name" android:icon="@mipmap/ic_launcher"
+    <application android:name=".HexApp" android:label="@string/app_name" android:icon="@mipmap/ic_launcher"
         android:theme="@style/HexApp" android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules" android:usesCleartextTraffic="false" android:supportsRtl="true">
         <!-- Skip AndroidX Startup's initializers: EmojiCompat is configured manually with LOAD_STRATEGY_MANUAL off

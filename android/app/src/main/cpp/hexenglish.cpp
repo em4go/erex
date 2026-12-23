@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <mutex>
 #include <new>
 #include <string>
@@ -83,8 +84,11 @@ struct AffinityGuard {
 };
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_ly_anoma_hex_speech_Parakeet_load(JNIEnv *env, jobject, jstring file, jint threads, jlong fastCores) {
+Java_ly_anoma_hex_speech_Parakeet_load(JNIEnv *env, jobject, jstring file, jint threads, jlong fastCores,
+                                       jboolean packWeights) {
     try {
+        // CPU_REPACK is read by transcribe.cpp at open; select auto (dotprod builds repack) or none (keep mmap).
+        setenv("TRANSCRIBE_CPU_PACK", packWeights ? "auto" : "none", 1);
         // Nothing transcribe.cpp logs reaches logcat: some of it names words it heard.
         static const bool quiet = [] { transcribe_log_set([](transcribe_log_level, const char *, void *) {}, nullptr); return true; }();
         (void) quiet;

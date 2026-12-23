@@ -115,14 +115,13 @@ class MainActivity : ComponentActivity() {
         for (name in listOf(Settings.Secure.DEFAULT_INPUT_METHOD, Settings.Secure.ENABLED_INPUT_METHODS))
             contentResolver.registerContentObserver(Settings.Secure.getUriFor(name), false, changed)
         refresh()
-        ModelStore.small.refresh(this)
         ModelStore.english.refresh(this)
         ModelStore.ultra.refresh(this)
         setContent {
             HexTheme {
                 BackHandler(page == 2) { go(1) }
                 BackHandler(page == 1 && setup.ready) { go(3) }
-                val model = ModelStore.small.state.collectAsState().value
+                val model = ModelStore.ultra.state.collectAsState().value
                 if (page == 3) HexSettings(setup, speech, typing, model, ::modelRowAction,
                     phase, transcript, notice, ::dictate, { capture.cancel(sound = true) }, { transcript = "" }, { go(it) },
                     { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
@@ -144,12 +143,12 @@ class MainActivity : ComponentActivity() {
             SpeechPhase.Transcribing -> Unit
         }
     }
-    /** The speech model's download, from setup's first tap: it waits for Wi-Fi on mobile data (ModelStore). */
-    private fun downloadModel() = ModelStore.small.download(this)
+    /** The speech model's download, from setup's first tap: Cohere Nano, by default; it waits for Wi-Fi on mobile data. */
+    private fun downloadModel() = ModelStore.ultra.download(this)
     /** The speech model row's action: Download or Try again, or, while it waits for Wi-Fi, the download on mobile data. */
     private fun modelRowAction() {
-        if (ModelStore.small.state.value == ModelStore.State.WaitingForWifi) ModelStore.small.useMobileData(this)
-        else ModelStore.small.download(this)
+        if (ModelStore.ultra.state.value == ModelStore.State.WaitingForWifi) ModelStore.ultra.useMobileData(this)
+        else ModelStore.ultra.download(this)
     }
     private fun go(target: Int) {
         val next = target.coerceIn(1, 3)
@@ -327,7 +326,7 @@ private fun Practice(text: String, change: (String) -> Unit, setup: Setup, choos
             else -> stringResource(R.string.setup_try_built_in)
         }
         builtIn == false -> null
-        model is ModelStore.State.Loading -> stringResource(R.string.setup_try_model_loading, model.percent)
+        model is ModelStore.State.Loading -> stringResource(R.string.setup_try_model_loading_cohere, model.percent)
         model is ModelStore.State.Retry || model == ModelStore.State.WaitingForWifi -> modelStatus(model)
         else -> null
     }
@@ -385,16 +384,16 @@ private fun SetupRow(title: String, note: String, ready: Boolean) {
 }
 
 /** The speech model's state in a few words, the same in setup and in Dictation. */
-@Composable internal fun modelStatus(state: ModelStore.State) = when (state) {
+@Composable internal fun modelStatus(state: ModelStore.State, size: Int = ModelStore.ultra.megabytes) = when (state) {
     ModelStore.State.Ready -> stringResource(R.string.model_ready)
-    ModelStore.State.Available -> stringResource(R.string.model_available)
+    ModelStore.State.Available -> stringResource(R.string.model_not_downloaded)
     is ModelStore.State.Retry -> stringResource(when (state.problem) {
-        ModelStore.Problem.Connection -> R.string.model_no_connection
-        ModelStore.Problem.Space -> R.string.model_no_space
-        ModelStore.Problem.Server -> R.string.model_stopped
+        ModelStore.Problem.Connection -> R.string.model_no_connection_download
+        ModelStore.Problem.Space -> R.string.model_no_space_download
+        ModelStore.Problem.Server -> R.string.model_download_stopped
     })
-    is ModelStore.State.Loading -> stringResource(R.string.model_loading, state.percent)
-    ModelStore.State.WaitingForWifi -> stringResource(R.string.model_waiting_wifi)
+    is ModelStore.State.Loading -> stringResource(R.string.model_loading_size, size, state.percent)
+    ModelStore.State.WaitingForWifi -> stringResource(R.string.model_waiting_wifi_size, size)
 }
 internal fun modelAction(state: ModelStore.State) = when (state) {
     ModelStore.State.Available -> R.string.model_download
@@ -408,7 +407,7 @@ internal fun modelAction(state: ModelStore.State) = when (state) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.heightIn(min = 54.dp)) {
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.model_title), fontWeight = FontWeight.Medium)
-                Text(if (state == ModelStore.State.Available) stringResource(R.string.setup_model_size) else modelStatus(state),
+                Text(if (state == ModelStore.State.Available) stringResource(R.string.setup_model_size_cohere, ModelStore.ultra.megabytes) else modelStatus(state),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
             // Setup's first tap starts the download; the row keeps Try again and, waiting for Wi-Fi, Use mobile data.

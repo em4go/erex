@@ -1,6 +1,7 @@
 package ly.anoma.hex.speech
 
 import android.app.ActivityManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.AssetManager
 import android.util.Log
@@ -31,15 +32,27 @@ internal interface Recognizer {
     fun timed(times: DictationTimes, options: SpeechOptions) {}
 }
 
-/** Shown when a shortage of memory sent an English dictation to today's model; at most once a day. */
+/** Shown when a shortage of memory sent an English dictation to Whisper; at most once a day. */
 internal const val LOW_MEMORY_NOTE = "Low on memory: used standard dictation."
+/** Cohere Nano is the default speech model for its eight languages and never falls back to Whisper. */
+internal const val COHERE_MISSING_NOTE = "Cohere Nano isn't downloaded. Download it in Dictation settings."
+internal const val COHERE_LOW_MEMORY_NOTE = "Not enough memory for Cohere Nano."
+internal const val COHERE_LOAD_FAILED_NOTE = "Cohere Nano couldn't load. Try again."
+internal const val COHERE_FAILED_NOTE = "Cohere Nano couldn't transcribe. Try again."
+/** Available memory (and not Android's low-memory flag) Cohere Nano needs before loading: its own peaks are
+ * 602–834 MiB, so 800 MB left no room for the app's heap or the allocator. */
+internal const val COHERE_MIN_AVAIL_MEMORY = 1_200_000_000L
+/** Free memory above which Cohere's CPU Q8_0 weight repack is used; tighter phones keep the file mapping. */
+internal const val COHERE_REPACK_MIN_AVAIL_MEMORY = 1_500_000_000L
+internal fun cohereFitsMemory(availMem: Long, lowMemory: Boolean) = !lowMemory && availMem >= COHERE_MIN_AVAIL_MEMORY
+internal fun coherePacksWeights(availMem: Long, lowMemory: Boolean) = !lowMemory && availMem >= COHERE_REPACK_MIN_AVAIL_MEMORY
 
 internal class LocalSpeech(private val app: Context) : Recognizer {
     override fun prepare(options: SpeechOptions) = SpeechModel.prepare(app, engineFor(options))
     override fun decode(pcm: ShortArray, count: Int, options: SpeechOptions, job: Long): Heard {
         val decoded = SpeechModel.decode(app, pcm, count, options, job)
-        return Heard(decoded.text, if (decoded.lowMemory && lowMemoryNoteDue()) LOW_MEMORY_NOTE else null,
-            decoded.choice?.takeIf { it.probabilities != null }?.language)
+        val note = decoded.note ?: (if (decoded.lowMemory && lowMemoryNoteDue()) LOW_MEMORY_NOTE else null)
+        return Heard(decoded.text, note, decoded.choice?.takeIf { it.probabilities != null }?.language)
     }
     override fun abort(job: Long) = SpeechModel.abort(job)
     override fun spent(job: Long) = SpeechModel.spent(job)
@@ -74,8 +87,6 @@ internal object SpeechModel {
     /** Android's available memory below which a Parakeet dictation keeps today's model, when that is the one loaded,
      * rather than load another: loading is what gets the keyboard's process killed. */
     private const val SHORT_OF_MEMORY = 300_000_000L
-    /** Higher available memory threshold for the multilingual model (Cohere Transcribe 2.0 Nano Q8_0, 528 MB). */
-    private const val SHORT_OF_MEMORY_ULTRA = 800_000_000L
 
     /** Debug builds only: core ratings that stand in for the kernel's, so an emulator (which rates none) can take the
      * pinned branch once. MainActivity sets it from `--es cpu_capacity 300,300,1024,1024` before anything reads them. */
@@ -117,7 +128,15 @@ internal object SpeechModel {
 
     @Synchronized fun prepare(app: Context, engine: Engine): Boolean {
         val before = opened
-        if (engine == Engine.Standard || openParakeet(app, engine) != null) { load(app); ensurePool() }
+        if (engine == Engine.Standard) { load(app); ensurePool() }
+        else {
+            val unavailable = openParakeet(app, engine)
+            // Faster English's existing fallback can preload Whisper; Cohere never falls back.
+            if (unavailable != null && engine == Engine.English) { load(app); ensurePool() }
+            // Cohere initializes its scheduler, KV cache and persistent threadpool lazily on the first decode;
+            // do a short discardable warm-up now, while the person is still speaking.
+            if (engine == Engine.Ultra && unavailable == null && opened != before) warmUpUltra()
+        }
         keep()
         return opened != before
     }
@@ -151,7 +170,8 @@ internal object SpeechModel {
         val before = opened
         decodeAt = 0L; decodeCpu = -1L; whisperRan = false
         val requested = engineFor(options)
-        val engine = if (requested != Engine.Standard && job == quickFailedJob) Engine.Standard else requested
+        // Faster English's fallback keeps later segments on Whisper after it already failed once; Cohere never does.
+        val engine = if (requested == Engine.English && job == quickFailedJob) Engine.Standard else requested
         val decoded = transcribe(engine, pcm, count, { abandoned == job },
             english = { audio, n ->
                 openParakeet(app, engine) ?: if (engine == Engine.Ultra)
@@ -161,8 +181,7 @@ internal object SpeechModel {
             },
             standard = { audio, n -> decodeStandard(app, audio, n, options.languages.joinToString(",") { it.code }, options.translate,
                 whisperPrompt(options.recognitionHints), job) })
-        if (requested != Engine.Standard && decoded.ran != RanOn.Standard &&
-            decoded.ran != if (requested == Engine.Ultra) RanOn.Ultra else RanOn.Faster) quickFailedJob = job
+        if (requested == Engine.English && decoded.ran != RanOn.Faster) quickFailedJob = job
         val ended = System.nanoTime()
         val started = if (decodeAt != 0L) decodeAt else ended
         val processor = cpuMs().let { if (it < 0 || decodeCpu < 0) -1L else it - decodeCpu }
@@ -350,14 +369,15 @@ internal object SpeechModel {
         if (parakeet != 0L && parakeetKind == kind) return null
         val store = if (kind == Engine.Ultra) ModelStore.ultra else ModelStore.english
         if (store.installed(app) == null) return EnglishResult.Unavailable(Unready.NoFile)
-        val minMem = if (kind == Engine.Ultra) SHORT_OF_MEMORY_ULTRA else SHORT_OF_MEMORY
         // Check memory before hashing a model file that wouldn't be loaded anyway (the marker makes this cheap after
         // the first check, but a fresh or changed file is 135–528 MB).
-        if (shortOfMemory(app, minMem)) return EnglishResult.Unavailable(Unready.LowMemory)
+        val outOfMemory = if (kind == Engine.Ultra) !cohereMemoryOk(app) else shortOfMemory(app, SHORT_OF_MEMORY)
+        if (outOfMemory) return EnglishResult.Unavailable(Unready.LowMemory)
         val file = store.verified(app) ?: return EnglishResult.Unavailable(Unready.NoFile)
         unload(); freeParakeet()
+        val pack = if (kind == Engine.Ultra) ultraCpuPack(app) else true
         val loadedSession = try {
-            Parakeet.load(file.absolutePath, threads, poolMask)
+            Parakeet.load(file.absolutePath, threads, poolMask, pack)
         } catch (_: UnsatisfiedLinkError) {
             return EnglishResult.Unavailable(Unready.LoadFailed)
         }
@@ -372,6 +392,38 @@ internal object SpeechModel {
     }
 
     private fun freeParakeet() { if (parakeet != 0L) Parakeet.free(parakeet); parakeet = 0L; parakeetKind = null }
+
+    /** A tiny discardable Cohere decode to build its lazy scheduler/KV/threadpool while the user speaks;
+     * output, timings and usage are ignored. */
+    private fun warmUpUltra() {
+        if (parakeet == 0L) return
+        try {
+            val pcm = ShortArray(8_000)
+            Parakeet.decode(parakeet, pcm, pcm.size, null, "en", false, 0L)
+        } catch (_: Throwable) {}
+    }
+
+    /** CPU packing is faster but copies the weights into anonymous memory; keep it only when plenty of RAM is free. */
+    private fun ultraCpuPack(app: Context): Boolean {
+        if (BuildConfig.DEBUG && Log.isLoggable("HexCpuPack", Log.DEBUG)) return false
+        val info = ActivityManager.MemoryInfo()
+        app.getSystemService(ActivityManager::class.java)?.getMemoryInfo(info) ?: return true
+        return coherePacksWeights(info.availMem, info.lowMemory)
+    }
+
+    private fun cohereMemoryOk(app: Context): Boolean {
+        if (BuildConfig.DEBUG && Log.isLoggable("HexLowMemory", Log.DEBUG)) return false
+        val info = ActivityManager.MemoryInfo()
+        app.getSystemService(ActivityManager::class.java)?.getMemoryInfo(info) ?: return true
+        return cohereFitsMemory(info.availMem, info.lowMemory)
+    }
+
+    /** Android memory pressure: release the model under real pressure only. Routine UI_HIDDEN/BACKGROUND
+     * callbacks (20/40) keep it warm; a later dictation shouldn't pay a cold load. */
+    fun onTrimMemory(level: Int) {
+        if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE) releaseSoon()
+    }
 
     private fun shortOfMemory(app: Context, threshold: Long = SHORT_OF_MEMORY): Boolean {
         // Debug builds only: "adb shell setprop log.tag.HexLowMemory DEBUG" acts out a shortage, to see the fallback.

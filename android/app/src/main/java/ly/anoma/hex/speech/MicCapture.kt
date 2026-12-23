@@ -67,24 +67,35 @@ internal class SpeechEdges(private val rate: Int = 16_000) {
  * like [SpeechEdges]: [block] returns true once, when the segment ending at this block should be handed to the
  * transcriber; the caller then resets the buffer and this segmenter. Conservative on purpose: a short
  * dictation (or one without a real pause) never seals and takes exactly the old single-decode path.
- * A segment past the engines' own windows is still safe: Whisper long-form windows at 30 s with
- * timestamps, and transcribe.cpp's Cohere splits audio over 35 s internally at its quietest 100 ms
- * window (verified in the pinned source, arch/cohere_v2/longform.cpp). */
+ * The hard bound is 30 s, within Cohere's single 30-35 s window (longer audio it splits internally without
+ * overlap); the recorder cuts continuous speech at its quietest 100 ms window before this bound and carries
+ * the suffix into the next segment, so a word is not split at an arbitrary block. */
 internal const val SEGMENT_PAUSE_MS = 700
 internal const val SEGMENT_MIN_MS = 6_000
-internal const val SEGMENT_HARD_MS = 55_000
+/** The first segment may seal after [SEGMENT_FIRST_MIN_MS], so a pause in a short dictation gives an early
+ * preview; later segments keep [SEGMENT_MIN_MS] so they decode in comfortable batches. */
+internal const val SEGMENT_FIRST_MIN_MS = 3_000
+internal const val SEGMENT_HARD_MS = 30_000
 /** Past this much sealed-but-undecoded audio, further segments stop being decoded live (their PCM waits
- * as pending chunks for one decode at the end): previews stop lagging further behind the voice instead
- * of the transcriber queue growing without bound when decode runs slower than speech. */
+ * as pending chunks and is drained in order once the transcriber catches up, or decoded at the end). */
 internal const val SEGMENT_BACKLOG_MS = 20_000
+/** Hard memory bound for pending segment PCM (about three minutes of 16 kHz mono): far beyond normal use,
+ * it stops a dictation whose decoder has fallen minutes behind rather than letting memory grow without bound. */
+internal const val SEGMENT_PENDING_MAX_MS = 180_000
 
 internal class PauseSegmenter(private val rate: Int = 16_000, private val pauseMs: Int = SEGMENT_PAUSE_MS,
-                              private val minMs: Int = SEGMENT_MIN_MS, private val hardMs: Int = SEGMENT_HARD_MS) {
+                              private val minMs: Int = SEGMENT_MIN_MS, private val hardMs: Int = SEGMENT_HARD_MS,
+                              private val firstMinMs: Int = SEGMENT_FIRST_MIN_MS) {
     private var voiced = 0
     private var lastVoicedEnd = 0
+    private var sealed = false
+    /** Whether the latest seal was the hard duration bound rather than a pause. */
+    var lastWasHard = false
+        private set
 
     /** Feed one block starting at segment-local sample [at]; true when the segment should seal at its end. */
     fun block(at: Int, n: Int, isVoiced: Boolean): Boolean {
+        lastWasHard = false
         if (isVoiced) {
             voiced += n
             lastVoicedEnd = at + n
@@ -92,21 +103,36 @@ internal class PauseSegmenter(private val rate: Int = 16_000, private val pauseM
         val end = at + n
         // The hard bound only seals speech: an all-silence stretch seals nothing (the recorder discards it
         // at the buffer bound instead of queueing a decode of nothing).
-        if (voiced > 0 && end >= rate.toLong() * hardMs / 1000) return true
+        if (voiced > 0 && end >= rate.toLong() * hardMs / 1000) {
+            lastWasHard = true
+            sealed = true
+            return true
+        }
         val paused = voiced > 0 && end - lastVoicedEnd >= rate.toLong() * pauseMs / 1000
-        return paused && end >= rate.toLong() * minMs / 1000
+        val minimum = if (sealed) minMs else firstMinMs
+        return if (paused && end >= rate.toLong() * minimum / 1000) {
+            sealed = true
+            true
+        } else false
     }
 
     fun reset() {
         voiced = 0
         lastVoicedEnd = 0
+        lastWasHard = false
     }
 }
 
 /** Fase 2 step 2: the raw words of every segment decoded so far, in spoken order. Blank and failed
- * segments contribute nothing. Pure, so the preview and the final assembly can never disagree. */
-internal fun joinedSegments(heards: List<Heard>): String =
-    heards.mapNotNull { it.text }.filter { it.isNotBlank() }.joinToString(" ")
+ * segments contribute nothing. The seam between two segments is repaired (dangling period, artificial
+ * capital) so the preview and the final assembly never disagree. */
+internal fun joinedSegments(heards: List<Heard>, options: SpeechOptions? = null): String {
+    val texts = heards.mapNotNull { it.text }.filter { it.isNotBlank() }
+    if (texts.isEmpty()) return ""
+    val terms = options?.let { it.vocabulary + it.hints } ?: emptyList()
+    val language = options?.let { if (it.translate) "en" else it.spoken.code }
+    return SegmentJoiner.joinAll(texts, terms, language)
+}
 
 /** Whether a silent final segment can be skipped: only once a voiced segment was sealed before it, so a short
  * dictation with no seal still decodes whatever the edge detector saw. */
@@ -257,12 +283,17 @@ internal class MicCapture(
         /** Fase 2: raw results of segments sealed mid-recording, in spoken order (guarded by itself). The
          * final segment joins them at ✓; short dictations seal none and this stays empty. */
         val segmentHeards = mutableListOf<Heard>()
+        /** PCM of each sealed segment, aligned with [segmentHeards], so doubtful seams can be decoded again
+         * together at the end; released with the ticket after its text went in. */
+        val segmentAudio = mutableListOf<ShortArray?>()
         /** Kept samples across sealed segments, so Diagnostics' kept time spans the whole dictation. */
         @Volatile var segmentKept = 0
         /** At least one voiced segment was sealed, queued or held for the end; a silent final segment isn't decoded. */
         var sealedAny = false
-        /** Segment PCM waiting behind the backlog bound, decoded as one batch inside the final decode. */
+        /** Segment PCM waiting behind the backlog bound, drained in order once the transcriber catches up. */
         val pendingChunks = mutableListOf<ShortArray>()
+        /** Whether a transcriber task is already draining [pendingChunks] for this dictation. */
+        var drainScheduled = false
         /** Samples sealed but not yet decoded (queued jobs' PCM plus [pendingChunks]). */
         var backlogSamples = 0
         /** Decode times accumulated over sealed segments, so Diagnostics/Usage/ModelChoice see the whole
@@ -462,20 +493,180 @@ internal class MicCapture(
             spent.decodeMs)
     }
 
+    /** Re-decodes pause seams that are likely artifacts of decoding segments in isolation: a sealed chunk
+     * ending in `?` (it may only have sounded complete before the words after it), and a failed/empty
+     * segment with neighbours. Each window is decoded as one clip; if it still ends in `?` and more pieces
+     * follow, it grows through the next piece. Never loses cached words: a failed or empty re-decode keeps
+     * the pieces it had, after one last-resort attempt on all kept audio (desktop's full-clip fallback). */
+    private fun redecodeSeams(ticket: Ticket, pieces: List<SegmentPiece>): List<Heard> {
+        if (pieces.isEmpty()) return emptyList()
+        val resolved = pieces.map { it.heard }.toMutableList()
+        val texts = pieces.map { it.heard.text.orEmpty() }.toMutableList()
+        val gaps = pieces.indices.filter { texts[it].isBlank() && pieces[it].pcm != null }
+        val initial = SegmentSeams.windows(texts, gaps)
+        if (initial.isEmpty()) return resolved
+        val queued = ArrayDeque(initial)
+        var fullTried = false
+        while (queued.isNotEmpty()) {
+            if (ticket.cancelled) return resolved
+            var window = queued.removeFirst()
+            var attempts = 0
+            var text: String? = null
+            while (attempts <= pieces.size) {
+                val audio = SegmentSeams.audio(pieces, window) ?: break
+                val heard = try {
+                    recognizer.decode(audio, audio.size, ticket.options, ticket.job)
+                } catch (_: Throwable) { null }
+                accumulateSpent(ticket, recognizer.spent(ticket.job))
+                if (ticket.cancelled) return resolved
+                val candidate = heard?.text?.trim()
+                if (candidate.isNullOrEmpty()) break
+                if (window.end < pieces.size && SegmentSeams.asksAtSeam(candidate)) {
+                    val grown = SegmentSeams.grow(window, queued)
+                    if (grown.end <= window.end) break
+                    window = grown
+                    attempts++
+                    continue
+                }
+                text = candidate
+                break
+            }
+            if (text != null) {
+                val original = resolved[window.start]
+                resolved[window.start] = Heard(text, null, original.spoken)
+                for (i in window.start + 1 until window.end) resolved[i] = Heard("", null, null)
+                continue
+            }
+            if (!fullTried) {
+                fullTried = true
+                val full = SegmentSeams.allAudio(pieces)
+                if (full != null) {
+                    val heard = try {
+                        recognizer.decode(full, full.size, ticket.options, ticket.job)
+                    } catch (_: Throwable) { null }
+                    accumulateSpent(ticket, recognizer.spent(ticket.job))
+                    val fullText = heard?.text?.trim()
+                    if (!ticket.cancelled && !fullText.isNullOrEmpty()) {
+                        val spoken = pieces.lastOrNull { it.heard.spoken != null }?.heard?.spoken
+                        return listOf(Heard(fullText, null, spoken))
+                    }
+                }
+            }
+        }
+        return resolved
+    }
+
     /** The final decode failed: whatever segments already decoded still go in (with the failure as their
      * note) instead of taking the whole dictation down with the last segment. */
     private fun completeWithPriorOrFail(ticket: Ticket, failedNote: String) {
         val prior = synchronized(ticket.segmentHeards) { ticket.segmentHeards.toList() }
-        val joined = joinedSegments(prior)
+        val options = segmentOptions(ticket.options, prior)
+        val joined = joinedSegments(prior, options)
         if (joined.isBlank()) {
             complete(ticket, failedNote, failed = true)
             return
         }
-        val options = segmentOptions(ticket.options, prior)
         val text = SpokenText.format(joined, options)
         if (text.isEmpty()) complete(ticket, "No speech heard")
         else complete(ticket, dictationNote(SEGMENT_FAILED_NOTE, prior.firstNotNullOfOrNull { it.note }),
             text, joined, options)
+    }
+
+    /** Appends a decoded segment's result and PCM in spoken order. */
+    private fun storeSegment(ticket: Ticket, segmentPcm: ShortArray, decoded: Heard) {
+        val heard = if (decoded.text == null)
+            Heard(null, decoded.note ?: SEGMENT_FAILED_NOTE, decoded.spoken) else decoded
+        synchronized(ticket.segmentHeards) {
+            ticket.segmentHeards += heard
+            ticket.segmentAudio += segmentPcm
+        }
+    }
+
+    private fun storeFailedSegment(ticket: Ticket, segmentPcm: ShortArray) {
+        synchronized(ticket.segmentHeards) {
+            ticket.segmentHeards += Heard(null, SEGMENT_FAILED_NOTE)
+            ticket.segmentAudio += segmentPcm
+        }
+    }
+
+    /** Publishes the formatted text decoded so far while recording continues; the surface decides whether
+     * its field is still the one spoken in. */
+    private fun publishPreview(ticket: Ticket) {
+        if (ticket.cancelled || ticket.finish) return
+        val soFar = synchronized(ticket.segmentHeards) { ticket.segmentHeards.toList() }
+        val opts = segmentOptions(ticket.options, soFar)
+        val joined = joinedSegments(soFar, opts)
+        if (joined.isBlank()) return
+        val formatted = SpokenText.format(joined, opts)
+        // The style's trailing full stop is provisional (the text is still growing): every surface shows
+        // the same unfinished text without it.
+        val preview = SpokenText.provisionalPreview(formatted)
+        val language = if (opts.translate) "en" else opts.spoken.code
+        if (preview.isNotBlank()) main.post {
+            if (active === ticket && !ticket.cancelled && !ticket.finish)
+                partial(preview, ticket.field, language, ticket.job)
+        }
+    }
+
+    /** Decodes one sealed segment on the transcriber thread, then resumes draining any pending chunks. */
+    private fun decodeLiveSegment(ticket: Ticket, segmentPcm: ShortArray, paddedSeg: Int) {
+        decoding = ticket
+        try {
+            if (ticket.cancelled) return
+            val decodedSeg = recognizer.decode(segmentPcm, paddedSeg, ticket.options, ticket.job)
+            accumulateSpent(ticket, recognizer.spent(ticket.job))
+            storeSegment(ticket, segmentPcm, decodedSeg)
+            publishPreview(ticket)
+        } catch (_: Throwable) {
+            storeFailedSegment(ticket, segmentPcm)
+        } finally {
+            synchronized(ticket) { ticket.backlogSamples -= paddedSeg }
+            decoding = null
+            if (!ticket.cancelled && !ticket.finish) schedulePendingDrain(ticket)
+        }
+    }
+
+    /** Schedules the single transcriber task that drains [Ticket.pendingChunks] in spoken order. */
+    private fun schedulePendingDrain(ticket: Ticket) {
+        val should = synchronized(ticket) {
+            if (ticket.drainScheduled || ticket.cancelled || ticket.finish || ticket.pendingChunks.isEmpty()) false
+            else { ticket.drainScheduled = true; true }
+        }
+        if (!should) return
+        transcriber.execute {
+            try {
+                drainPending(ticket)
+            } finally {
+                synchronized(ticket) { ticket.drainScheduled = false }
+                // A chunk sealed in the moment the loop found the queue empty still gets its drain.
+                schedulePendingDrain(ticket)
+            }
+        }
+    }
+
+    /** Decodes pending chunks in order while recording continues, publishing a preview after each so
+     * previews resume once the decoder catches up instead of freezing until ✓. */
+    private fun drainPending(ticket: Ticket) {
+        decoding = ticket
+        try {
+            while (!ticket.cancelled && !ticket.finish) {
+                val chunk = synchronized(ticket) {
+                    if (ticket.pendingChunks.isEmpty()) null else ticket.pendingChunks.removeAt(0)
+                } ?: break
+                try {
+                    val decoded = recognizer.decode(chunk, chunk.size, ticket.options, ticket.job)
+                    accumulateSpent(ticket, recognizer.spent(ticket.job))
+                    storeSegment(ticket, chunk, decoded)
+                    publishPreview(ticket)
+                } catch (_: Throwable) {
+                    storeFailedSegment(ticket, chunk)
+                } finally {
+                    synchronized(ticket) { ticket.backlogSamples -= chunk.size }
+                }
+            }
+        } finally {
+            decoding = null
+        }
     }
 
     /** Recording stopped with audio to transcribe: queue it behind earlier dictations. [note] goes with its text.
@@ -500,7 +691,10 @@ internal class MicCapture(
                     accumulateSpent(ticket, recognizer.spent(ticket.job))
                     val heardChunk = if (decodedChunk.text == null)
                         Heard(null, decodedChunk.note ?: SEGMENT_FAILED_NOTE, decodedChunk.spoken) else decodedChunk
-                    synchronized(ticket.segmentHeards) { ticket.segmentHeards += heardChunk }
+                    synchronized(ticket.segmentHeards) {
+                        ticket.segmentHeards += heardChunk
+                        ticket.segmentAudio += chunk
+                    }
                     synchronized(ticket) { ticket.backlogSamples -= chunk.size }
                 }
                 val heard = if (skipFinal) Heard("") else recognizer.decode(pcm, count, ticket.options, ticket.job)
@@ -524,21 +718,28 @@ internal class MicCapture(
                 }
                 if (ticket.cancelled) return@execute
                 // Fase 2: segments sealed while recording decoded ahead of this final one (same single
-                // transcriber thread, FIFO, so their results are all here). Join the raw words and format
-                // once, exactly as a one-segment dictation always has.
-                val prior = synchronized(ticket.segmentHeards) { ticket.segmentHeards.toList() }
-                val joined = joinedSegments(prior + heard)
+                // transcriber thread, FIFO, so their results are all here). Doubtful pause seams (a chunk
+                // ending in `?`, a failed/empty chunk with neighbours) are decoded again as one clip first,
+                // so a clause cut at a pause is not left punctuated as a question or with a hole.
+                val pieces = synchronized(ticket.segmentHeards) {
+                    ticket.segmentHeards.mapIndexed { i, h -> SegmentPiece(h, ticket.segmentAudio.getOrNull(i)) }
+                } + SegmentPiece(heard, if (skipFinal) null else pcm)
+                val resolved = redecodeSeams(ticket, pieces)
+                if (ticket.cancelled) return@execute
+                // Join the raw words with seam casing repair and format once, exactly as a one-segment
+                // dictation always has. Formatting in the language/labels the segments chose.
+                val options = segmentOptions(ticket.options, resolved)
+                val joined = joinedSegments(resolved, options)
                 if (joined.isEmpty()) {
-                    if (heard.text == null && prior.all { it.text == null })
-                        complete(ticket, "Couldn’t transcribe. Try again.", failed = true)
-                    else complete(ticket, "No speech heard")
+                    if (heard.text == null && resolved.all { it.text == null }) {
+                        val reason = dictationNote(note, heard.note ?: resolved.firstNotNullOfOrNull { it.note })
+                        complete(ticket, reason ?: "Couldn’t transcribe. Try again.", failed = true)
+                    } else complete(ticket, "No speech heard")
                     return@execute
                 }
-                // Labs › Automatic listens for the language: formatted and inserted in the language it was written in.
-                val options = segmentOptions(ticket.options, prior + heard)
                 val text = SpokenText.format(joined, options)
                 if (text.isEmpty()) complete(ticket, "No speech heard")
-                else complete(ticket, dictationNote(note, heard.note ?: prior.firstNotNullOfOrNull { it.note }),
+                else complete(ticket, dictationNote(note, heard.note ?: resolved.firstNotNullOfOrNull { it.note }),
                     text, joined, options)
             } catch (_: UnsatisfiedLinkError) {
                 completeWithPriorOrFail(ticket, "Speech model unavailable")
@@ -665,9 +866,15 @@ internal class MicCapture(
                 if (seal && !ticket.finish && !ticket.cancelled && !silenced) {
                     // A segment SpeechEdges never saw speech in is discarded, not decoded: silence in,
                     // hallucination risk out (a sealed pause segment always has edges; a hard-bound
-                    // all-quiet stretch may not).
+                    // all-quiet stretch may not). A hard-bound cut falls in the quietest 100 ms window
+                    // before the bound; the suffix after it starts the next segment, so no audio is lost.
+                    val hard = segmenter.lastWasHard
+                    val cut = if (hard && segEdges.first >= 0)
+                        quietestCut(pcm, segCount, rate, minStart = segEdges.first) else segCount
+                    val tail = if (cut in 0 until segCount) pcm.copyOfRange(cut, segCount) else ShortArray(0)
                     if (segEdges.first >= 0) {
-                        val span = speechSpan(segEdges.first, segEdges.last, segCount, rate)
+                        val segEnd = cut
+                        val span = speechSpan(segEdges.first, minOf(segEdges.last, segEnd), segEnd, rate)
                         val keptSeg = span.last + 1 - span.first
                         ticket.segmentKept += keptSeg
                         val paddedSeg = maxOf(keptSeg, rate + rate / 10)
@@ -675,63 +882,55 @@ internal class MicCapture(
                         pcm.copyInto(segmentPcm, 0, span.first, span.last + 1)
                         if (Log.isLoggable(LOG_TAG, Log.DEBUG))
                             Log.d(LOG_TAG, "sealed segment $keptSeg samples at $totalCount, dictation continues")
-                        val behind = synchronized(ticket) {
+                        val (hold, overflow) = synchronized(ticket) {
                             ticket.sealedAny = true
-                            ticket.backlogSamples
-                        }
-                        if (behind > rate.toLong() * SEGMENT_BACKLOG_MS / 1000) {
-                            // Decode is running slower than speech: hold this segment's PCM for one batch
-                            // decode at the end instead of queueing ever more work ahead of the final text.
-                            synchronized(ticket) {
+                            val behind = ticket.backlogSamples
+                            val holdPending = ticket.pendingChunks.isNotEmpty() ||
+                                behind > rate.toLong() * SEGMENT_BACKLOG_MS / 1000
+                            if (holdPending) {
+                                val pendingSamples = ticket.pendingChunks.sumOf { it.size.toLong() }
+                                val over = pendingSamples + paddedSeg > rate.toLong() * SEGMENT_PENDING_MAX_MS / 1000
                                 ticket.pendingChunks += segmentPcm
                                 ticket.backlogSamples += paddedSeg
+                                holdPending to over
+                            } else {
+                                ticket.backlogSamples += paddedSeg
+                                false to false
                             }
-                        } else {
-                            synchronized(ticket) { ticket.backlogSamples += paddedSeg }
-                            transcriber.execute {
-                                // Set before the check: cancel() either sees it and stops the decode, or this sees the ticket cancelled.
-                                decoding = ticket
-                                try {
-                                    if (ticket.cancelled) return@execute
-                                    val decodedSeg = recognizer.decode(segmentPcm, paddedSeg, ticket.options, ticket.job)
-                                    accumulateSpent(ticket, recognizer.spent(ticket.job))
-                                    // A failed segment must say so in the result, never vanish silently.
-                                    val heardSeg = if (decodedSeg.text == null)
-                                        Heard(null, decodedSeg.note ?: SEGMENT_FAILED_NOTE, decodedSeg.spoken) else decodedSeg
-                                    synchronized(ticket.segmentHeards) { ticket.segmentHeards += heardSeg }
-                                    // Fase 2 step 2: publish what is decoded so far, while recording continues.
-                                    // Formatted exactly as the final text will be; the surface decides whether
-                                    // its field is still the one spoken in.
-                                    if (!ticket.cancelled) {
-                                        val soFar = synchronized(ticket.segmentHeards) { ticket.segmentHeards.toList() }
-                                        val joined = joinedSegments(soFar)
-                                        if (joined.isNotBlank()) {
-                                            val opts = segmentOptions(ticket.options, soFar)
-                                            val formatted = SpokenText.format(joined, opts)
-                                            // The style's trailing full stop is provisional (the text is still
-                                            // growing): every surface shows the same unfinished text without it.
-                                            val preview = if (formatted.endsWith('.') && !formatted.endsWith(".."))
-                                                formatted.dropLast(1) else formatted
-                                            val language = if (opts.translate) "en" else opts.spoken.code
-                                            if (preview.isNotBlank())
-                                                main.post {
-                                                    if (active === ticket && !ticket.cancelled && !ticket.finish)
-                                                        partial(preview, ticket.field, language, ticket.job)
-                                                }
-                                        }
-                                    }
-                                } catch (_: Throwable) {
-                                    synchronized(ticket.segmentHeards) { ticket.segmentHeards += Heard(null, SEGMENT_FAILED_NOTE) }
-                                } finally {
-                                    synchronized(ticket) { ticket.backlogSamples -= paddedSeg }
-                                    decoding = null
-                                }
+                        }
+                        when {
+                            overflow -> {
+                                // The decoder has fallen minutes behind: stop recording rather than let pending
+                                // PCM grow without bound. Everything heard is still decoded and inserted.
+                                interrupted = true
+                                ticket.finish = true
+                                if (ticket.tickAt == 0L) ticket.tickAt = System.nanoTime()
                             }
+                            hold -> schedulePendingDrain(ticket)
+                            else -> transcriber.execute { decodeLiveSegment(ticket, segmentPcm, paddedSeg) }
                         }
                     }
                     segCount = 0
                     segEdges = SpeechEdges(rate)
                     segmenter.reset()
+                    if (tail.isNotEmpty()) {
+                        if (Log.isLoggable(LOG_TAG, Log.DEBUG))
+                            Log.d(LOG_TAG, "carrying ${tail.size} samples into the next segment")
+                        tail.copyInto(pcm, 0)
+                        segCount = tail.size
+                        val carried = SpeechEdges(rate)
+                        var at = 0
+                        while (at < tail.size) {
+                            val n = minOf(block, tail.size - at)
+                            var energy = 0.0
+                            for (i in at until at + n) energy += tail[i].toDouble() * tail[i]
+                            val isVoiced = sqrt(energy / n) / 32768.0 > .004
+                            carried.block(at, n, isVoiced)
+                            segmenter.block(at, n, isVoiced)
+                            at += n
+                        }
+                        segEdges = carried
+                    }
                 }
                 // A stretch the segmenter never seals (no voice at all) fills the buffer: discard it and
                 // keep listening rather than stalling on a zero-length read.

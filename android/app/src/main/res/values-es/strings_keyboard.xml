@@ -17,6 +17,10 @@
     <string name="keyboard_note_no_speech">No se oyó ninguna voz</string>
     <string name="keyboard_note_mic_muted">El teléfono silenció el micrófono. Revisa sus Modos y el acceso al micrófono</string>
     <string name="keyboard_note_model">Modelo de voz no disponible</string>
+    <string name="keyboard_note_cohere_missing">Cohere Nano no está descargado. Descárgalo en Ajustes › Dictado.</string>
+    <string name="keyboard_note_cohere_low_memory">No hay suficiente memoria para Cohere Nano.</string>
+    <string name="keyboard_note_cohere_load">No se pudo cargar Cohere Nano. Inténtalo de nuevo.</string>
+    <string name="keyboard_note_cohere_failed">Cohere Nano no pudo transcribir. Inténtalo de nuevo.</string>
     <string name="keyboard_note_minute">Detenido en 1 minuto</string>
     <string name="keyboard_note_interrupted">Grabación interrumpida: lo escrito es lo que se oyó.</string>
     <string name="keyboard_note_segment">No se pudo transcribir una parte. El resto está ahí.</string>

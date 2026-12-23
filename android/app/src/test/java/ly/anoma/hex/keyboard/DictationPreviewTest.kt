@@ -5,6 +5,7 @@ import android.text.InputType
 import android.view.inputmethod.EditorInfo
 import java.io.File
 import ly.anoma.hex.speech.Spoken
+import ly.anoma.hex.speech.SpokenText
 import ly.anoma.hex.typing.SpatialDecoder
 import ly.anoma.hex.typing.Suggestion
 import ly.anoma.hex.typing.TypingModel
@@ -239,5 +240,47 @@ class DictationPreviewTest {
         val h = Harness(initial = "Hi ")
         h.engine.insertDictation("there friend.", "en")
         assertEquals("Hi there friend.", h.editor.text.toString())
+    }
+
+    @Test fun aLostPreviewWhosePrefixChangedIsReplacedNotConcatenated() {
+        val h = Harness()
+        h.engine.dictationPreview("que hora es", "es", owner = 7L)
+        h.engine.hardwareFinish() // preview is lost as real text
+        assertEquals("que hora es", h.editor.text.toString())
+        h.engine.insertDictation("¿Qué hora es?", "es", owner = 7L)
+        assertEquals("¿Qué hora es?", h.editor.text.toString())
+    }
+
+    @Test fun aLostPreviewTurnedIntoNotesBulletsIsReplacedWhole() {
+        val h = Harness()
+        h.engine.dictationPreview("I like apples", "en", owner = 7L)
+        h.engine.hardwareFinish()
+        assertEquals("I like apples", h.editor.text.toString())
+        h.engine.insertDictation("- I like apples\n- Bananas", "en", owner = 7L)
+        assertEquals("- I like apples\n- Bananas", h.editor.text.toString())
+    }
+
+    @Test fun provisionalPreviewKeepsAbbreviationsEllipsesAndQuestions() {
+        assertEquals("We use etc.", SpokenText.provisionalPreview("We use etc."))
+        assertEquals("Wait...", SpokenText.provisionalPreview("Wait..."))
+        assertEquals("Really?", SpokenText.provisionalPreview("Really?"))
+        assertEquals("Hello world", SpokenText.provisionalPreview("Hello world."))
+        val h = Harness()
+        h.engine.dictationPreview("We use etc.", "en")
+        assertEquals("We use etc.", h.editor.text.toString())
+        h.engine.dictationPreview("Wait...", "en")
+        assertEquals("Wait...", h.editor.text.toString())
+        h.engine.dictationPreview("Hello world.", "en")
+        assertEquals("Hello world", h.editor.text.toString())
+    }
+
+    @Test fun anotherDictationsPreviewIsNotConsumedByThisInsertion() {
+        val h = Harness()
+        h.engine.dictationPreview("Hello world.", "en", owner = 7L)
+        h.engine.insertDictation("Other thing.", "en", owner = 9L)
+        assertEquals("Other thing.", h.editor.text.toString())
+        // The later dictation's preview was only taken back so its final text can follow this one.
+        h.engine.insertDictation("Hello world.", "en", owner = 7L)
+        assertEquals("Other thing. Hello world.", h.editor.text.toString())
     }
 }

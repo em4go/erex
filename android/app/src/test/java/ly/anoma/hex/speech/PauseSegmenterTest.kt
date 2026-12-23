@@ -13,6 +13,7 @@ class PauseSegmenterTest {
     /** Emulates the recorder: segment-local positions, buffer+segmenter reset after each seal. */
     private class Rig(val rate: Int, val block: Int) {
         val seg = PauseSegmenter(rate)
+        val hard = mutableListOf<Boolean>()
         private var local = 0
         private var total = 0
 
@@ -24,6 +25,7 @@ class PauseSegmenterTest {
                 total += block
                 if (sealed) {
                     seals += total
+                    hard += seg.lastWasHard
                     seg.reset()
                     local = 0
                 }
@@ -51,16 +53,29 @@ class PauseSegmenterTest {
     }
 
     @Test fun aPauseTooEarlyDoesNotSeal() {
+        // The first segment can seal from 3 s total after a real pause, not before.
         val rig = Rig(rate, block)
-        rig.feed(3.0, voiced = true)
-        assertEquals(emptyList<Int>(), rig.feed(2.0, voiced = false))
+        rig.feed(1.0, voiced = true)
+        assertEquals(emptyList<Int>(), rig.feed(1.5, voiced = false))
+        assertTrue(rig.feed(0.4, voiced = false).isEmpty())
+    }
+
+    @Test fun theFirstPauseAfterThreeSecondsSealsTheFirstSegment() {
+        val rig = Rig(rate, block)
+        rig.feed(4.0, voiced = true)
+        val seals = rig.feed(1.0, voiced = false)
+        assertEquals(1, seals.size)
+        assertTrue(seals[0] in rate * 4600 / 1000..rate * 4800 / 1000)
+        assertEquals(listOf(false), rig.hard)
     }
 
     @Test fun continuousSpeechSealsAtTheHardBound() {
         val rig = Rig(rate, block)
-        val seals = rig.feed(56.0, voiced = true)
+        val seals = rig.feed(31.0, voiced = true)
         assertEquals(1, seals.size)
         assertTrue(seals[0] >= rate * SEGMENT_HARD_MS / 1000)
+        assertTrue(seals[0] < rate * (SEGMENT_HARD_MS + 100) / 1000)
+        assertEquals(listOf(true), rig.hard)
     }
 
     @Test fun continuousSilenceNeverSeals() {
@@ -71,9 +86,10 @@ class PauseSegmenterTest {
     }
 
     @Test fun aShortDictationNeverSeals() {
+        // A dictation shorter than the first minimum (3 s) stays on the single final decode path.
         val rig = Rig(rate, block)
-        assertEquals(emptyList<Int>(), rig.feed(4.0, voiced = true))
-        assertEquals(emptyList<Int>(), rig.feed(1.0, voiced = false))
+        assertEquals(emptyList<Int>(), rig.feed(2.0, voiced = true))
+        assertEquals(emptyList<Int>(), rig.feed(0.9, voiced = false))
     }
 
     @Test fun afterASealTheNextSegmentStartsFresh() {

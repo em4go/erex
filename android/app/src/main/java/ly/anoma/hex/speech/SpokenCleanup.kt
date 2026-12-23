@@ -56,7 +56,8 @@ internal object SpokenCleanup {
     )
     private val protect = ("not no never none nothing nobody nowhere neither nor cannot cant dont doesnt didnt " +
         "wont wouldnt shouldnt couldnt isnt arent wasnt werent hasnt havent hadnt mustnt neednt aint " +
-        "nicht kein keine nunca ikke aldri tidak bukan jangan belum").split(' ').toSet()
+        "nicht kein keine nunca ikke aldri tidak bukan jangan belum " +
+        "nada nadie ninguno ninguna ningun ningún tampoco ni jamas jamás").split(' ').toSet()
     private fun negation(word: String) = bare(word).replace('’', '\'').let { it in protect || it.endsWith("n't") }
     private fun capitalized(word: String) =
         if (word.firstOrNull()?.isLowerCase() == true && word.drop(1).none(Char::isUpperCase)) word.replaceFirstChar { it.uppercase(Locale.ROOT) } else word
@@ -81,6 +82,14 @@ internal object SpokenCleanup {
     }
 
     fun clean(text: String, lang: String): String {
+        val code = lang.substringBefore('-').substringBefore('_').lowercase(Locale.ROOT)
+        if (code !in rules) return text
+        // Keep every line break: cleanup repairs words within each line and rejoins the original breaks.
+        if ('\n' in text) return text.split('\n').joinToString("\n") { cleanLine(it, code) }
+        return cleanLine(text, code)
+    }
+
+    private fun cleanLine(text: String, lang: String): String {
         val r = rules[lang] ?: return text
         val input = text.split(spaces).filter(String::isNotBlank)
         val words = input.toMutableList()
@@ -349,7 +358,11 @@ internal object SpokenCleanup {
         val folded = foldEs(core(word))
         if (folded.isEmpty() || !folded.first().isLetterOrDigit() || !folded.last().isLetterOrDigit() ||
             !folded.all { it.code < 128 && (it.isLetterOrDigit() || it in "._-+") }) return null
-        return folded.takeIf { quoted -> quoted.split('.').all(::isLabel) }
+        // Labels may carry a plus tag ("juan+tag@gmail.com"); dots may not create empty labels.
+        if (folded.split('.').any { label ->
+                label.isEmpty() || !label.all { it.isLetterOrDigit() || it == '-' || it == '_' || it == '+' }
+            }) return null
+        return folded
     }
 
     /** Domain labels joined by "punto" or "." (at least two, ending in letters), its end, trailing marks. */

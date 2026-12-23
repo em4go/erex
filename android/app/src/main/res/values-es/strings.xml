@@ -14,6 +14,7 @@
     <string name="setup_keyboard_off">Actívalo en la lista de Android y vuelve</string>
     <string name="setup_keyboard_warning">Android avisa de todos los teclados que activas. Hex guarda lo que escribes en este teléfono.</string>
     <string name="setup_model_size">190 MB, la única descarga que necesita Hex</string>
+    <string name="setup_model_size_cohere">%1$d MB, la única descarga que necesita Hex</string>
     <string name="setup_language">Idioma</string>
     <string name="setup_language_phone">%1$s, el idioma de tu teléfono</string>
     <string name="setup_language_first">%1$s, el primer idioma de tu teléfono. Para dictar en %2$s, mantén pulsada la barra espaciadora.</string>
@@ -30,6 +31,7 @@
     <string name="setup_try_detail">Mantén pulsada la tecla Hex, di unas palabras y suelta.</string>
     <string name="setup_try_hint">Tus palabras aparecen aquí</string>
     <string name="setup_try_model_loading">Modelo de voz %1$d%%. Hasta que termine, Hex usa el integrado más pequeño.</string>
+    <string name="setup_try_model_loading_cohere">Modelo de voz %1$d%%. El dictado funciona cuando termine la descarga.</string>
     <string name="setup_try_done">Eso es Hex. Mantén pulsada la tecla Hex en cualquier app.</string>
     <string name="setup_try_built_in">Esta prueba usó el modelo integrado más pequeño.</string>
     <string name="setup_try_built_in_loading">Esta prueba usó el modelo integrado más pequeño. El completo se ha descargado al %1$d%%.</string>
@@ -37,7 +39,7 @@
     <string name="setup_choose_hex">Elegir el teclado Hex</string>
     <string name="setup_skip">Saltar por ahora</string>
     <string name="setup_done">Hecho</string>
-    <string name="model_title">Modelo de voz</string>
+    <string name="model_title">Modelo de voz (Cohere Nano)</string>
     <string name="model_ready">Funciona en este teléfono, incluso sin conexión</string>
     <string name="model_available">Usando el modelo integrado más pequeño</string>
     <string name="model_stopped">Descarga detenida. Se usa el modelo integrado más pequeño.</string>
@@ -48,6 +50,12 @@
     <string name="model_use_mobile_data">Usar datos móviles</string>
     <string name="model_download">Descargar</string>
     <string name="model_try_again">Reintentar</string>
+    <string name="model_not_downloaded">Aún no descargada</string>
+    <string name="model_download_stopped">Descarga detenida.</string>
+    <string name="model_no_connection_download">Sin conexión.</string>
+    <string name="model_no_space_download">No hay suficiente espacio.</string>
+    <string name="model_loading_size">Descargando %1$d MB · %2$d%%</string>
+    <string name="model_waiting_wifi_size">%1$d MB. Se inicia solo con Wi-Fi.</string>
     <string name="home_ready">Listo</string>
     <string name="home_ready_downloading">Listo · modelo de voz %1$d%%</string>
     <plurals name="home_finish_setup">

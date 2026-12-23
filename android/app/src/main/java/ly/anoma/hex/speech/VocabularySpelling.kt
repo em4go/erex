@@ -18,7 +18,7 @@ internal object VocabularySpelling {
     private val quotes = setOf("'", "’", "‘", "\"", "“", "”", "`")
 
     private class Spelling(val text: String, val apostrophe: Boolean, val compound: Boolean)
-    private class Word(val start: Int, val end: Int, val key: String, val apostrophe: Boolean,
+    private class Word(val start: Int, val end: Int, val key: String, val foldKey: String, val apostrophe: Boolean,
         val possessive: String?, val stemKey: String?, val stemApostrophe: Boolean)
     private class Match(val count: Int, val spelling: String, val possessive: String?)
 
@@ -45,6 +45,10 @@ internal object VocabularySpelling {
     fun apply(terms: List<String>, text: String): String {
         val glued = HashMap<String, Spelling>()
         val phrases = HashMap<List<String>, Spelling>()
+        // Secondary, accent-insensitive keys only for terms with diacritics and enough length; never for short
+        // homographs ("él"/"el", "sí"/"si", "más"/"mas"), which would rewrite ordinary words.
+        val gluedFold = HashMap<String, Spelling>()
+        val phrasesFold = HashMap<List<String>, Spelling>()
         for (term in terms) {
             val key = normalize(term)
             if (length(key) < 2 || key in glued) continue
@@ -52,6 +56,12 @@ internal object VocabularySpelling {
             glued[key] = spelling
             val keys = termWordKeys(term)
             if (keys.size > 1) phrases[keys] = spelling
+            val folded = foldKey(term)
+            if (folded != key && length(folded) >= 4 && folded !in AMBIGUOUS_ACCENTS) {
+                gluedFold[folded] = spelling
+                val foldedKeys = keys.map(::foldKey)
+                if (foldedKeys.size > 1) phrasesFold[foldedKeys] = spelling
+            }
         }
         if (glued.isEmpty() || text.isEmpty()) return text
         val words = words(text)
@@ -61,7 +71,7 @@ internal object VocabularySpelling {
         var copied = 0
         var i = 0
         while (i < words.size) {
-            val m = match(i, words, text, glued, phrases)
+            val m = match(i, words, text, glued, gluedFold, phrases, phrasesFold)
             if (m == null) { i++; continue }
             val last = i + m.count - 1
             out.append(text, copied, words[i].start).append(m.spelling).append(m.possessive ?: "")
@@ -72,17 +82,18 @@ internal object VocabularySpelling {
     }
 
     private fun match(i: Int, words: List<Word>, text: String,
-                      glued: Map<String, Spelling>, phrases: Map<List<String>, Spelling>): Match? {
+                      glued: Map<String, Spelling>, gluedFold: Map<String, Spelling>,
+                      phrases: Map<List<String>, Spelling>, phrasesFold: Map<List<String>, Spelling>): Match? {
         for (count in minOf(maxWindow, words.size - i) downTo 1) {
             if (!joinable(i, count, words, text)) continue
             val window = words.subList(i, i + count)
             val keys = window.map { it.key }
+            val foldKeys = window.map { it.foldKey }
             val apostrophe = window.any { it.apostrophe }
             val last = window.last()
             val possessive = last.possessive
             val stemKeys = last.stemKey?.let { keys.dropLast(1) + it }
             val stemApostrophe = window.dropLast(1).any { it.apostrophe } || last.stemApostrophe
-
             // A term that spells its own boundaries matches them exactly, even one-letter words.
             if (count > 1) {
                 phrases[keys]?.takeIf { accepts(it, apostrophe, false) }?.let { return Match(count, it.text, null) }
@@ -95,6 +106,16 @@ internal object VocabularySpelling {
                 ?.takeIf { accepts(it, apostrophe, count > 1) }?.let { return Match(count, it.text, null) }
             if (stemKeys != null && possessive != null) glued[stemKeys.joinToString("")]
                 ?.takeIf { accepts(it, stemApostrophe, count > 1) }?.let { return Match(count, it.text, possessive) }
+            // Accent-folded fallback for longer terms with diacritics.
+            if (foldKeys.sumOf { length(it) } >= 4) {
+                if (count > 1) {
+                    phrasesFold[foldKeys]?.takeIf { accepts(it, apostrophe, false) }
+                        ?.let { return Match(count, it.text, null) }
+                }
+                gluedFold[foldKeys.joinToString("")]
+                    ?.takeIf { accepts(it, apostrophe, count > 1) }
+                    ?.let { return Match(count, it.text, null) }
+            }
         }
         return null
     }
@@ -138,7 +159,7 @@ internal object VocabularySpelling {
         val suffix = listOf("'s", "’s").firstOrNull(word::endsWith)
         val stem = suffix?.let { word.dropLast(it.length) }
         val stemKey = stem?.let(::normalize)?.takeIf(String::isNotEmpty)
-        words += Word(s, e, key, word.any { apostrophe(it.toString()) }, suffix.takeIf { stemKey != null }, stemKey,
+        words += Word(s, e, key, foldKey(word), word.any { apostrophe(it.toString()) }, suffix.takeIf { stemKey != null }, stemKey,
             stemKey != null && stem.any { apostrophe(it.toString()) })
     }
 
@@ -165,6 +186,14 @@ internal object VocabularySpelling {
     // Swift compares strings by canonical equivalence, so keys are NFC.
     private fun normalize(text: String) = Normalizer.normalize(
         graphemes(text.lowercase(Locale.ROOT)).filter { letter(it) || number(it) }.joinToString(""), Normalizer.Form.NFC)
+
+    private val marks = Regex("\\p{Mn}+")
+    private fun foldKey(text: String) = Normalizer.normalize(
+        Normalizer.normalize(normalize(text), Normalizer.Form.NFD).replace(marks, ""), Normalizer.Form.NFC)
+
+    /** Short Spanish words where an accent change alone is a different everyday word, not a spelling fix. */
+    private val AMBIGUOUS_ACCENTS = setOf("esta", "este", "ese", "el", "tu", "mi", "si", "se", "mas", "de", "te",
+        "me", "le", "que", "como", "cuando", "donde")
 
     private fun length(s: String) = graphemes(s).size
 

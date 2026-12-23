@@ -23,6 +23,10 @@
     <!-- The recorder gave only exact zeros (MicCapture.Silenced): a Mode or the microphone switch muted it. -->
     <string name="keyboard_note_mic_muted">The phone muted the microphone. Check its Modes and microphone access</string>
     <string name="keyboard_note_model">Speech model unavailable</string>
+    <string name="keyboard_note_cohere_missing">Cohere Nano isn’t downloaded. Download it in Dictation settings.</string>
+    <string name="keyboard_note_cohere_low_memory">Not enough memory for Cohere Nano.</string>
+    <string name="keyboard_note_cohere_load">Cohere Nano couldn’t load. Try again.</string>
+    <string name="keyboard_note_cohere_failed">Cohere Nano couldn’t transcribe. Try again.</string>
     <!-- A recording reached its 1-minute limit: its text is inserted with this note. -->
     <string name="keyboard_note_minute">Stopped at 1 minute</string>
     <string name="keyboard_note_interrupted">Recording interrupted. What is written is what was heard.</string>

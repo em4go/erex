@@ -6,8 +6,8 @@ package ly.anoma.hex.keyboard
 internal fun insertion(transcript: String, before: Char?, after: Char?): String {
     val words = transcript.trim()
     if (words.isEmpty()) return ""
-    val opening = "([{“‘"
-    val closing = ".,!?:;)]}”’"
+    val opening = "([{“‘¿¡«"
+    val closing = ".,!?:;)]}”’…»"
     val left = before != null && !before.isWhitespace() && before !in opening && words.first() !in closing &&
         !joinsWithoutSpace(before, words.first())
     val right = after != null && !after.isWhitespace() && after !in closing && words.last() !in opening &&

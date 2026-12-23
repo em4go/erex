@@ -1,7 +1,8 @@
 package ly.anoma.hex.speech
 
-/** The model a dictation runs on: today's ([Standard]), Labs › Faster English dictation's ([English]), or Labs ›
- * multilingual dictation's Cohere Nano ([Ultra], named after the Parakeet Ultra it replaced). */
+/** The model a dictation runs on: Cohere Nano ([Ultra], the default for its supported languages), Labs › Faster
+ * English dictation's Parakeet ([English]) when that lab is on for a single English language, or Whisper small/tiny
+ * ([Standard]) for languages Cohere doesn't cover and for translation. */
 internal enum class Engine { Standard, English, Ultra }
 
 /** Decides the engine from the options captured when the dictation started, so changing the language before it finishes
@@ -11,13 +12,11 @@ internal enum class Engine { Standard, English, Ultra }
  * does translation. Faster English dictation takes English only with a single language. */
 internal fun engineFor(options: SpeechOptions): Engine {
     if (options.translate) return Engine.Standard
-    if (options.parakeetUltra) {
-        val allSupported = if (options.candidates.size > 1) options.candidates.all { it.supportedByParakeetUltra }
-            else options.spoken.supportedByParakeetUltra
-        if (allSupported) return Engine.Ultra
-    }
     if (options.fastEnglish && options.spoken == DictationLanguage.English && options.candidates.size <= 1)
         return Engine.English
+    val cohere = if (options.candidates.size > 1) options.candidates.all { it.supportedByCohereNano }
+        else options.spoken.supportedByCohereNano
+    if (cohere) return Engine.Ultra
     return Engine.Standard
 }
 
@@ -25,7 +24,7 @@ internal fun engineFor(options: SpeechOptions): Engine {
  * it (before loading it, or its load ran out), or a load that failed otherwise. */
 internal enum class Unready { NoFile, LowMemory, LoadFailed }
 
-/** What a Parakeet model did with a dictation. */
+/** What a transcribe.cpp model did with a dictation. */
 internal sealed interface EnglishResult {
     data class Text(val text: String) : EnglishResult
     data class Unavailable(val why: Unready) : EnglishResult
@@ -33,9 +32,10 @@ internal sealed interface EnglishResult {
     data object Failed : EnglishResult
 }
 
-/** The model that wrote a dictation, for Labs › Diagnostics' last dictation: today's, the faster English one, Cohere Nano,
- * or today's after a transcribe.cpp model couldn't run ([Unready] says why) or failed. */
-internal enum class RanOn { Standard, Faster, Ultra, NoFile, LowMemory, LoadFailed, FasterFailed, UltraFailed }
+/** The model that wrote a dictation, for Labs › Diagnostics' last dictation: Whisper, faster English, Cohere Nano,
+ * or why the chosen transcribe.cpp model couldn't run or failed. */
+internal enum class RanOn { Standard, Faster, Ultra, NoFile, LowMemory, LoadFailed, FasterFailed, UltraFailed,
+    UltraNoFile, UltraLowMemory, UltraLoadFailed }
 
 /** What Labs › Automatic listens for the language chose for a dictation among [candidates] (the keyboard's language first):
  * the one it was written in ([chosen], an index), each candidate's probability among them and the choice's microseconds.
@@ -47,31 +47,50 @@ internal class LanguageChoice(val candidates: List<DictationLanguage>, val chose
 
 /** A dictation's text (null when it failed), the model that wrote it and, with Labs › Automatic listens for the language,
  * what it chose. */
-internal data class Decoded(val text: String?, val ran: RanOn = RanOn.Standard, val choice: LanguageChoice? = null) {
-    /** A shortage of memory sent it to today's model. */
-    val lowMemory get() = ran == RanOn.LowMemory
+internal data class Decoded(val text: String?, val ran: RanOn = RanOn.Standard, val choice: LanguageChoice? = null,
+                            /** The user-facing reason Cohere Nano failed, if this was a Cohere decode. */
+                            val note: String? = null) {
+    /** A shortage of memory sent an English dictation to Whisper. */
+    val lowMemory get() = ran == RanOn.LowMemory && text != null
 }
 
-/** Runs the chosen Parakeet model on [pcm] when [engine] says so. When it can't, or it fails, the same audio goes to
- * today's model, so nothing said is lost; only a dictation the person discarded ([abandoned]) is not tried again. */
+/** Runs the chosen model on [pcm]. Faster English (Parakeet 110M) falls back to Whisper when it can't run or fails;
+ * Cohere Nano never falls back to Whisper (it would be slower and worse in its languages): an unavailable or failed
+ * Cohere decode is reported as a failure with its reason, so the surface can say what happened. Only a discarded
+ * dictation ([abandoned]) is never retried. */
 internal fun transcribe(engine: Engine, pcm: ShortArray, count: Int, abandoned: () -> Boolean,
                         english: (ShortArray, Int) -> EnglishResult, standard: (ShortArray, Int) -> String?): Decoded {
     if (engine == Engine.Standard) return Decoded(standard(pcm, count))
-    val successRan = if (engine == Engine.Ultra) RanOn.Ultra else RanOn.Faster
-    val failedRan = if (engine == Engine.Ultra) RanOn.UltraFailed else RanOn.FasterFailed
+    val ultra = engine == Engine.Ultra
+    val successRan = if (ultra) RanOn.Ultra else RanOn.Faster
+    val failedRan = if (ultra) RanOn.UltraFailed else RanOn.FasterFailed
+    fun unready(why: Unready) = when (why) {
+        Unready.NoFile -> RanOn.NoFile
+        Unready.LowMemory -> RanOn.LowMemory
+        Unready.LoadFailed -> RanOn.LoadFailed
+    }
     return when (val result = english(pcm, count)) {
         is EnglishResult.Text -> Decoded(result.text, successRan)
-        is EnglishResult.Unavailable -> Decoded(standard(pcm, count), when (result.why) {
-            Unready.NoFile -> RanOn.NoFile
-            Unready.LowMemory -> RanOn.LowMemory
-            Unready.LoadFailed -> RanOn.LoadFailed
-        })
-        EnglishResult.Failed -> if (abandoned()) Decoded(null, successRan) else Decoded(standard(pcm, count), failedRan)
+        is EnglishResult.Unavailable -> if (ultra) {
+            val ran = when (result.why) {
+                Unready.NoFile -> RanOn.UltraNoFile
+                Unready.LowMemory -> RanOn.UltraLowMemory
+                Unready.LoadFailed -> RanOn.UltraLoadFailed
+            }
+            val note = when (result.why) {
+                Unready.NoFile -> COHERE_MISSING_NOTE
+                Unready.LowMemory -> COHERE_LOW_MEMORY_NOTE
+                Unready.LoadFailed -> COHERE_LOAD_FAILED_NOTE
+            }
+            Decoded(null, ran, note = note)
+        } else Decoded(standard(pcm, count), unready(result.why))
+        EnglishResult.Failed -> if (abandoned()) Decoded(null, successRan)
+            else if (ultra) Decoded(null, failedRan, note = COHERE_FAILED_NOTE)
+            else Decoded(standard(pcm, count), failedRan)
     }
 }
 
-/** Custom vocabulary for today's model: Whisper's initial prompt, as it has always been. The faster model takes the
- * terms themselves. */
+/** Custom vocabulary for Whisper: its initial prompt, as it has always been. */
 internal fun whisperPrompt(vocabulary: List<String>) = vocabulary.takeIf { it.isNotEmpty() }?.joinToString(", ")
 
 /** A dictation shows one note. The 1-minute stop ([recording]) explains words that are missing, so it wins. */

@@ -20,6 +20,7 @@
     <string name="setup_keyboard_off">Turn it on in Android’s list, then come back</string>
     <string name="setup_keyboard_warning">Android warns about every keyboard you turn on. Hex keeps what you type on this phone.</string>
     <string name="setup_model_size">190 MB, the only download Hex needs</string>
+    <string name="setup_model_size_cohere">%1$d MB, the only download Hex needs</string>
     <string name="setup_language">Language</string>
     <string name="setup_language_phone">%1$s, your phone’s language</string>
     <!-- Automatic dictates in the phone's first language Hex has; the others are a hold of the space bar away. -->
@@ -39,6 +40,7 @@
     <string name="setup_try_detail">Hold the Hex key, say a few words, then let go.</string>
     <string name="setup_try_hint">Your words appear here</string>
     <string name="setup_try_model_loading">Speech model %1$d%%. Until it’s done, Hex uses the smaller built-in one.</string>
+    <string name="setup_try_model_loading_cohere">Speech model %1$d%%. Dictation works once it’s downloaded.</string>
     <string name="setup_try_done">That’s Hex. Hold the Hex key in any app.</string>
     <string name="setup_try_built_in">This try used the smaller built-in model.</string>
     <string name="setup_try_built_in_loading">This try used the smaller built-in model. The full one is %1$d%% downloaded.</string>
@@ -48,7 +50,7 @@
     <string name="setup_done">Done</string>
 
     <!-- The speech model, in setup and in Dictation -->
-    <string name="model_title">Speech model</string>
+    <string name="model_title">Speech model (Cohere Nano)</string>
     <string name="model_ready">Runs on this phone, even offline</string>
     <string name="model_available">Using the smaller built-in model</string>
     <string name="model_stopped">Download stopped. Using the smaller built-in model.</string>
@@ -60,6 +62,12 @@
     <string name="model_use_mobile_data">Use mobile data</string>
     <string name="model_download">Download</string>
     <string name="model_try_again">Try again</string>
+    <string name="model_not_downloaded">Not downloaded yet</string>
+    <string name="model_download_stopped">Download stopped.</string>
+    <string name="model_no_connection_download">No connection.</string>
+    <string name="model_no_space_download">Not enough storage.</string>
+    <string name="model_loading_size">Downloading %1$d MB · %2$d%%</string>
+    <string name="model_waiting_wifi_size">%1$d MB. Starts by itself on Wi-Fi.</string>
 
     <!-- Home -->
     <string name="home_ready">Ready</string>
