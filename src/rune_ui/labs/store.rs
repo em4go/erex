@@ -112,11 +112,13 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
             let title = heading(p, "new-heading", tr("New in Labs"));
             let title = if p.refined {
                 title.py(4.0)
+            } else if p.rows_v2 {
+                title.mx(0.0)
             } else {
                 title.mx(METRICS.row_px)
             };
             content = content.child(
-                section("new").child(title).child(controls::card(
+                section(p, "new").child(title).child(controls::card(
                     p,
                     "featured",
                     featured
@@ -131,7 +133,7 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
         .iter()
         .filter(|row| !only_on || row.on)
         .filter(|row| active_group.is_none_or(|group| row.group == group))
-        .filter(|row| matches(row, query, fold, ui.platform.caps.recording_options))
+        .filter(|row| matches(row, query, fold))
         .filter(|row| !featured_labs.contains(&row.lab))
         .collect();
     if matching.is_empty() {
@@ -166,7 +168,7 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
                 continue;
             }
             let open = filtering || group::open(ui, group, &rows);
-            let mut section = section(&format!("section-{}", group.id()))
+            let mut section = section(p, &format!("section-{}", group.id()))
                 .child(group_header(p, group, open, filtering));
             if open {
                 let settings = members
@@ -249,27 +251,17 @@ fn search_fold() -> rune_kit::search::Fold {
 }
 
 /// Whether `row` matches a search query under Unicode and accent folding.
-fn matches(row: &Row, query: &str, fold: rune_kit::search::Fold, options: bool) -> bool {
+fn matches(row: &Row, query: &str, fold: rune_kit::search::Fold) -> bool {
     let note = row.note.as_deref().unwrap_or("");
     query.is_empty()
-        || super::super::find_popover::matches_lab(super::SearchEntry::for_card(row, options), query)
+        || super::super::find_popover::matches_lab(super::SearchEntry::for_card(row), query)
         || fold.contains(note, query)
-        // Dev folds the screenshot companions into the Screenshots card, so
-        // searching their own names finds that card too.
-        || (row.lab == super::Lab::Feature(crate::labs::Feature::Screenshots)
-            && crate::dev_build::is_dev_build()
-            && [
-                crate::labs::Feature::ScreenshotAutoClose,
-                crate::labs::Feature::UnifiedCapture,
-            ]
-            .iter()
-            .any(|feature| fold.contains(tr(feature.title()), query)))
 }
 
 /// A heading over its cards, as far apart as a settings section's label
 /// and card; sections sit `section_gap` apart.
-fn section(key: &str) -> El {
-    col().key(key).gap(METRICS.label_gap)
+fn section(p: Paint, key: &str) -> El {
+    col().key(key).gap(controls::label_gap(p))
 }
 
 fn heading(p: Paint, key: &str, title: &str) -> El {
@@ -291,6 +283,8 @@ fn group_header(p: Paint, group: Group, open: bool, filtering: bool) -> El {
         let header = header.role("heading").level(2).label(name);
         return if p.refined {
             header.py(4.0)
+        } else if p.rows_v2 {
+            header.mx(0.0)
         } else {
             header.mx(METRICS.row_px)
         };
@@ -317,6 +311,14 @@ fn group_header(p: Paint, group: Group, open: bool, filtering: bool) -> El {
         return row()
             .key(format!("group-{}-slot", group.id()))
             .role("none")
+            .ml(-CHIP_PX)
+            .child(header.px(CHIP_PX).py(4.0));
+    }
+    if p.rows_v2 {
+        return row()
+            .key(format!("group-{}-slot", group.id()))
+            .role("none")
+            .my(-4.0)
             .ml(-CHIP_PX)
             .child(header.px(CHIP_PX).py(4.0));
     }
@@ -402,12 +404,17 @@ fn chips(ui: &Ui, p: Paint, rows: &[Row], width: f32, layer: &mut Vec<El>) -> El
     let label_width = |s: &str| rune::text::measure(s, &[], p.k.ty.ui, None).0;
     let pill_width = |s: &str| frame + label_width(s);
     let all = tr("All");
+    let bar_px = if p.rows_v2 {
+        (controls::page_edge(p) - CHIP_PX).max(0.0)
+    } else {
+        CHIP_BAR_PX
+    };
     let mut bar = row()
         .key("chips")
         .role("radiogroup")
         .label(tr("Category"))
-        .px(CHIP_BAR_PX)
-        .pt(tune!(p, title_gap, super::super::list_detail::TITLE_GAP))
+        .px(bar_px)
+        .pt(tune!(p, title_gap, controls::title_gap(p)))
         .pb(super::super::list_detail::BODY_TOP)
         .gap(CHIP_GAP)
         .child(chip(p, "chip-all", all, selected.is_none(), None));
@@ -418,7 +425,7 @@ fn chips(ui: &Ui, p: Paint, rows: &[Row], width: f32, layer: &mut Vec<El>) -> El
             groups.push((group, CHIP_GAP + pill_width(group::name(group))));
         }
     }
-    let mut room = width - 2.0 * CHIP_BAR_PX - pill_width(all);
+    let mut room = width - 2.0 * bar_px - pill_width(all);
     let overflow = groups.iter().map(|g| g.1).sum::<f32>() > room;
     if overflow {
         room -= CHIP_GAP + frame + label_width(&more);
@@ -562,8 +569,8 @@ fn lab_row(ui: &Ui, p: Paint, entry: &Row, new: bool, featured: bool, layer: &mu
         group = group.child(
             col()
                 .key("options")
-                .pl(METRICS.row_px + METRICS.icon_lead)
-                .pr(METRICS.row_px)
+                .pl(controls::row_px(p) + if p.icons { METRICS.icon_lead } else { 0.0 })
+                .pr(controls::row_px(p))
                 .pb(12.0)
                 .gap(8.0)
                 .children(entry.note.as_ref().map(|note| {
@@ -598,7 +605,7 @@ fn footer(p: Paint) -> El {
         .key("restart-onboarding");
     row()
         .key("footer")
-        .mx(METRICS.row_px)
+        .mx(if p.rows_v2 { 0.0 } else { controls::row_px(p) })
         .gap(8.0)
         .center_y()
         .child(
@@ -779,19 +786,19 @@ mod search_tests {
     fn matches_accents_sharp_s_and_turkish_i() {
         let card = row("Słownik", "Dictée au café", Some("Schriftgröße"));
         let fold = search_fold();
-        assert!(matches(&card, "slownik", fold, false));
-        assert!(matches(&card, "cafe", fold, false));
-        assert!(matches(&card, "ss", fold, false));
-        assert!(!matches(&card, "słowniki", fold, false));
+        assert!(matches(&card, "slownik", fold));
+        assert!(matches(&card, "cafe", fold));
+        assert!(matches(&card, "ss", fold));
+        assert!(!matches(&card, "słowniki", fold));
 
         let _restore = RestoreLanguage;
         crate::desktop::i18n::apply(Some("tr"));
         let tr_fold = search_fold();
         let tr_dotless = row("Işık", "Parlaklık", None);
         let tr_dotted = row("İstanbul", "Saat dilimi", None);
-        assert!(matches(&tr_dotless, "I", tr_fold, false));
-        assert!(!matches(&tr_dotted, "I", tr_fold, false));
-        assert!(matches(&tr_dotted, "İ", tr_fold, false));
-        assert!(matches(&tr_dotted, "i", tr_fold, false));
+        assert!(matches(&tr_dotless, "I", tr_fold));
+        assert!(!matches(&tr_dotted, "I", tr_fold));
+        assert!(matches(&tr_dotted, "İ", tr_fold));
+        assert!(matches(&tr_dotted, "i", tr_fold));
     }
 }

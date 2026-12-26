@@ -10,7 +10,9 @@ use rune::{
 };
 
 use super::Ui;
-use super::controls::{ButtonKind, DESCRIPTION, METRICS, Paint, PushSize, pulsing_dot, status_dot};
+use super::controls::{
+    self, ButtonKind, DESCRIPTION, METRICS, Paint, PushSize, pulsing_dot, status_dot,
+};
 use crate::desktop::i18n::tr;
 
 /// A [`list_row`]'s text inset.
@@ -79,9 +81,12 @@ pub(super) fn tone_tag(p: Paint, key: &str, label: &str, tone: Tone) -> El {
         )
 }
 
-/// The Lab tag on a row a lab adds: 16 pt tall, 4 pt in, layer-04 fill,
-/// base text, no border.
+/// The Lab tag on a row a lab adds. Under Labs › New settings window it is
+/// the Figma Badge: 16 pt tall, 4 pt in, layer-04 fill, base text, no border.
 pub(super) fn lab_tag(p: Paint) -> El {
+    if !p.rows_v2 {
+        return tone_tag(p, "lab", tr("Lab"), Tone::Accent);
+    }
     let label = tr("Lab");
     row()
         .key("lab")
@@ -750,11 +755,15 @@ pub(super) fn row_button(
         ButtonKind::Secondary => rune_kit::ButtonVariant::Neutral,
         ButtonKind::Danger => rune_kit::ButtonVariant::Danger,
     };
-    let button = rune_kit::Button::new(label)
-        .variant(variant)
-        .on_press(press)
-        .build_small_push(p.k)
-        .key(key);
+    let button = controls::style_primary_button(
+        p,
+        kind,
+        rune_kit::Button::new(label)
+            .variant(variant)
+            .on_press(press),
+    )
+    .build_small_push(p.k)
+    .key(key);
     #[cfg(hex_live_knobs)]
     let button = p.action(button, true);
     button
