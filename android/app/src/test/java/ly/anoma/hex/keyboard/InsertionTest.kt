@@ -520,9 +520,9 @@ class InsertionTest {
         assertEquals(false, SpaceRules.separates("\nfox"))
         assertEquals(false, SpaceRules.separates("fox"))
         assertEquals(false, SpaceRules.separates(null))
-        // A picked word's space (Gboard adds one in Chrome's address bar too): a clause mark takes it anywhere, and in
-        // a URL field so do . / and the other joiners ("github." and "github/", never "github /").
-        for (mark in ",.!?;:)") {
+        // A picked word's space (Gboard adds one in Chrome's address bar too): a clause/closing mark takes it anywhere,
+        // and in a URL field so do . / and the other joiners ("github." and "github/", never "github /").
+        for (mark in ",.!?;:)]}»…") {
             assertEquals("$mark", true, SpaceRules.takesPickedSpace(mark, url = false))
             assertEquals("$mark", true, SpaceRules.takesPickedSpace(mark, url = true))
         }
@@ -530,10 +530,15 @@ class InsertionTest {
         assertEquals(true, SpaceRules.takesPickedSpace('/', url = true))
         assertEquals(true, SpaceRules.takesPickedSpace('-', url = true))
         assertEquals(false, SpaceRules.takesPickedSpace('(', url = true))
+        assertEquals(false, SpaceRules.takesPickedSpace('¿', url = false))
+        assertEquals(false, SpaceRules.takesPickedSpace('¡', url = false))
+        assertEquals(false, SpaceRules.takesPickedSpace('[', url = false))
+        assertEquals(false, SpaceRules.takesPickedSpace('{', url = false))
+        assertEquals(false, SpaceRules.takesPickedSpace('«', url = false))
         assertEquals(false, SpaceRules.takesPickedSpace('w', url = true))
-        // Labs › Keyboard › Space after punctuation (#3000): a clause mark puts the space back after itself ("here, "),
-        // except in a URL field, which keeps joining ("github.").
-        for (mark in ",.!?;:)") {
+        // Labs › Keyboard › Space after punctuation (#3000): a clause/closing mark puts the space back after itself
+        // ("here, "), except in a URL field, which keeps joining ("github.").
+        for (mark in ",.!?;:)]}»…") {
             assertEquals("$mark", true, SpaceRules.movesPickedSpace(mark, url = false))
             assertEquals("$mark", false, SpaceRules.movesPickedSpace(mark, url = true))
         }

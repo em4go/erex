@@ -725,7 +725,8 @@ internal class KeyboardEngine(
             shift.up()
             if (!shift.locked) shift.auto(capsWanted())
         }
-        if (pad == null) {
+        val wasPad = pad != null
+        if (!wasPad) {
             val wasSymbols = symbols
             val nextSymbols = symbolReturn.onModeTap(wasSymbols, clock())
             if (wasSymbols && nextSymbols) { showPlane(); return }
@@ -737,7 +738,11 @@ internal class KeyboardEngine(
         more = false; shift.forgetTap(); showPlane()
         val w = word
         if (w != null && w.token.isNotEmpty() && wordBeforeCursorMatches(w)) { showSuggestions(w); return }
-        resetTyping(); clearSpaces(); showStrip(emptyList())
+        resetTyping()
+        // Keep space anchors across ?123 / ABC toggles so punctuation typed on the symbol page
+        // still takes a picked suggestion's (or autocorrect's) trailing space.
+        if (wasPad) clearSpaces()
+        showStrip(emptyList())
     }
     /** Back to the letters page from wherever (the emoji panel's and the symbol pad's ABC). */
     fun letters() {

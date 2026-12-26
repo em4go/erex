@@ -375,4 +375,86 @@ class SymbolReturnAndAutoSpaceTest {
         assertEquals("hola? ", auto.editor.text.toString())
         assertFalse(auto.lastPage.symbols)
     }
+
+    @Test fun pickedSuggestionSpaceRetractsAcrossSymbolsPageForClosingMarksNotOpeningOrEmoji() {
+        // Picking a suggestion then switching to ?123 must preserve pickedAnchor so closing marks attach.
+        for (mark in listOf("?", "!", ",", ".", ";", ":", ")", "]", "}", "»", "…")) {
+            val h = EngineHarness("", lang = Spoken.Spanish)
+            h.tapLetters("hol")
+            h.engine.pickSuggestion("hola")
+            assertEquals("hola ", h.editor.text.toString())
+            h.engine.mode()
+            assertTrue(h.lastPage.symbols)
+            h.engine.type(mark)
+            assertEquals("mark $mark after pick + ?123", "hola$mark", h.editor.text.toString())
+        }
+
+        // Opening punctuation and emojis keep the space after a picked suggestion.
+        for (keep in listOf("¿", "¡", "(", "[", "{", "«", "😊")) {
+            val h = EngineHarness("", lang = Spoken.Spanish)
+            h.tapLetters("hol")
+            h.engine.pickSuggestion("hola")
+            h.engine.mode()
+            h.engine.type(keep)
+            assertEquals("keep space before $keep", "hola $keep", h.editor.text.toString())
+        }
+
+        // With marksKeepSpace on, the space moves after the mark and ?123 returns to letters.
+        val moved = EngineHarness("", lang = Spoken.Spanish, marksKeepSpace = true)
+        moved.tapLetters("hol")
+        moved.engine.pickSuggestion("hola")
+        moved.engine.mode()
+        moved.engine.type("?")
+        assertEquals("hola? ", moved.editor.text.toString())
+        assertFalse(moved.lastPage.symbols)
+
+        // General auto-space is also retracted across ?123 ("hola? " -> ?123 -> "!" => "hola?!").
+        val retract = EngineHarness("hola", lang = Spoken.Spanish, marksKeepSpace = true)
+        retract.engine.mode()
+        retract.engine.type("?")
+        assertEquals("hola? ", retract.editor.text.toString())
+        retract.engine.mode()
+        retract.engine.type("!")
+        assertEquals("hola?!", retract.editor.text.toString())
+
+        // With marksTakeFixSpace on, an autocorrect's trailing space also retracts across ?123.
+        val fix = EngineHarness("", lang = Spoken.English, autocorrect = true)
+        val fixPrefs = TypingPreferences(MemoryPrefs()).apply {
+            autocorrect = true
+            marksTakeFixSpace = true
+            spatial = true
+            retroactiveRepair = false
+        }
+        val fixEditor = FakeEditor("")
+        val fixEngine = KeyboardEngine(
+            target = fixEditor,
+            feedback = fixPrefs,
+            layoutLanguage = { Spoken.English },
+            typingLanguage = { "en" },
+            loadDecoder = { SpatialDecoder(fix.en) },
+            clock = { 1_000L },
+            main = null,
+        ).also {
+            it.surface = object : KeyboardSurface {
+                override fun showPage(page: KeyboardPage) {}
+                override fun shown(slots: List<Suggestion?>) {}
+                override fun undoDictation(shown: Boolean) {}
+            }
+            it.startInput(EditorInfo().apply {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                initialSelStart = 0
+                initialSelEnd = 0
+            })
+            it.configureTyping()
+        }
+        for (c in "teh") {
+            val p = fix.grid.centres[c] ?: KeyPoint(0.0, 0.0)
+            fixEngine.letter(c.toString(), p.x, p.y, fix.grid)
+        }
+        fixEngine.space()
+        assertEquals("the ", fixEditor.text.toString())
+        fixEngine.mode()
+        fixEngine.type("?")
+        assertEquals("the?", fixEditor.text.toString())
+    }
 }

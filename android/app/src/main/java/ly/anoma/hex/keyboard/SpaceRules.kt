@@ -6,8 +6,10 @@ internal object SpaceRules {
     /** Two spaces this close together after a word become ". " (Gboard: 0.87 s did, 1.07 s didn't). */
     const val DOUBLE_SPACE_MS = 950L
 
-    /** Marks that take the space a picked suggestion typed ("Hello" picked, then "," gives "Hello,"). */
-    const val CLAUSE_MARKS = ",.!?;:)"
+    /** Marks that take the space a picked suggestion typed ("Hello" picked, then "," gives "Hello,").
+     * Closing brackets/guillemets and ellipsis attach to the word too; opening marks, ambiguous straight
+     * quotes (handled by Closing quotes take the space) and emojis keep the space before them. */
+    const val CLAUSE_MARKS = ",.!?;:)]}»…"
 
     /** What goes against the word before rather than after a space a pick held (iPhone Hex's joiners).
      * The closing typographic quote and apostrophe (Labs › Keyboard › Smart quotes) join as their
