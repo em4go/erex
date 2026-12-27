@@ -9,17 +9,33 @@ import java.util.Locale
 internal object SpanishQuestionMarks {
     data class Rewrite(val original: String, val replacement: String)
 
-    private const val MAX_CLAUSE = 160
+    /** Longest sentence we rewrite as a whole. The keyboard reads this much context (plus a little) before
+     * `?`/`!`; a longer sentence is left alone rather than opening the mark in the middle of a word. */
+    const val MAX_CLAUSE = 1000
 
     private val SENTENCE_BREAKS = setOf('.', '!', '?', '\n', ';', ':', '—', '–', '…')
     private val LEADING_QUOTES = setOf('"', '«', '“', '‘', '\'', '(', '[', '¿', '¡')
+
+    // Abbreviations whose final period does not end the sentence ("El Sr. García viene?").
+    private val ABBREVIATIONS = setOf(
+        "sr", "sra", "srta", "sres", "dr", "dra", "lic", "ing", "ud", "uds", "etc", "ej", "p.ej",
+        "vs", "vol", "vols", "cap", "pag", "num", "art", "aprox", "tel", "max", "min", "avda",
+        "av", "ctra", "pl", "pza", "izq", "dcha", "prof", "gral", "dto", "dna", "don", "dona",
+        "ee.uu", "a.m", "p.m", "e.g", "i.e", "n.b", "apdo", "n.º", "nº",
+    )
 
     /** Lowercase without diacritics, for matching accented words already present in the text. */
     private fun fold(s: String): String = Normalizer.normalize(s.lowercase(Locale.ROOT), Normalizer.Form.NFD)
         .replace(Regex("\\p{Mn}+"), "")
 
+    private val NON_LETTER_SPACE = Regex("[^\\p{L}\\s]+")
+    private val SPACES = Regex("\\s+")
+
+    private fun normalizePhrase(s: String): String =
+        fold(s.replace(NON_LETTER_SPACE, " ").trim()).replace(SPACES, " ")
+
     private val PREPOSITIONS = setOf(
-        "a", "de", "en", "por", "para", "con", "desde", "hasta", "hacia", "sobre", "entre", "según", "segun",
+        "a", "de", "en", "por", "para", "con", "desde", "hasta", "hacia", "sobre", "entre", "según", "segun", "sin",
     )
 
     // Vocatives / greetings / discourse markers before a comma where ¿ / ¡ belongs AFTER the comma
@@ -29,6 +45,18 @@ internal object SpanishQuestionMarks {
         "disculpa", "mira", "escucha", "vale", "bueno", "pues", "entonces", "dime",
         "tío", "tio", "tía", "tia", "mamá", "mama", "papá", "papa", "cariño", "amor",
         "amigo", "amiga", "jefe", "profe", "che", "nada", "ah", "oh", "eh",
+    )
+
+    // Phrases that can sit before the comma outside the question/exclamation.
+    private val DISCOURSE_PHRASES = setOf(
+        "por cierto", "a ver", "o sea", "es decir", "buenos dias", "buenas tardes", "buenas noches",
+        "por favor", "en fin", "de todas formas", "de todas maneras", "sin embargo", "ademas",
+    )
+
+    // A comma followed by a question is a clause break for these short introductory frames; a comma in a
+    // subordinated clause ("Me dijo que, cuando llegara, qué haría") is not.
+    private val SUBORDINATORS = setOf(
+        "que", "si", "cuando", "como", "donde", "mientras", "aunque", "porque", "pues", "para", "por", "de", "con", "en",
     )
 
     private val INTERROGATIVES = mapOf(
@@ -45,6 +73,31 @@ internal object SpanishQuestionMarks {
         "quienes" to "quiénes",
         "cual" to "cuál",
         "cuales" to "cuáles",
+    )
+
+    // Words that commonly introduce a question or exclamation ("Dime qué quieres", "Sabes dónde está").
+    private val QUESTION_INTRODUCERS = setOf(
+        "dime", "decir", "di", "diga", "digan", "saber", "sabes", "sabe", "saben", "sabemos",
+        "preguntar", "pregunta", "pregunto", "preguntas", "mira", "miren", "ver", "ves", "ve",
+        "explica", "explícame", "explicame", "cuenta", "cuéntame", "cuentame", "oye", "escucha",
+        "considera", "imagina", "supon", "supón", "recuerda", "piensa", "crees", "cree", "creen",
+    )
+
+    // Short particles/pronouns that keep an interrogative in its accented reading ("Y tú qué haces").
+    private val QUESTION_PARTICLES = setOf(
+        "y", "o", "pero", "pues", "entonces", "ahora", "también", "tambien", "tampoco", "aun", "aún",
+        "incluso", "solo", "sólo", "justo", "precisamente", "exactamente", "claro", "vale", "bueno",
+        "hola", "oye", "mira", "escucha", "además", "ademas", "luego", "después", "despues", "ya",
+    )
+
+    private val PRONOUNS = setOf(
+        "yo", "tú", "tu", "él", "ella", "usted", "nosotros", "nosotras", "vosotros", "vosotras",
+        "ustedes", "ellos", "ellas", "esto", "eso", "aquello", "ti", "mí", "sí",
+    )
+
+    // "el qué", "el cómo": an echo question nominalizes the interrogative after an article.
+    private val NOMINALIZING_DETERMINERS = setOf(
+        "el", "la", "lo", "un", "una", "este", "esta", "ese", "esa", "aquel", "aquella",
     )
 
     // A subjunctive after "cuando" marks the temporal conjunction ("Cuando tenga tiempo",
@@ -73,20 +126,20 @@ internal object SpanishQuestionMarks {
         "ocurra", "ocurras", "ocurramos", "ocurráis", "ocurran",
     )
 
-    // "el qué", "el cómo": an echo question nominalizes the interrogative after an article.
-    private val NOMINALIZING_DETERMINERS = setOf(
-        "el", "la", "lo", "un", "una", "este", "esta", "ese", "esa", "aquel", "aquella",
-    )
-
-    // In "¡Que tengas buen día!" / "¡Que viva!" / "¡Que te vaya bien!", "que" is a conjunction, not "qué".
+    // In "¡Que tengas buen día!" / "¡Que viva!" / "¡Que no se te olvide!", "que" is a conjunction, not "qué".
     private val EXCLAMATIVE_QUE_CONJUNCTION_NEXT = setOf(
         "te", "me", "le", "les", "nos", "os", "se",
         "viva", "vivan", "tengas", "tenga", "tengan", "descanses", "aproveche",
         "vaya", "sea", "siga", "pases", "disfrutes", "duermas", "mejores",
+        "no", "nunca", "nadie", "nada", "dios", "cumplas", "cumplan", "bendiga",
+        "guarde", "ayude", "prospere", "encuentres", "llegues", "consigas",
+        "aprendas", "crezcas", "brilles", "triunfes",
     )
 
+    // In "¡Como siempre!" / "¡Como te decía!" / "¡Como quieras!", "como" is a conjunction.
     private val EXCLAMATIVE_COMO_CONJUNCTION_NEXT = setOf(
-        "quieras", "prefieras", "digas", "veas", "gustes",
+        "quieras", "prefieras", "digas", "veas", "gustes", "siempre", "nunca", "mucho", "poco",
+        "mínimo", "minimo", "máximo", "maximo", "tal", "sea", "te", "me", "le", "les", "nos", "os", "se",
     )
 
     /** Given the text [before] the cursor right before [mark] (`?` or `!`) is committed, returns a [Rewrite]
@@ -153,11 +206,28 @@ internal object SpanishQuestionMarks {
                     i--
                     continue
                 }
+                // Don't split after a common abbreviation ("El Sr. García viene?").
+                if (c == '.' && isAbbreviation(before, i)) {
+                    i--
+                    continue
+                }
                 return i + 1
             }
             i--
         }
         return 0
+    }
+
+    private fun isAbbreviation(text: String, dot: Int): Boolean {
+        var start = dot
+        while (start > 0 && !text[start - 1].isWhitespace()) start--
+        val token = text.substring(start, dot)
+        if (token.isEmpty() || token.length > 12) return false
+        val trimmed = token.trim { !it.isLetter() && it != '.' }
+        if (trimmed.isEmpty()) return false
+        if (fold(trimmed) in ABBREVIATIONS) return true
+        // An initial ("J. Pérez") is not a sentence end either.
+        return trimmed.length == 1 && trimmed[0].isUpperCase()
     }
 
     private fun chooseInsertOffset(sentence: String, mark: Char): Int {
@@ -169,20 +239,29 @@ internal object SpanishQuestionMarks {
         if (comma > 0) {
             val head = sentence.substring(0, comma).trim()
             val tail = sentence.substring(comma + 1).trimStart()
-            val headWords = head.split(' ').filter { it.isNotEmpty() }
-            val tailFirstRaw = firstWord(tail)?.lowercase(Locale.ROOT)
-            val tailFirst = tailFirstRaw?.let(::fold)
-            val isVocative = (headWords.size <= 2 && headWords.firstOrNull()?.let { fold(it.trimStart { c -> c in LEADING_QUOTES }) } in VOCATIVE_STARTERS) ||
-                head.equals("por cierto", ignoreCase = true) ||
-                head.equals("a ver", ignoreCase = true) ||
-                head.equals("buenos días", ignoreCase = true) ||
-                head.equals("buenos dias", ignoreCase = true) ||
-                head.equals("buenas tardes", ignoreCase = true) ||
-                head.equals("buenas noches", ignoreCase = true)
-            val tailStartsInterrogative = mark == '?' && (tailFirst in INTERROGATIVES || tailFirst == "porque" ||
-                (tailFirst in PREPOSITIONS && secondWord(tail)?.let(::fold) in INTERROGATIVES))
-            if (tail.any { it.isLetter() } && (isVocative || tailStartsInterrogative)) {
-                return skipLeading(sentence, comma + 1)
+            if (tail.any { it.isLetter() }) {
+                val headSegments = head.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                val firstSegment = normalizePhrase(headSegments.firstOrNull().orEmpty())
+                val firstWord = firstSegment.substringBefore(' ')
+                val headNorm = normalizePhrase(head)
+                val isVocativeOrDiscourse = firstSegment.isNotEmpty() && (
+                    firstWord in VOCATIVE_STARTERS ||
+                        firstSegment in DISCOURSE_PHRASES ||
+                        headNorm in DISCOURSE_PHRASES
+                    )
+                val tailFirst = firstWord(tail)?.let(::fold)
+                val tailSecond = secondWord(tail)?.let(::fold)
+                val headLast = headSegments.lastOrNull()?.split(SPACES)?.lastOrNull()?.let(::normalizePhrase).orEmpty()
+                val tailStartsInterrogative = mark == '?' && (
+                    tailFirst == "porque" ||
+                        (tailFirst in PREPOSITIONS && tailSecond in INTERROGATIVES) ||
+                        (tailFirst in INTERROGATIVES && headSegments.size == 1 && headLast !in SUBORDINATORS &&
+                            (tailFirst != "que" || firstWord in QUESTION_PARTICLES || firstWord in VOCATIVE_STARTERS ||
+                                firstWord in setOf("si", "cuando", "mientras", "aunque", "porque", "para")))
+                    )
+                if (isVocativeOrDiscourse || tailStartsInterrogative) {
+                    return skipLeading(sentence, comma + 1)
+                }
             }
         }
         return skipLeading(sentence, 0)
@@ -193,6 +272,8 @@ internal object SpanishQuestionMarks {
         if (lastDouble >= 0 && sentence.count { it == '"' } % 2 == 1) return lastDouble + 1
         val lastOpenCurly = sentence.lastIndexOf('“')
         if (lastOpenCurly >= 0 && sentence.indexOf('”', lastOpenCurly + 1) < 0) return lastOpenCurly + 1
+        val lastOpenSingle = sentence.lastIndexOf('‘')
+        if (lastOpenSingle >= 0 && sentence.indexOf('’', lastOpenSingle + 1) < 0) return lastOpenSingle + 1
         val lastGuillemet = sentence.lastIndexOf('«')
         if (lastGuillemet >= 0 && sentence.indexOf('»', lastGuillemet + 1) < 0) return lastGuillemet + 1
         return -1
@@ -204,6 +285,20 @@ internal object SpanishQuestionMarks {
         return i
     }
 
+    private data class Word(val start: Int, val endExclusive: Int, val text: String)
+
+    private fun words(s: String): List<Word> {
+        val out = ArrayList<Word>()
+        var i = 0
+        while (i < s.length) {
+            if (!s[i].isLetter()) { i++; continue }
+            val start = i
+            while (i < s.length && s[i].isLetter()) i++
+            out.add(Word(start, i, s.substring(start, i)))
+        }
+        return out
+    }
+
     internal fun accentInterrogative(clause: String, mark: Char): String {
         // "Cuando tenga el qué": the nominalized interrogative at the end is the question word,
         // so the leading "cuando" is a conjunction and keeps its plain spelling.
@@ -211,35 +306,65 @@ internal object SpanishQuestionMarks {
             replaceWord(clause, range, replacement)
         } ?: clause
 
-        val w1Range = wordRange(ending, 0) ?: return ending
-        val w1 = ending.substring(w1Range)
-        val w1Lower = w1.lowercase(Locale.ROOT)
-        val w2Range = wordRange(ending, w1Range.last + 1)
-        val w2Lower = w2Range?.let { ending.substring(it).lowercase(Locale.ROOT) }
+        val tokens = words(ending)
+        if (tokens.isEmpty()) return ending
+        val replacements = HashMap<Int, String>()
+        fun lower(i: Int) = tokens[i].text.lowercase(Locale.ROOT)
+        fun folded(i: Int) = fold(tokens[i].text)
 
+        val w1Lower = lower(0)
+        val w2Fold = if (tokens.size > 1) folded(1) else null
         // "porque no vienes" + "?" -> "¿Por qué no vienes?"
         if (mark == '?' && w1Lower == "porque") {
-            return replaceWord(ending, w1Range, matchCase(w1, "por qué"))
-        }
-
-        // First word is an interrogative/exclamative ("Que hora es" -> "Qué hora es")
-        val direct = INTERROGATIVES[w1Lower]
-        if (direct != null) {
-            if (mark == '!' && w1Lower == "que" && w2Lower in EXCLAMATIVE_QUE_CONJUNCTION_NEXT) return ending
-            if (mark == '!' && w1Lower == "como" && w2Lower in EXCLAMATIVE_COMO_CONJUNCTION_NEXT) return ending
-            if (w1Lower == "cuando" && w2Lower in CUANDO_SUBJUNCTIVE_NEXT) return ending
-            return replaceWord(ending, w1Range, matchCase(w1, direct))
-        }
-
-        // Preposition + interrogative ("De donde eres" -> "De dónde eres", "Por que" -> "Por qué")
-        if (w1Lower in PREPOSITIONS && w2Range != null && w2Lower != null) {
-            val second = INTERROGATIVES[w2Lower]
-            if (second != null) {
-                val w2 = ending.substring(w2Range)
-                return replaceWord(ending, w2Range, matchCase(w2, second))
+            replacements[0] = matchCase(tokens[0].text, "por qué")
+        } else {
+            val direct = INTERROGATIVES[w1Lower]
+            if (direct != null) {
+                val skip = when {
+                    mark == '!' && w1Lower == "que" && w2Fold in EXCLAMATIVE_QUE_CONJUNCTION_NEXT -> true
+                    mark == '!' && w1Lower == "como" && w2Fold in EXCLAMATIVE_COMO_CONJUNCTION_NEXT -> true
+                    w1Lower == "cuando" && w2Fold in CUANDO_SUBJUNCTIVE_NEXT -> true
+                    else -> false
+                }
+                if (!skip) replacements[0] = matchCase(tokens[0].text, direct)
             }
         }
-        return ending
+
+        for (i in 1 until tokens.size) {
+            val wordLower = lower(i)
+            if (wordLower !in INTERROGATIVES && wordLower != "porque") continue
+            val prevLower = lower(i - 1)
+            val prevFold = folded(i - 1)
+            val prevPrevFold = if (i >= 2) folded(i - 2) else null
+            val nextFold = if (i + 1 < tokens.size) folded(i + 1) else null
+            val afterBreak = ending.substring(tokens[i - 1].endExclusive, tokens[i].start).any { it in ",;:—–" } &&
+                prevFold !in SUBORDINATORS && prevLower !in SUBORDINATORS
+            val allowedContext = afterBreak ||
+                prevFold in PREPOSITIONS || prevLower in PREPOSITIONS ||
+                prevFold in QUESTION_INTRODUCERS || prevLower in QUESTION_INTRODUCERS ||
+                prevFold in VOCATIVE_STARTERS ||
+                prevLower in QUESTION_PARTICLES || prevFold in QUESTION_PARTICLES ||
+                prevLower in PRONOUNS ||
+                (prevFold == "se" && prevPrevFold == "no")
+            if (!allowedContext) continue
+
+            if (wordLower == "porque") {
+                replacements[i] = matchCase(tokens[i].text, "por qué")
+                continue
+            }
+            val target = INTERROGATIVES[wordLower] ?: continue
+            if (mark == '!' && wordLower == "que" && nextFold in EXCLAMATIVE_QUE_CONJUNCTION_NEXT) continue
+            if (mark == '!' && wordLower == "como" && nextFold in EXCLAMATIVE_COMO_CONJUNCTION_NEXT) continue
+            if (wordLower == "cuando" && nextFold in CUANDO_SUBJUNCTIVE_NEXT) continue
+            replacements[i] = matchCase(tokens[i].text, target)
+        }
+
+        if (replacements.isEmpty()) return ending
+        val out = StringBuilder(ending)
+        for (i in replacements.keys.sortedDescending()) {
+            out.replace(tokens[i].start, tokens[i].endExclusive, replacements.getValue(i))
+        }
+        return out.toString()
     }
 
     /** The last word when it is an interrogative nominalized by an article ("el qué", "el cómo"),
@@ -293,6 +418,10 @@ internal object SpanishQuestionMarks {
         else -> target
     }
 
+    private val DOMAIN = Regex(
+        """(?i)(?:^|[\s"«“(])(?:[a-z0-9-]+\.)+(?:com|es|org|net|io|dev|app|ly|co|edu|gov|info|biz|me|tv|ai|cloud|site|online|store)(?=$|[\s.,;:!?"»”)?])"""
+    )
+
     private fun looksLikeUrlOrEmail(s: String): Boolean =
-        "://" in s || "www." in s.lowercase(Locale.ROOT) || '@' in s
+        "://" in s || "www." in s.lowercase(Locale.ROOT) || '@' in s || DOMAIN.containsMatchIn(s)
 }

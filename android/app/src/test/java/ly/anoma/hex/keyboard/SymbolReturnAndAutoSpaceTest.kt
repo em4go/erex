@@ -196,6 +196,7 @@ class SymbolReturnAndAutoSpaceTest {
         autocorrect: Boolean = false,
         selStart: Int = initial.length,
         selEnd: Int = initial.length,
+        inputType: Int = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE,
     ) {
         val editor = FakeEditor(initial, selStart, selEnd)
         val pages = ArrayList<KeyboardPage>()
@@ -234,7 +235,7 @@ class SymbolReturnAndAutoSpaceTest {
                     override fun undoDictation(shown: Boolean) {}
                 }
                 it.startInput(EditorInfo().apply {
-                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    this.inputType = inputType
                     initialSelStart = selStart
                     initialSelEnd = selEnd
                 })
@@ -312,6 +313,42 @@ class SymbolReturnAndAutoSpaceTest {
         assertEquals("the. ", ac.editor.text.toString())
         ac.engine.delete()
         assertEquals("teh", ac.editor.text.toString())
+    }
+
+    @Test fun engineSpanishOpeningMarksLongSentenceAndUndo() {
+        val text = "esto es una frase muy larga para probar si la apertura se coloca bien cuando hay mas de noventa y seis caracteres en total y quiero terminar pronto"
+        val h = EngineHarness(text, lang = Spoken.Spanish, marksKeepSpace = true, spanishOpeningMarks = true)
+        h.engine.type("?")
+        assertEquals("¿$text? ", h.editor.text.toString())
+        h.engine.delete()
+        assertEquals("$text?", h.editor.text.toString())
+    }
+
+    @Test fun engineSpanishOpeningMarksAfterPickedSuggestion() {
+        val h = EngineHarness("", lang = Spoken.Spanish, marksKeepSpace = true, spanishOpeningMarks = true)
+        h.tapLetters("que")
+        h.engine.pickSuggestion("Que")
+        assertEquals("Que ", h.editor.text.toString())
+        h.engine.type("?")
+        assertEquals("¿Qué? ", h.editor.text.toString())
+
+        val noSpace = EngineHarness("", lang = Spoken.Spanish, marksKeepSpace = false, spanishOpeningMarks = true)
+        noSpace.tapLetters("que")
+        noSpace.engine.pickSuggestion("Que")
+        noSpace.engine.type("?")
+        assertEquals("¿Qué?", noSpace.editor.text.toString())
+    }
+
+    @Test fun engineSpanishOpeningMarksInSearchField() {
+        val h = EngineHarness("", lang = Spoken.Spanish, marksKeepSpace = true, spanishOpeningMarks = true,
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+        h.tapLetters("que")
+        h.engine.space()
+        h.tapLetters("hora")
+        h.engine.space()
+        h.tapLetters("es")
+        h.engine.type("?")
+        assertEquals("¿qué hora es? ", h.editor.text.toString())
     }
 
     @Test fun engineSymbolAutoReturnAndDoubleTapLock() {

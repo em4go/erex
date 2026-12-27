@@ -1113,6 +1113,10 @@ internal class KeyboardEngine(
     private fun shown(slot: Suggestion) =
         if (smartQuotesHere()) Suggestion(SmartQuotes.word(slot.text), slot.kind) else slot
     private fun before() = if (secure) "" else target.before(96).orEmpty()
+    /** The text before the cursor for Labs › Keyboard › Automatic ¿ and ¡: enough to rewrite a whole
+     * sentence (and undo that rewrite) without opening the mark in the middle of a word. */
+    private fun beforeOpeningContext() =
+        if (secure) "" else target.before(SpanishQuestionMarks.MAX_CLAUSE + 8).orEmpty()
     private fun endsWith(suffix: String, knownBefore: String? = null): Boolean {
         if (secure) return false
         if (knownBefore != null && knownBefore.length >= suffix.length) return knownBefore.endsWith(suffix)
@@ -1698,6 +1702,11 @@ internal class KeyboardEngine(
         if (value == SmartQuotes.CLOSING_DOUBLE.toString() && closeQuote(SmartQuotes.CLOSING_DOUBLE)) return
         val bBeforeDecade = before()
         val b = SmartQuotes.decade(value, bBeforeDecade) { old, new -> smartQuotesHere() && replace(old, new, bBeforeDecade) } // "anni ‘" + "8"
+        val openingMark = value.length == 1 && (value[0] == '?' || value[0] == '!')
+        val markContext = if (openingMark && feedback.spanishOpeningMarks) {
+            val long = beforeOpeningContext()
+            if (long.endsWith(b)) long else b
+        } else b
         val mark = value.length == 1 && TypingWord.endsWord(value[0])
         // A clause-ending mark takes the space a picked suggestion, an autocorrection or a text replacement typed
         // ("Hello,", or "Hello, " with Space after punctuation); in a URL field, so does any mark that joins a word
@@ -1708,6 +1717,8 @@ internal class KeyboardEngine(
             // Labs › Keyboard › Space after punctuation: the space goes after the mark instead ("here, "), and a space
             // typed next is swallowed as one after a pick is.
             val moves = feedback.marksKeepSpace && SpaceRules.movesPickedSpace(value[0], exactField)
+            if (openingMark && markContext.endsWith(" ") &&
+                applySpanishOpeningMark(word, markContext.dropLast(1), value[0], addSpace = moves, consumeTrailingSpace = true)) return
             val inserted = if (moves) "$value " else value
             if (replace(" ", inserted, b)) {
                 recordEdit(" ", inserted)
@@ -1742,7 +1753,13 @@ internal class KeyboardEngine(
             if (!exactField) {
                 val swap = w.textReplacement(text)
                 if (swap != null) {
-                    val inserted = smartWord(swap.replacement) + if (addSpace) "$value " else value
+                    val swapped = smartWord(swap.replacement)
+                    if (openingMark && applySpanishOpeningMark(w, markContext, value[0],
+                            fix = Correction(swap.original, swapped), addSpace = addSpace)) {
+                        teachEnd(text, swap)
+                        return
+                    }
+                    val inserted = swapped + if (addSpace) "$value " else value
                     if (replace(swap.original, inserted, text)) {
                         recordEdit(swap.original, inserted)
                         teachEnd(text, swap); resetTyping()
@@ -1763,7 +1780,7 @@ internal class KeyboardEngine(
                     blocked = { orig, repl -> feedback.blocked(lang, orig, repl) },
                     repair = repairPolicy())
                 if (fix != null) {
-                    if ((value == "?" || value == "!") && applySpanishOpeningMark(w, text, value[0], fix, addSpace)) {
+                    if (openingMark && applySpanishOpeningMark(w, markContext, value[0], fix, addSpace)) {
                         if (fix.replacement != fix.original || fix.revised != null) {
                             val id = usageFix(fix, text, lang)
                             if (id > 0) Usage.fixKept(id)
@@ -1797,7 +1814,7 @@ internal class KeyboardEngine(
         // A mark, digit or Return ends the word as typed; a letter outside a word, or an emoji, is nothing to follow.
         if (value.length == 1 && !value[0].isLetter()) teachEnd(text) else adaptive?.forget()
         if (mark) learnKept(b)
-        if ((value == "?" || value == "!") && applySpanishOpeningMark(w, text, value[0], addSpace = addSpace)) return
+        if (openingMark && applySpanishOpeningMark(w, markContext, value[0], addSpace = addSpace)) return
         val newGroup = w == null || w.token.isEmpty()
         val selected = if (hasSelection()) target.selected().orEmpty() else ""
         val cursorBefore = minOf(selStart, selEnd)
@@ -1845,25 +1862,29 @@ internal class KeyboardEngine(
         return true
     }
 
-    private fun applySpanishOpeningMark(w: TypingWord?, textBeforeMark: String, mark: Char, fix: Correction? = null, addSpace: Boolean = false): Boolean {
-        if (!feedback.spanishOpeningMarks || !correctingField || secure || exactField || keyEventEditor || hasSelection()) return false
+    private fun applySpanishOpeningMark(w: TypingWord?, textBeforeMark: String, mark: Char, fix: Correction? = null,
+                                        addSpace: Boolean = false, consumeTrailingSpace: Boolean = false): Boolean {
+        if (!feedback.spanishOpeningMarks || !wordField || secure || exactField || keyEventEditor || hasSelection()) return false
         if (w == null || w.standIn || w.decoder.model.language != "es") return false
         val candidateBefore = if (fix != null && textBeforeMark.endsWith(fix.original)) {
             textBeforeMark.dropLast(fix.original.length) + fix.replacement
         } else textBeforeMark
         val rw = SpanishQuestionMarks.rewrite(candidateBefore, mark) ?: return false
-        val editorOriginal = if (fix != null && textBeforeMark.endsWith(fix.original) && rw.original.length >= fix.replacement.length) {
+        val coreOriginal = if (fix != null && textBeforeMark.endsWith(fix.original) && rw.original.length >= fix.replacement.length) {
             textBeforeMark.takeLast(rw.original.length - fix.replacement.length + fix.original.length)
         } else rw.original
+        val editorOriginal = if (consumeTrailingSpace) "$coreOriginal " else coreOriginal
+        val fieldBefore = if (consumeTrailingSpace) "$textBeforeMark " else textBeforeMark
         val committed = if (addSpace) rw.replacement + " " else rw.replacement
-        if (!replace(editorOriginal, committed, textBeforeMark)) return false
+        if (!replace(editorOriginal, committed, fieldBefore)) return false
         recordEdit(editorOriginal, committed)
         cancelChip()
         resetTyping()
-        openingMarkUndo = committed to (rw.original + mark)
-        val after = advanceBefore(textBeforeMark, editorOriginal.length, committed)
+        openingMarkUndo = committed to (coreOriginal + mark)
+        val after = advanceBefore(fieldBefore, editorOriginal.length, committed)
         if (addSpace) autoSpaceAnchor = after
         showPredictions(after)
+        if (feedback.keyboardTools) surface?.toolsChanged()
         inputDone()
         if (symbols && pad == null && symbolReturn.onTyped(mark.toString(), autoSpaced = addSpace, wrapped = false)) returnToLettersFromSymbols()
         return true
@@ -1894,12 +1915,15 @@ internal class KeyboardEngine(
         openingMarkUndo = null
         val wrapped = wrapUndo
         wrapUndo = null
-        if (markUndo != null && b.endsWith(markUndo.first) && replace(markUndo.first, markUndo.second, b)) {
+        val longBefore = if (markUndo != null || wrapped != null) beforeOpeningContext() else null
+        if (markUndo != null && longBefore != null && longBefore.endsWith(markUndo.first) &&
+            replace(markUndo.first, markUndo.second, longBefore)) {
             editHistory.dropTopUndo()
             if (feedback.keyboardTools) surface?.toolsChanged()
             showStrip(emptyList()); inputDone(); return
         }
-        if (wrapped != null && b.endsWith(wrapped.wrapped) && replace(wrapped.wrapped, wrapped.original, b)) {
+        if (wrapped != null && longBefore != null && longBefore.endsWith(wrapped.wrapped) &&
+            replace(wrapped.wrapped, wrapped.original, longBefore)) {
             editHistory.dropTopUndo()
             if (wrapped.start >= 0 && target.setSelection(wrapped.start, wrapped.start + wrapped.original.length)) {
                 selStart = wrapped.start
