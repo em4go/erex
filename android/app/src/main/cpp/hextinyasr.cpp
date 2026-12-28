@@ -376,22 +376,33 @@ static std::string extract_language(JNIEnv *env, jstring language) {
     return lang;
 }
 
-static bool extract_context_terms(JNIEnv *env, jobjectArray vocabulary, std::string &contextTerms) {
-    contextTerms.clear();
+static constexpr uint32_t TINYASR_BEAM = 8;
+static constexpr float TINYASR_CONTEXT_SCORE = 2.2f;
+
+static bool extract_context_phrases(JNIEnv *env, jobjectArray vocabulary, std::vector<std::string> &phrases) {
+    phrases.clear();
     const jsize n_vocab = vocabulary ? env->GetArrayLength(vocabulary) : 0;
+    phrases.reserve(static_cast<size_t>(std::max<jsize>(0, n_vocab)));
     for (jsize i = 0; i < n_vocab; ++i) {
         auto term = static_cast<jstring>(env->GetObjectArrayElement(vocabulary, i));
         if (!term) continue;
         const char *chars = env->GetStringUTFChars(term, nullptr);
         if (chars && chars[0] != '\0') {
-            if (!contextTerms.empty()) contextTerms += ", ";
-            contextTerms += chars;
+            phrases.emplace_back(chars);
         }
         if (chars) env->ReleaseStringUTFChars(term, chars);
         env->DeleteLocalRef(term);
         if (env->ExceptionCheck()) return false;
     }
     return true;
+}
+
+static void apply_context_phrases(tinyasr_file *f, const std::vector<std::string> &phrases) {
+    if (!f || phrases.empty()) return;
+    std::vector<const char *> ptrs;
+    ptrs.reserve(phrases.size());
+    for (const auto &p : phrases) ptrs.push_back(p.c_str());
+    tinyasr_file_set_context_phrases(f, ptrs.data(), ptrs.size(), TINYASR_CONTEXT_SCORE);
 }
 
 static jbyteArray to_utf8_bytes(JNIEnv *env, const std::string &text) {
@@ -457,8 +468,8 @@ Java_ly_anoma_hex_speech_TinyAsr_decode(JNIEnv *env, jobject, jlong handle, jsho
         std::string lang = extract_language(env, language);
         if (lang.empty()) return nullptr;
 
-        std::string contextTerms;
-        if (!extract_context_terms(env, vocabulary, contextTerms)) return nullptr;
+        std::vector<std::string> contextPhrases;
+        if (!extract_context_phrases(env, vocabulary, contextPhrases)) return nullptr;
 
         jlong mask = 0;
         {
@@ -472,11 +483,9 @@ Java_ly_anoma_hex_speech_TinyAsr_decode(JNIEnv *env, jobject, jlong handle, jsho
             AffinityGuard pin(mask);
             char err[512] = {};
             std::unique_ptr<tinyasr_file, decltype(&tinyasr_file_free)> f(
-                tinyasr_file_new(m, lang.c_str(), 4, err, sizeof(err)), tinyasr_file_free);
+                tinyasr_file_new(m, lang.c_str(), TINYASR_BEAM, err, sizeof(err)), tinyasr_file_free);
             if (!f) return nullptr;
-            if (!contextTerms.empty()) {
-                tinyasr_file_set_context(f.get(), contextTerms.c_str(), nullptr, nullptr, 0.0f);
-            }
+            apply_context_phrases(f.get(), contextPhrases);
             if (!push_shorts_to_file(env, f.get(), samples, count, job, text)) return nullptr;
             if (!finish_file(f.get(), job, text)) return nullptr;
         }
@@ -497,8 +506,8 @@ Java_ly_anoma_hex_speech_TinyAsr_streamOpen(JNIEnv *env, jobject, jlong handle, 
         std::string lang = extract_language(env, language);
         if (lang.empty()) return 0;
 
-        std::string contextTerms;
-        if (!extract_context_terms(env, vocabulary, contextTerms)) return 0;
+        std::vector<std::string> contextPhrases;
+        if (!extract_context_phrases(env, vocabulary, contextPhrases)) return 0;
 
         jlong mask = 0;
         {
@@ -511,10 +520,8 @@ Java_ly_anoma_hex_speech_TinyAsr_streamOpen(JNIEnv *env, jobject, jlong handle, 
         {
             AffinityGuard pin(mask);
             char err[512] = {};
-            f = tinyasr_file_new(m, lang.c_str(), 4, err, sizeof(err));
-            if (f && !contextTerms.empty()) {
-                tinyasr_file_set_context(f, contextTerms.c_str(), nullptr, nullptr, 0.0f);
-            }
+            f = tinyasr_file_new(m, lang.c_str(), TINYASR_BEAM, err, sizeof(err));
+            apply_context_phrases(f, contextPhrases);
         }
         if (!f) return 0;
         auto *stream = new TinyAsrStream{f, mask, {}};

@@ -17,6 +17,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.sqrt
 import kotlinx.coroutines.flow.MutableStateFlow
+import ly.anoma.hex.typing.TypingModel
 import ly.anoma.hex.usage.Usage
 
 internal enum class SpeechPhase { Idle, Opening, Listening, Transcribing }
@@ -163,6 +164,34 @@ internal fun trimAndPadForDecode(raw: ShortArray, rate: Int = 16_000): ShortArra
     val out = ShortArray(padded)
     raw.copyInto(out, 0, span.first, span.last + 1)
     return out
+}
+
+/** Retains every streamed PCM chunk up to [maxSamples] so a mid-flight `push()` or `finish()`
+ * failure on a native stream can fall back to `decode()` without losing the start of the dictation. */
+internal class StreamFallbackBuffer(private val maxSamples: Long) {
+    private val chunks = mutableListOf<ShortArray>()
+    var samples: Long = 0L
+        private set
+
+    @Synchronized fun append(chunk: ShortArray) {
+        if (chunk.isEmpty()) return
+        if (samples + chunk.size <= maxSamples) {
+            chunks += chunk
+            samples += chunk.size
+        }
+    }
+
+    @Synchronized fun drainWithTail(tail: ShortArray?): ShortArray {
+        val out = concatShorts(chunks, tail)
+        chunks.clear()
+        samples = 0L
+        return out
+    }
+
+    @Synchronized fun clear() {
+        chunks.clear()
+        samples = 0L
+    }
 }
 
 /** Concatenates PCM chunks in order into a single ShortArray. */
@@ -351,9 +380,8 @@ internal class MicCapture(
         var stream: SpeechStream? = null
         var streamAttempted = false
         @Volatile var streamFailed = false
-        /** Retained PCM used only if [Recognizer.openStream] returns null, so Whisper fallback still gets audio. */
-        val streamFallbackPcm = mutableListOf<ShortArray>()
-        var streamFallbackSamples = 0L
+        /** Retained PCM for native-stream fallback, keeping chunks pushed before a mid-flight or finish failure. */
+        val streamFallback = StreamFallbackBuffer(16_000L * SEGMENT_PENDING_MAX_MS / 1000)
     }
     private val main = Handler(Looper.getMainLooper())
     // The recorder runs at urgent-audio priority: since Fase 2 segments decode while recording, its
@@ -459,7 +487,7 @@ internal class MicCapture(
         transcriber.execute {
             try { ticket.stream?.close() } catch (_: Throwable) {}
             ticket.stream = null
-            synchronized(ticket.streamFallbackPcm) { ticket.streamFallbackPcm.clear(); ticket.streamFallbackSamples = 0L }
+            ticket.streamFallback.clear()
         }
     }
 
@@ -616,6 +644,14 @@ internal class MicCapture(
         return resolved
     }
 
+    /** Lexicon lookup guarding Spanish phonetic fuzzy rescue so real words in es.hextm/es.valid/es.capitals
+     * are never rewritten. Resolved on demand without holding a reference outside the format call. */
+    private fun knownWordLookup(options: SpeechOptions): ((String) -> Boolean)? {
+        if (options.translate || options.spoken.code != "es" || options.vocabulary.isEmpty()) return null
+        val model = runCatching { TypingModel.sharedAsset(context.assets, "es") }.getOrNull() ?: return null
+        return { word -> model.index(word) >= 0 || model.known(word) }
+    }
+
     /** The final decode failed: whatever segments already decoded still go in (with the failure as their
      * note) instead of taking the whole dictation down with the last segment. */
     private fun completeWithPriorOrFail(ticket: Ticket, failedNote: String) {
@@ -626,7 +662,7 @@ internal class MicCapture(
             complete(ticket, failedNote, failed = true)
             return
         }
-        val text = SpokenText.format(joined, options)
+        val text = SpokenText.format(joined, options, knownWordLookup(options))
         if (text.isEmpty()) complete(ticket, "No speech heard")
         else complete(ticket, dictationNote(SEGMENT_FAILED_NOTE, prior.firstNotNullOfOrNull { it.note }),
             text, joined, options)
@@ -765,7 +801,7 @@ internal class MicCapture(
                             complete(ticket, "No speech heard")
                             return@execute
                         }
-                        val formatted = SpokenText.format(trimmed, ticket.options)
+                        val formatted = SpokenText.format(trimmed, ticket.options, knownWordLookup(ticket.options))
                         if (formatted.isEmpty()) complete(ticket, "No speech heard")
                         else complete(ticket, dictationNote(note, heard.note), formatted, trimmed, ticket.options)
                         return@execute
@@ -775,12 +811,7 @@ internal class MicCapture(
                 try { ticket.stream?.close() } catch (_: Throwable) {}
                 ticket.stream = null
                 if (ticket.cancelled) return@execute
-                val rawFallback = synchronized(ticket.streamFallbackPcm) {
-                    val out = concatShorts(ticket.streamFallbackPcm, tail)
-                    ticket.streamFallbackPcm.clear()
-                    ticket.streamFallbackSamples = 0L
-                    out
-                }
+                val rawFallback = ticket.streamFallback.drainWithTail(tail)
                 if (rawFallback.isEmpty()) {
                     complete(ticket, dictationNote(note, "Couldn’t transcribe. Try again."), failed = true)
                     return@execute
@@ -796,7 +827,7 @@ internal class MicCapture(
                     return@execute
                 }
                 val options = heard.spoken?.let(ticket.options::writtenIn) ?: ticket.options
-                val formatted = SpokenText.format(rawText, options)
+                val formatted = SpokenText.format(rawText, options, knownWordLookup(options))
                 if (formatted.isEmpty()) complete(ticket, "No speech heard")
                 else complete(ticket, dictationNote(note, heard.note), formatted, rawText, options)
             } catch (_: UnsatisfiedLinkError) {
@@ -806,10 +837,7 @@ internal class MicCapture(
             } finally {
                 try { ticket.stream?.close() } catch (_: Throwable) {}
                 ticket.stream = null
-                synchronized(ticket.streamFallbackPcm) {
-                    ticket.streamFallbackPcm.clear()
-                    ticket.streamFallbackSamples = 0L
-                }
+                ticket.streamFallback.clear()
                 decoding = null
             }
         }
@@ -878,7 +906,7 @@ internal class MicCapture(
                     } else complete(ticket, "No speech heard")
                     return@execute
                 }
-                val text = SpokenText.format(joined, options)
+                val text = SpokenText.format(joined, options, knownWordLookup(options))
                 if (text.isEmpty()) complete(ticket, "No speech heard")
                 else complete(ticket, dictationNote(note, resolved.firstNotNullOfOrNull { it.note }),
                     text, joined, options)
@@ -1035,17 +1063,11 @@ internal class MicCapture(
                                         ticket.streamAttempted = true
                                         ticket.stream = recognizer.openStream(ticket.options, ticket.job)
                                     }
+                                    if (!ticket.cancelled) ticket.streamFallback.append(chunk)
                                     val s = ticket.stream
                                     if (s != null && !ticket.streamFailed) {
                                         val ok = try { s.push(chunk, chunk.size) } catch (_: Throwable) { false }
                                         if (!ok) ticket.streamFailed = true
-                                    } else if (!ticket.cancelled) {
-                                        synchronized(ticket.streamFallbackPcm) {
-                                            if (ticket.streamFallbackSamples + chunk.size <= rate.toLong() * SEGMENT_PENDING_MAX_MS / 1000) {
-                                                ticket.streamFallbackPcm += chunk
-                                                ticket.streamFallbackSamples += chunk.size
-                                            }
-                                        }
                                     }
                                 }
                             }

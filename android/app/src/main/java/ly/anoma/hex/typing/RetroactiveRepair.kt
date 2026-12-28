@@ -183,6 +183,9 @@ internal class RetroactiveRepair {
         val hasRightLit = model.hasPair(lit, nextLower)
         val clLit = pairCost(model, lit, litIndex, previousIndex)
         val crLit = pairCost(model, nextLower, nextIndex, litIndex)
+        val personal = decoder.personalLanguage
+        val (beforePrevious, _) = TypingWord.previousTwoWords(snapshot.before)
+        val litBonus = personal?.personalBonus(snapshot.language, lit, previous, beforePrevious) ?: 0.0
 
         var best: Candidate? = null
         var bestScore = Double.NEGATIVE_INFINITY
@@ -208,7 +211,8 @@ internal class RetroactiveRepair {
             val hasRightPair = model.hasPair(word, nextLower)
             val clCand = pairCost(model, word, wordIndex, previousIndex)
             val crCand = pairCost(model, nextLower, nextIndex, wordIndex)
-            val leftGain = clLit - clCand
+            val candBonus = personal?.personalBonus(snapshot.language, word, previous, beforePrevious) ?: 0.0
+            val leftGain = clLit - clCand + (candBonus - litBonus)
             val rightGain = crLit - crCand
             val blended = blendScores(leftGain + rightGain, leftGain, rightGain, neuralScores, nWords, idx + 1)
             // The pair model must know the pair; the neural model may answer for it instead.
@@ -277,6 +281,9 @@ internal class RetroactiveRepair {
         val hasRightLit = model.hasPair(lit, nextLower)
         val clLit = pairCost(model, lit, litIndex, previousIndex)
         val crLit = pairCost(model, nextLower, nextIndex, litIndex)
+        val personal = decoder.personalLanguage
+        val (beforePrevious, _) = TypingWord.previousTwoWords(snapshot.before)
+        val litBonus = personal?.personalBonus(snapshot.language, lit, previous, beforePrevious) ?: 0.0
 
         var best: String? = null
         var bestScore = Double.NEGATIVE_INFINITY
@@ -301,7 +308,8 @@ internal class RetroactiveRepair {
         for ((idx, entry) in filtered.withIndex()) {
             val (reading, word, wordIndex) = entry
             val hasRightPair = model.hasPair(word, nextLower)
-            val leftGain = clLit - pairCost(model, word, wordIndex, previousIndex)
+            val candBonus = personal?.personalBonus(snapshot.language, word, previous, beforePrevious) ?: 0.0
+            val leftGain = clLit - pairCost(model, word, wordIndex, previousIndex) + (candBonus - litBonus)
             val rightGain = crLit - pairCost(model, nextLower, nextIndex, wordIndex)
             val blended = blendScores(leftGain + rightGain, leftGain, rightGain, neuralScores, nWords, idx + 1)
             if (!hasRightPair && !blended.neural) continue

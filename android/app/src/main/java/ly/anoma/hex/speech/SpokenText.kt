@@ -24,12 +24,15 @@ internal object SpokenText {
      * the vocabulary's spellings again (a style can capitalize "iPhone"), then Lowercase, the same wherever Hex
      * dictates. Fixes go first, on the raw transcript, so a learned spelling reaches every later stage unchanged.
      * Translation already happened in Whisper, so a translated dictation is English. */
-    fun format(raw: String, options: SpeechOptions): String {
+    fun format(raw: String, options: SpeechOptions, isKnownWord: ((String) -> Boolean)? = null): String {
         val language = if (options.translate) "en" else options.spoken.code
         // A translated dictation is the model's English: none of this phone's Word replacements or learned fixes touch it.
         val fixed = if (options.translate) raw else DictationFixes.apply(
             WordReplacements.without(options.fixes, options.replacements), WordReplacements.apply(options.replacements, raw))
-        val spelled = VocabularySpelling.apply(options.vocabulary, fixed)
+        val exact = VocabularySpelling.apply(options.vocabulary, fixed)
+        val spelled = if (language == "es" && isKnownWord != null && options.vocabulary.isNotEmpty() && !options.translate)
+            VocabularySpelling.applySpanishPhoneticFuzzy(options.vocabulary, exact, isKnownWord)
+        else exact
         if (options.style == Style.Verbatim || raw.isBlank()) return finished(style(spelled, options.style, language), options, language)
         val spoken = SpokenCleanup.counts(SpokenCleanup.symbols(spelled.trim(), language), language)
         // Spanish numbers in words become digits before cleanup/style (so "tres coma cinco" reaches the

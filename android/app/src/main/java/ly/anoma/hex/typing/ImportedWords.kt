@@ -127,6 +127,19 @@ internal object ImportedWords {
         }
     } catch (_: Exception) { emptyList() }
 
+    /** [words] without [word] in any case, keeping the order of the rest. */
+    fun without(words: List<String>, word: String): List<String> =
+        words.filterNot { it.equals(word, ignoreCase = true) }
+
+    /** Removes one imported spelling from the stored list; true when it was there. Call off the main thread. */
+    fun remove(context: Context, word: String): Boolean {
+        val current = read(context)
+        val next = without(current, word)
+        if (next.size == current.size) return false
+        save(context, next)
+        return true
+    }
+
     /** Saves [words] and tells the keyboard, which reads them again. */
     fun save(context: Context, words: List<String>) {
         val target = file(context)

@@ -191,7 +191,8 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
                 setOnLongClickListener {
                     val word = offered[i] ?: return@setOnLongClickListener false
                     val kind = offeredKinds[i]
-                    if (kind != Suggestion.Kind.Word && kind != Suggestion.Kind.Fix) return@setOnLongClickListener false
+                    if (kind != Suggestion.Kind.Word && kind != Suggestion.Kind.Fix && kind != Suggestion.Kind.Next)
+                        return@setOnLongClickListener false
                     host.flushRollover()
                     tap(context, ime.feedback.haptics, Tap.Press, ime.feedback.vibrationPercent)
                     notice(StripNotice(

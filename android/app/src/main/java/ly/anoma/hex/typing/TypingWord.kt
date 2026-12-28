@@ -191,21 +191,32 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
             englishPred -> {
                 val secModel = sec!!.model
                 val secPrev = secModel.context(predPrev1.orEmpty())
-                val learnedEn = personalLanguage?.nextWords("en", predPrev1, 3, predPrev2).orEmpty()
-                val startersEn = if (startsSentence(text))
-                    personalLanguage?.sentenceStarters("en", 3).orEmpty() + sentenceStarters["en"].orEmpty()
-                else emptyList()
-                val nextEn = if (secPrev >= 0) secModel.nextWords(secPrev, suggestSwearWords, fill = false) else emptyList()
-                (startersEn + learnedEn + nextEn + commonWords["en"].orEmpty()).filter {
-                    it.lowercase() != predPrev1 && !secModel.neverSuggest.blocks(it.lowercase(), suggestSwearWords, secPrev) &&
-                        !userBlocked(it.lowercase())
-                }.map { secShown(it) }
+                fun keepSec(w: String) = w.lowercase() != predPrev1 &&
+                    !secModel.neverSuggest.blocks(w.lowercase(), suggestSwearWords, secPrev) && !userBlocked(w.lowercase())
+                val sources = ArrayList<PredictionRanker.RankedSource>()
+                if (startsSentence(text)) {
+                    val learnedStarters = personalLanguage?.sentenceStarters("en", 6).orEmpty().filter(::keepSec)
+                    val staticStarters = sentenceStarters["en"].orEmpty().filter(::keepSec)
+                    sources.add(PredictionRanker.RankedSource(learnedStarters, 0.40))
+                    sources.add(PredictionRanker.RankedSource(staticStarters, 0.40))
+                }
+                val learnedEn = personalLanguage?.nextScores("en", predPrev1, 6, predPrev2).orEmpty()
+                    .filter { keepSec(it.first) }
+                val nextEn = if (secPrev >= 0) secModel.nextWords(secPrev, suggestSwearWords, fill = false).filter(::keepSec) else emptyList()
+                val nextScores = if (nextEn.isNotEmpty()) nextEn.map { -(secModel.cost(it, predPrev1) ?: 15.0) } else null
+                sources.add(PredictionRanker.RankedSource(learnedEn.map { it.first }, 0.08, learnedEn.map { it.second }))
+                sources.add(PredictionRanker.RankedSource(nextEn, 0.065, nextScores))
+                sources.add(PredictionRanker.RankedSource(commonWords["en"].orEmpty().filter(::keepSec), 0.015))
+                PredictionRanker.mix(sources, 3).map { secShown(it) }
             }
             startsSentence(text) -> {
-                val learnedStarters = personalLanguage?.sentenceStarters(model.language, 3).orEmpty()
-                (learnedStarters + sentenceStarters[model.language].orEmpty()).filter {
-                    !model.neverSuggest.blocks(it.lowercase(), suggestSwearWords, -1) && !userBlocked(it.lowercase())
-                }
+                fun keep(w: String) = !model.neverSuggest.blocks(w.lowercase(), suggestSwearWords, -1) && !userBlocked(w.lowercase())
+                val learnedStarters = personalLanguage?.sentenceStarters(model.language, 6).orEmpty().filter(::keep)
+                val staticStarters = sentenceStarters[model.language].orEmpty().filter(::keep)
+                PredictionRanker.mix(listOf(
+                    PredictionRanker.RankedSource(learnedStarters, 0.65),
+                    PredictionRanker.RankedSource(staticStarters, 0.35),
+                ), 3)
             }
             !text.last().isWhitespace() -> return emptyList()
             text.dropLast(1).lastOrNull()?.let { it in midSentenceMarks } == true -> clauseStarters[model.language]
@@ -215,14 +226,28 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
                 val (prev2Raw, _) = previousTwoWords(text)
                 val beforePrev = prev2Raw?.let { lookup(it.lowercase()) }
                 val index = model.context(previous)
-                val learnedNext = personalLanguage?.nextWords(model.language, previous, 3, beforePrev).orEmpty()
+                fun keep(w: String) = w.lowercase() != previous &&
+                    !model.neverSuggest.blocks(w.lowercase(), suggestSwearWords, index) && !userBlocked(w.lowercase())
+                val learnedNext = personalLanguage?.nextScores(model.language, previous, 6, beforePrev).orEmpty()
+                    .filter { keep(it.first) }
                 val neural = neuralLanguage?.takeIf { it.language == model.language }
-                val neuralNext = if (neural != null) neural.predict(NeuralContext.words(text), "", 6) else emptyList()
-                val next = if (index >= 0) model.nextWords(index, suggestSwearWords, fill = false) else emptyList()
-                (learnedNext + neuralNext + next + commonWords[model.language].orEmpty()).filter {
-                    it.lowercase() != previous && !model.neverSuggest.blocks(it.lowercase(), suggestSwearWords, index) &&
-                        !userBlocked(it.lowercase())
-                }
+                val contextWords = if (neural != null) NeuralContext.words(text) else emptyList()
+                val neuralNext = if (neural != null) neural.predict(contextWords, "", 6).filter(::keep) else emptyList()
+                val neuralScores = if (neural != null && neuralNext.isNotEmpty()) {
+                    neural.scoreWords(contextWords, neuralNext).map { it.toDouble() }
+                        .takeIf { list -> list.size == neuralNext.size && list.all { it.isFinite() } }
+                } else null
+                val staticNext = if (index >= 0) model.nextWords(index, suggestSwearWords, fill = false).filter(::keep) else emptyList()
+                val staticScores = if (staticNext.isNotEmpty()) {
+                    staticNext.map { -(model.cost(it, previous) ?: 15.0) }
+                } else null
+                val common = commonWords[model.language].orEmpty().filter(::keep)
+                PredictionRanker.mix(listOf(
+                    PredictionRanker.RankedSource(learnedNext.map { it.first }, 0.40, learnedNext.map { it.second }),
+                    PredictionRanker.RankedSource(neuralNext, 0.54, neuralScores),
+                    PredictionRanker.RankedSource(staticNext, 0.05, staticScores),
+                    PredictionRanker.RankedSource(common, 0.01),
+                ), 3)
             }
         }.orEmpty()
         val upper = addsCapitals && (capitalize ?: startsSentence(text))
@@ -344,32 +369,45 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         // Your own word, completed once two letters match, before the dictionary's: a word you added is
         // likelier what you mean than a reading's runner-up ("zor" offers "Zorbex" beside the fix "or").
         val personalCompletions = if (pool.size < size) decoder.personal?.completions(lookup(token)).orEmpty() else emptyList()
-        if (token.length >= 2) personalCompletions.firstOrNull()?.let { add(yours(it)) }
-        // A prefix the primary model does not know at all: the secondary's likeliest completion comes
-        // first, before the primary readings fill the strip — otherwise an English word being typed
-        // ("meeti") never surfaces its completion ("meeting").
-        if (!standIn && secondary != null && token.length >= 3 && model.index(lower) < 0 && !model.known(lower)) {
-            val sec = secondary!!
-            val secPrev = previousText?.let { sec.model.index(lookup(it)) } ?: -1
-            sec.model.completions(lower, suggestSwearWords, secPrev).firstOrNull()
-                ?.let { add(matchCase(token, secShown(sec.model.text(it)))) }
-        }
-        val learnedCompletions = if (!standIn && !stronglySecondary && token.length in 1..5 && pool.size < size)
-            personalLanguage?.completions(model.language, lower, previousText, 2, beforePreviousText).orEmpty().map(::shown)
-        else emptyList()
-        if (fix == null) learnedCompletions.firstOrNull { s -> pool.none { it.equals(s, ignoreCase = true) } }?.let(::add)
-        val neural = if (useNeural) neuralLanguage?.takeIf { it.language == model.language } else null
-        val neuralCompletions = if (!standIn && !stronglySecondary && neural != null && token.length in 1..4 && pool.size < size)
-            neural.predict(NeuralContext.words(before), lower, 3).map(::shown)
-        else emptyList()
-        if (fix == null) neuralCompletions.firstOrNull { s -> pool.none { it.equals(s, ignoreCase = true) } }?.let(::add)
-        val short = if (!standIn && !stronglySecondary && token.length <= 3 && pool.size < size) model.completionsAfter(lower, previous, suggestSwearWords).map { shown(model.text(it)) } else emptyList()
-        if (fix == null) short.firstOrNull { s -> pool.none { it.equals(s, ignoreCase = true) } }?.let(::add)
+        val fusion = fix == null && !standIn && (personalLanguage != null || neuralLanguage != null)
+        val fused = if (fusion) fusedCompletions(lower, useNeural) else emptyList()
         val readings = nearWords && !standIn && spatial && token.length >= 2 && !protected()
         fun reading(text: String) = if (decoder.personal?.owns(text) == true) yours(text) else shown(text)
         // A reading of a token typed with no apostrophe gets no wrong truncation ("unaltro" never offers "un'altro"):
         // the primary readings are filtered that way in both the one-language and bilingual paths below.
         fun primaryReading(text: String) = '\'' in lower || !truncated(text)
+        var learnedCompletions: List<String> = emptyList()
+        var neuralCompletions: List<String> = emptyList()
+        var short: List<String> = emptyList()
+        if (fusion) {
+            fused.firstOrNull { s -> pool.none { it.equals(s, ignoreCase = true) } }?.let(::add)
+        } else {
+            if (token.length >= 2) personalCompletions.firstOrNull()?.let { add(yours(it)) }
+            // A prefix the primary model does not know at all: the secondary's likeliest completion comes
+            // first, before the primary readings fill the strip — otherwise an English word being typed
+            // ("meeti") never surfaces its completion ("meeting").
+            if (!standIn && secondary != null && token.length >= 3 && model.index(lower) < 0 && !model.known(lower)) {
+                val sec = secondary!!
+                val secPrev = previousText?.let { sec.model.index(lookup(it)) } ?: -1
+                sec.model.completions(lower, suggestSwearWords, secPrev).firstOrNull()
+                    ?.let { add(matchCase(token, secShown(sec.model.text(it)))) }
+            }
+            if (fix == null) {
+                learnedCompletions = if (!standIn && !stronglySecondary && token.length in 1..5 && pool.size < size)
+                    personalLanguage?.completions(model.language, lower, previousText, 2, beforePreviousText).orEmpty().map(::shown)
+                else emptyList()
+                learnedCompletions.firstOrNull { s -> pool.none { it.equals(s, ignoreCase = true) } }?.let(::add)
+                val neural = if (useNeural) neuralLanguage?.takeIf { it.language == model.language } else null
+                neuralCompletions = if (!standIn && !stronglySecondary && neural != null && token.length in 1..4 && pool.size < size)
+                    neural.predict(NeuralContext.words(before), lower, 3).map(::shown)
+                else emptyList()
+                neuralCompletions.firstOrNull { s -> pool.none { it.equals(s, ignoreCase = true) } }?.let(::add)
+                short = if (!standIn && !stronglySecondary && token.length <= 3 && pool.size < size)
+                    model.completionsAfter(lower, previous, suggestSwearWords).map { shown(model.text(it)) }
+                else emptyList()
+                short.firstOrNull { s -> pool.none { it.equals(s, ignoreCase = true) } }?.let(::add)
+            }
+        }
         if (readings && token.length >= 3) {
             val secForReadings = secondary
             if (secForReadings == null) {
@@ -386,12 +424,16 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
                 for ((_, text) in scoredReadings.sortedBy { it.first }) add(text)
             }
         }
-        for (s in learnedCompletions) add(s)
-        for (s in neuralCompletions) add(s)
-        for (s in short) add(s)
-        // Your own words before the rest of the dictionary's (iOS lists UILexicon terms with them).
-        for (w in personalCompletions) add(yours(w))
-        if (!standIn && pool.size < size) {
+        if (fusion) {
+            for (s in fused.drop(1)) add(s)
+        } else {
+            for (s in learnedCompletions) add(s)
+            for (s in neuralCompletions) add(s)
+            for (s in short) add(s)
+            // Your own words before the rest of the dictionary's (iOS lists UILexicon terms with them).
+            for (w in personalCompletions) add(yours(w))
+        }
+        if (!fusion && !standIn && pool.size < size) {
             val sec = secondary
             if (sec == null) {
                 for (w in model.completions(lower, suggestSwearWords, previous)) add(shown(model.text(w)))
@@ -416,6 +458,46 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         val first = if (fix != null) Suggestion(fix, Suggestion.Kind.Fix) else Suggestion(pool[0], Suggestion.Kind.Word)
         val words = listOf(first) + pool.drop(1).map { Suggestion(it, Suggestion.Kind.Word) }
         return if (showTyped) listOf(typed) + words else words
+    }
+
+    // Scored union of completion experts: your own dictionary, learned personal n-grams (primary and,
+    // in an English context, the English bucket), neural prefix predictions, short prefix pairs and
+    // both static models. The result is a probability mixture rather than a fixed source order.
+    private fun fusedCompletions(lower: String, useNeural: Boolean): List<String> {
+        val sources = ArrayList<PredictionRanker.RankedSource>()
+        val personal = decoder.personal?.completions(lookup(token)).orEmpty().map(::yours)
+        sources.add(PredictionRanker.RankedSource(personal, 0.45))
+        val sec = secondary
+        val englishCtx = sec != null && (stronglySecondary || englishContext(lower))
+        if (!stronglySecondary) {
+            val primary = personalLanguage?.completions(model.language, lower, previousText, 5, beforePreviousText)
+                .orEmpty().map(::shown)
+            sources.add(PredictionRanker.RankedSource(primary, 0.40))
+        }
+        if (sec != null && englishCtx) {
+            val english = personalLanguage?.completions("en", lower, previousText, 5, beforePreviousText)
+                .orEmpty().map { matchCase(token, secShown(it)) }
+            sources.add(PredictionRanker.RankedSource(english, 0.40))
+        }
+        val neural = if (useNeural) neuralLanguage?.takeIf { it.language == model.language } else null
+        if (neural != null && !stronglySecondary && token.length in 1..4) {
+            val nh = neural.predict(NeuralContext.words(before), lower, 4).map(::shown)
+            sources.add(PredictionRanker.RankedSource(nh, 0.32))
+        }
+        if (!stronglySecondary && token.length <= 3) {
+            val shortCandidates = model.completionsAfter(lower, previous, suggestSwearWords).map { shown(model.text(it)) }
+            sources.add(PredictionRanker.RankedSource(shortCandidates, 0.28))
+        }
+        val primaryStatic = if (!(englishCtx && stronglySecondary))
+            model.completions(lower, suggestSwearWords, previous).map { shown(model.text(it)) } else emptyList()
+        sources.add(PredictionRanker.RankedSource(primaryStatic, if (englishCtx) 0.10 else 0.16))
+        if (sec != null) {
+            val secPrev = previousText?.let { sec.model.index(lookup(it)) } ?: -1
+            val secondaryStatic = sec.model.completions(lower, suggestSwearWords, secPrev)
+                .map { matchCase(token, secShown(sec.model.text(it))) }
+            sources.add(PredictionRanker.RankedSource(secondaryStatic, if (englishCtx) 0.20 else 0.12))
+        }
+        return PredictionRanker.mix(sources, 8)
     }
 
     // A candidate cased as the word was typed, with the capital the strip shows for names and brand spellings.
@@ -468,7 +550,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     private fun decision(): SpatialDecoder.Decision {
         decoder.personalLanguage = personalLanguage
         return decision ?: guarded(decoder.decide(lookup(token.lowercase()), taps, previous, suggestSwearWords,
-            letterSpaces, shifted())).also { decision = it }
+            letterSpaces, shifted(), beforePreviousText)).also { decision = it }
     }
     // The word's taps moved by one key, read on the drawn keys whether or not Adaptive touch reads [taps] on your own, made
     // only when the decoder asks; null while Whole word one key off is off or a tap's place on the keys isn't known.
@@ -486,11 +568,11 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         val replace = personal.replace
         if (!personalized || replace == null || adaptive?.guards == false) return personal
         val typed = lookup(token.lowercase())
-        val own = decoder.decide(typed, drawn, previous, suggestSwearWords, letterSpaces, shifted()).replace
+        val own = decoder.decide(typed, drawn, previous, suggestSwearWords, letterSpaces, shifted(), beforePreviousText).replace
         val kept = when {
             own == null -> null
             own.equals(replace, ignoreCase = true) -> replace
-            decoder.replaces(replace, typed, drawn, previous, suggestSwearWords) == true -> replace
+            decoder.replaces(replace, typed, drawn, previous, suggestSwearWords, beforePreviousText) == true -> replace
             else -> own
         }
         return if (kept == replace) personal else SpatialDecoder.Decision(kept, personal.readings)
@@ -606,9 +688,13 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         if (standIn || token.isEmpty()) return null
         val personal = decoder.personal
         personal?.shortcut(lookup(token))?.let { return it }
+        val lower = lookup(token.lowercase(Locale.ROOT))
+        // A word you explicitly blocked stays blocked even if it is in the personal dictionary.
+        if (userBlocked(lower)) return null
         // Your own word: never corrected into another, and spelled your way ("github" -> "GitHub").
         personal?.index(lookup(token))?.takeIf { it >= 0 }?.let { return yours(personal.text(it)).takeIf { s -> s != token } }
-        val lower = lookup(token.lowercase(Locale.ROOT))
+        // A word you have kept committing (Labs › Learn your phrases) is yours as well: leave it as typed.
+        if (learnedWord(model.language, lower)) return null
         val allCaps = token.length >= 2 && token.all { it.isUpperCase() }
         // English context (previous word exclusively English, or this word known only in English): the
         // primary language's grammar and accent fixes must not fire on an English sentence.
@@ -786,6 +872,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     private fun spellingFix(): String? {
         physicalFix?.let { if (it.first == token) return it.second }
         val lower = lookup(token.lowercase(Locale.ROOT))
+        if (learnedWord(model.language, lower)) return null
         val prim = HardwareFixes.fixScored(model, decoder.personal, lower, previousText,
             suggestSwearWords) { blocked(it) }
         val sec = secondary
@@ -862,6 +949,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
                commit: (String) -> String = { it },
                blocked: (String, String) -> Boolean = { _, _ -> false },
                repair: RetroactiveRepair.Policy? = null): Correction? {
+        decoder.personalLanguage = personalLanguage
         val word = finished
         finished = null; pending = null
         if (standIn || token.isEmpty() || (ending == '.' && token.lowercase(Locale.ROOT) in abbreviations)) return null
@@ -991,7 +1079,8 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
 
     /** Whether the primary model or your own words know [word] (lowercase, lookup applied by the caller). */
     private fun primaryKnows(word: String): Boolean =
-        model.index(word) >= 0 || model.known(word) || (decoder.personal?.index(word) ?: -1) >= 0
+        model.index(word) >= 0 || model.known(word) || (decoder.personal?.index(word) ?: -1) >= 0 ||
+            learnedWord(model.language, word)
 
     /** Whether recent committed words are strongly the secondary language's (see [BilingualConfidence]). */
     val stronglySecondary: Boolean get() = bilingualConfidence?.stronglySecondary() == true
@@ -1083,7 +1172,8 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         val sec = secondary ?: return false
         val low = lookup(spelling.lowercase(Locale.ROOT))
         return sec.model.index(low) >= 0 || sec.model.known(low) || low in shorthand ||
-            sec.model.spellings?.of(low) != null || (sec.personal?.index(low) ?: -1) >= 0
+            sec.model.spellings?.of(low) != null || (sec.personal?.index(low) ?: -1) >= 0 ||
+            learnedWord("en", low)
     }
 
     private fun secondaryDecision(sec: SpatialDecoder): SpatialDecoder.Decision? {
@@ -1101,15 +1191,20 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
             secTaps.add(sec.score(grid, points[i].x, points[i].y, loosening.getOrElse(i) { 1.0 }))
         }
         val secPrev = previousText?.let { sec.model.index(lookup(it)) } ?: -1
-        return sec.decide(lookup(token.lowercase(Locale.ROOT)), secTaps, secPrev, suggestSwearWords, letterSpaces = false)
+        return sec.decide(lookup(token.lowercase(Locale.ROOT)), secTaps, secPrev, suggestSwearWords, letterSpaces = false,
+            beforePrevious = beforePreviousText)
             .also { secDecisionFor = sec; secDecision = it; secDecisionComputed = true }
     }
 
     /** Whether a dictionary has this spelling: the model's words, its spellings list, its shorthand or your own words. */
     fun knows(spelling: String) = lookup(spelling.lowercase()).let {
         model.index(it) >= 0 || model.known(it) || it in shorthand ||
-            (model.language == "es" && it in spanishShorthand) || knowsSecondary(it) || (decoder.personal?.index(it) ?: -1) >= 0
+            (model.language == "es" && it in spanishShorthand) || knowsSecondary(it) ||
+            (decoder.personal?.index(it) ?: -1) >= 0 || learnedWord(model.language, it)
     }
+
+    private fun learnedWord(language: String, word: String): Boolean =
+        personalLanguage?.isLearned(language, word) == true
 
     // Keeps the word this space finished for the next word's revision or join. After a split or a
     // join it reads other letters than were typed: kept as it reads, without taps.
@@ -1124,7 +1219,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         val reach = if (spaceTap != null) decoder.rowCost(grid!!, space!!.x, space.y) else Double.POSITIVE_INFINITY
         val owned = decoder.personal?.owns(text) == true || text.lowercase(Locale.ROOT) in shorthand ||
             (model.language == "es" && text.lowercase(Locale.ROOT) in spanishShorthand) ||
-            knowsSecondary(text) || userBlocked(text.lowercase(Locale.ROOT))
+            knowsSecondary(text) || userBlocked(text.lowercase(Locale.ROOT)) || learnedWord(model.language, text)
         val snapshot = if (repair?.allowed == true && result == null && sameLetters && wordTaps != null && !owned) {
             repairMemory?.snapshot(
                 typed = text,
@@ -1208,11 +1303,13 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
 
         // Frequent 1-edit neighbors (transposition, omission, insertion) if slots remain.
         if (out.size < Suggestion.SLOTS && lower.all { it.isLetter() }) {
-            val neighbors = LinkedHashMap<String, Int>()
+            val neighbors = LinkedHashMap<String, Double>()
+            val language = if (exclusiveEn) "en" else model.language
             fun check(cand: String) {
                 if (cand == lower) return
                 val idx = model.index(cand)
-                if (idx >= 0) neighbors.putIfAbsent(cand, model.frequencyCost(idx))
+                if (idx >= 0) neighbors.putIfAbsent(cand, model.frequencyCost(idx).toDouble() -
+                    (personalLanguage?.personalBonus(language, cand, prev, null) ?: 0.0) * 8.0)
             }
             for (i in 0 until lower.length - 1) {
                 if (lower[i] != lower[i + 1]) {
@@ -1225,7 +1322,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
             for (i in 0..lower.length) {
                 for (c in 'a'..'z') check(lower.substring(0, i) + c + lower.substring(i))
             }
-            for ((cand, _) in neighbors.entries.sortedBy { it.value }) {
+            for ((cand, _) in neighbors.entries.sortedWith(compareBy<Map.Entry<String, Double>> { it.value }.thenBy { it.key })) {
                 offer(cand)
                 if (out.size >= Suggestion.SLOTS) break
             }

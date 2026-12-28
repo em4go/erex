@@ -31,6 +31,8 @@ internal class SpatialDecoder(val model: TypingModel) {
     /** Your learned phrases (`PersonalLanguageModel`), when Labs › Learn your phrases is on: its capped
      * per-word bonus settles close candidate costs in [decide], the literal word's included. */
     @Volatile var personalLanguage: PersonalLanguageModel? = null
+    /** Extra cost in nats for a candidate the user has rejected before in this word context (hashed ledger). */
+    @Volatile var rejectionPenalty: ((previous: String?, from: String, to: String) -> Double)? = null
     /** Keyboard › Swipe typing's reader for this language, made at the first swipe. */
     val swipe by lazy { SwipeReader(this) }
     /** `spaceCost`: what reading this tap as a space the finger missed costs when it landed on
@@ -221,16 +223,20 @@ internal class SpatialDecoder(val model: TypingModel) {
      * word one key off (#3378), the word's taps each moved by one key ([ShiftedHand.taps]), asked for only for a spelling
      * no dictionary knows; null leaves them out. */
     fun decide(typed: String, taps: List<Tap>, previous: Int, swears: Boolean, letterSpaces: Boolean = false,
-               shifted: (() -> List<List<Tap>>)? = null): Decision {
+               shifted: (() -> List<List<Tap>>)? = null, beforePrevious: String? = null): Decision {
         val none = Decision(null, emptyList())
         if (typed.length !in 2..32 || taps.size != typed.length || model.neverSuggest.blocks(typed, swears, previous) ||
             typed.any { model.code(it) == 0 || it == '\'' }) return none
         val literal = model.index(typed)
         val personal = personal?.takeIf { it.size > 0 }
         val yours = personal?.index(typed) ?: -1
-        val knownLiteral = literal >= 0 || model.known(typed) || yours >= 0
+        val prevAgreement = if (model.language == "es" && previous >= 0) model.text(previous) else null
+        val prevWord = if (previous >= 0) model.text(previous) else null
+        val learned = personalLanguage
+        val learnedLiteral = learned?.isLearned(model.language, typed) == true
+        val knownLiteral = literal >= 0 || model.known(typed) || yours >= 0 || learnedLiteral
         // A rare word the books use, outside the model: what it costs by its count, not a known word's.
-        val listed = if (literal < 0 && yours < 0) model.validCost(typed) else null
+        val listed = if (literal < 0 && yours < 0 && !learnedLiteral) model.validCost(typed) else null
         var lm = when {
             literal >= 0 -> model.languageCost(previous, literal)
             listed != null -> listed
@@ -238,13 +244,12 @@ internal class SpatialDecoder(val model: TypingModel) {
             else -> 22.0
         }
         // One of your own words scores as a moderately common one (about the 10,000th).
-        val prevAgreement = if (model.language == "es" && previous >= 0) model.text(previous) else null
-        if (yours >= 0) lm = minOf(lm, USER_WORD_COST)
+        if (yours >= 0 || learnedLiteral) lm = minOf(lm, USER_WORD_COST)
         if (prevAgreement != null) lm += SpanishAgreement.costDelta(prevAgreement, typed, model)
         // Your habit: a word you keep committing after this one (and before it) is cheaper, capped —
         // the literal word gets the same discount, so habit defends it against being corrected away.
-        val learned = personalLanguage
-        fun bonus(text: String): Double = learned?.personalBonus(model.language, text, prevAgreement, null) ?: 0.0
+        fun bonus(text: String): Double = learned?.personalBonus(model.language, text, prevWord, beforePrevious) ?: 0.0
+        fun rejection(text: String): Double = rejectionPenalty?.invoke(prevWord, typed, text) ?: 0.0
         lm = (lm - bonus(typed)).coerceAtLeast(0.0)
         var cost = lmWeight * lm
         for (i in taps.indices) cost += taps[i].cost[model.code(typed[i])]
@@ -255,10 +260,13 @@ internal class SpatialDecoder(val model: TypingModel) {
             val candText = model.text(w)
             val agree = if (prevAgreement != null) SpanishAgreement.costDelta(prevAgreement, candText, model) else 0.0
             val candLm = (model.languageCost(previous, w) + agree - bonus(candText)).coerceAtLeast(0.0)
-            readings.add(Reading(candText, spatial + lmWeight * candLm, model.frequencyCost(w)))
+            readings.add(Reading(candText, spatial + lmWeight * candLm + rejection(candText), model.frequencyCost(w)))
         }
         if (personal != null) for ((w, spatial) in search(taps, 0, taps.size, 1, swears, previous, personal).sortedWith(spatialOrder).take(3))
-            if (w != yours) readings.add(Reading(personal.text(w), spatial + lmWeight * USER_WORD_COST, (USER_WORD_COST * 8).toInt()))
+            if (w != yours) {
+                val ownText = personal.text(w)
+                readings.add(Reading(ownText, spatial + lmWeight * USER_WORD_COST + rejection(ownText), (USER_WORD_COST * 8).toInt()))
+            }
         if (taps.size >= 3) {
             fun alone(f: Found) = model.length(f.word) > 1 || model.frequencyCost(f.word) < 56
             fun half(a: Int, b: Int, prev: Int) = search(taps, a, b, 0, swears, prev).sortedWith(spatialOrder)
@@ -351,7 +359,8 @@ internal class SpatialDecoder(val model: TypingModel) {
      * typed by the same margin. Null for a reading of two words or more, which only [decide] can tell. Labs › Keyboard ›
      * Adaptive touch asks with the taps read on the drawn keys, so a correction its own centres make is one the keyboard
      * makes without them (iOS TypingDecoder.replaces). */
-    fun replaces(reading: String, typed: String, taps: List<Tap>, previous: Int, swears: Boolean): Boolean? {
+    fun replaces(reading: String, typed: String, taps: List<Tap>, previous: Int, swears: Boolean,
+                 beforePrevious: String? = null): Boolean? {
         if (' ' in reading) return null
         if (typed.length !in 2..32 || taps.size != typed.length || model.neverSuggest.blocks(typed, swears, previous) ||
             typed.any { model.code(it) == 0 || it == '\'' }) return false
@@ -359,36 +368,44 @@ internal class SpatialDecoder(val model: TypingModel) {
         val literal = model.index(typed)
         val personal = personal?.takeIf { it.size > 0 }
         val yours = personal?.index(typed) ?: -1
-        val knownLiteral = literal >= 0 || model.known(typed) || yours >= 0
-        val listed = if (literal < 0 && yours < 0) model.validCost(typed) else null
+        val prevAgreement = if (model.language == "es" && previous >= 0) model.text(previous) else null
+        val prevWord = if (previous >= 0) model.text(previous) else null
+        val learned = personalLanguage
+        val learnedLiteral = learned?.isLearned(model.language, typed) == true
+        val knownLiteral = literal >= 0 || model.known(typed) || yours >= 0 || learnedLiteral
+        val listed = if (literal < 0 && yours < 0 && !learnedLiteral) model.validCost(typed) else null
         var lm = when {
             literal >= 0 -> model.languageCost(previous, literal)
             listed != null -> listed
             knownLiteral -> 15.0
             else -> 22.0
         }
-        val prevAgreement = if (model.language == "es" && previous >= 0) model.text(previous) else null
-        if (yours >= 0) lm = minOf(lm, USER_WORD_COST)
+        if (yours >= 0 || learnedLiteral) lm = minOf(lm, USER_WORD_COST)
         if (prevAgreement != null) lm += SpanishAgreement.costDelta(prevAgreement, typed, model)
+        fun bonus(text: String): Double = learned?.personalBonus(model.language, text, prevWord, beforePrevious) ?: 0.0
+        lm = (lm - bonus(typed)).coerceAtLeast(0.0)
         var cost = lmWeight * lm
         for (i in taps.indices) cost += taps[i].cost[model.code(typed[i])]
         if (!cost.isFinite()) return false
         // The reading as decide scores it: a word of the model's the never-suggest list lets through after the word
-        // before, or one of yours.
+        // before, or one of yours (including words you have learned by committing).
         val lower = reading.lowercase()
         val word = model.index(lower)
         var readingLm = if (word >= 0 && !model.neverSuggest.blocks(word, swears, model.neverSuggest.restrictedContext(previous)))
             model.languageCost(previous, word) + (if (prevAgreement != null) SpanishAgreement.costDelta(prevAgreement, lower, model) else 0.0)
         else Double.POSITIVE_INFINITY
-        if ((personal?.index(lower) ?: -1) >= 0) readingLm = minOf(readingLm, USER_WORD_COST)
+        if ((personal?.index(lower) ?: -1) >= 0 || learned?.isLearned(model.language, lower) == true)
+            readingLm = minOf(readingLm, USER_WORD_COST)
         if (!readingLm.isFinite()) return false
+        readingLm = (readingLm - bonus(lower)).coerceAtLeast(0.0)
+        val readingPenalty = rejectionPenalty?.invoke(prevWord, typed, lower) ?: 0.0
         val margin = if (!knownLiteral || foldAccents(lower) == foldAccents(typed) || listed != null) 2.0 else 7.0
         val codes = IntArray(lower.length) { model.code(lower[it]) }
         if (codes.any { it == 0 }) return false
         // One alignment the search also tries usually clears it already: no search then.
-        aligned(codes, taps)?.let { if (cost - (it + lmWeight * readingLm) >= margin) return true }
+        aligned(codes, taps)?.let { if (cost - (it + lmWeight * readingLm + readingPenalty) >= margin) return true }
         val spatial = search(taps, 0, taps.size, 1, swears, previous, OneWord(codes)).firstOrNull()?.cost ?: return false
-        return cost - (spatial + lmWeight * readingLm) >= margin
+        return cost - (spatial + lmWeight * readingLm + readingPenalty) >= margin
     }
 
     // The cost of [codes] read letter for letter from the taps, or with one letter not typed at its cheapest place: never

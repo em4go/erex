@@ -44,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -86,11 +87,11 @@ internal enum class Page(val title: Int) {
     Feedback(R.string.feedback_send_feedback), Diagnostics(R.string.diagnostics), Usage(R.string.usage_title),
     Replacements(R.string.words_replacements), WordsFile(R.string.words_file), KeyColors(R.string.key_color),
     HoldDelays(R.string.hold_delay), CursorSpeeds(R.string.cursor_speed), Holds(R.string.hold_space), Sounds(R.string.dictation_sound),
-    HardwareShortcuts(R.string.hardware_shortcut);
+    HardwareShortcuts(R.string.hardware_shortcut), MyWords(R.string.my_words);
     val parent get() = when (this) {
         Diagnostics, Usage, KeyColors, HoldDelays, CursorSpeeds, Holds, Sounds, HardwareShortcuts -> Labs
         Language, Styles, Replacements, WordsFile -> Dictation
-        Layout, Height -> Keyboard
+        Layout, Height, MyWords -> Keyboard
         Policy, Licences -> Privacy
         Licence -> Licences
         else -> Home
@@ -275,6 +276,8 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val learnPhrases = remember(revision) { typing.learnPhrases }
     val phrasesStored = remember(revision) { PersonalLanguageStore.stored(context) }
     var resettingPhrases by remember { mutableStateOf(false) }
+    val blockedWords = remember(revision) { UserBlockedWords.entries(context) }
+    var clearingBlocked by remember { mutableStateOf(false) }
     val bilingualEnglish = remember(revision) { typing.bilingualEnglish }
     val bilingualSwipe = remember(revision) { typing.bilingualSwipe }
     val spanishNeuralLm = remember(revision) { typing.spanishNeuralLm }
@@ -340,6 +343,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
             "Labs.tools_between_words" -> keyboardTools
             "Labs.voice_bar_first" -> voiceBarFromMenu
             "Labs.learn_phrases_reset" -> learnPhrases || phrasesStored
+            "Labs.blocked_words_clear" -> blockedWords.isNotEmpty()
             "Labs.adaptive_touch_reset" -> adaptiveTouch || touchStored
             "Labs.learn_fixes_delete" -> learnFixes || storedFixes
             "Labs.imported_words_import", "Labs.imported_words_remove" -> typing.importedWords
@@ -583,9 +587,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                             if (autocorrect) { Rule(); Toggle(stringResource(R.string.settings_spatial), stringResource(R.string.settings_spatial_detail), spatial) { typing.spatial = it } }
                             Rule(); Toggle(stringResource(R.string.settings_swipe), stringResource(R.string.settings_swipe_detail), swipe) { typing.swipe = it }
                             Rule(); Toggle(stringResource(R.string.settings_swear_words), stringResource(R.string.settings_swear_words_detail), swearWords) { typing.suggestSwearWords = it }
-                            // The words the keyboard keeps and suggests are Android's own personal dictionary.
-                            Rule(); Entry(stringResource(R.string.settings_personal_dictionary), stringResource(R.string.settings_personal_dictionary_detail), "↗",
-                                { try { context.startActivity(Intent(Settings.ACTION_USER_DICTIONARY_SETTINGS)) } catch (_: android.content.ActivityNotFoundException) {} })
+                            Rule(); Entry(stringResource(R.string.my_words), stringResource(R.string.my_words_detail), action = { open(Page.MyWords) })
                             Rule(); Toggle(stringResource(R.string.settings_popups), stringResource(R.string.settings_popups_detail), popups) { typing.popups = it }
                             Rule(); Toggle(stringResource(R.string.settings_haptics), stringResource(R.string.settings_haptics_detail), haptics) { typing.haptics = it }
                         }
@@ -612,6 +614,8 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 R.string.imported_words to R.string.settings_privacy_lab_words,
                                 R.string.contact_names to R.string.settings_privacy_lab_contacts,
                                 R.string.learn_words to R.string.settings_privacy_lab_learned,
+                                R.string.learn_phrases to R.string.settings_privacy_lab_phrases,
+                                R.string.remember_emails to R.string.settings_privacy_lab_details,
                                 R.string.usage_study to R.string.settings_privacy_lab_usage).forEachIndexed { i, (name, keeps) ->
                                 if (i != 0) Rule()
                                 Entry(stringResource(name), stringResource(keeps), titleLines = Int.MAX_VALUE, noteLines = Int.MAX_VALUE)
@@ -620,7 +624,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                         Label(stringResource(R.string.settings_privacy_speech_requests), muted = true, size = 14, lines = Int.MAX_VALUE)
                         Label(stringResource(R.string.settings_privacy_speech_recognizer), muted = true, size = 14, lines = Int.MAX_VALUE)
                         Label(stringResource(R.string.settings_privacy_feedback), muted = true, size = 14, lines = Int.MAX_VALUE)
-                        // Hex Preview's update check; Play builds have none.
+                        // Hex Preview's or Erex's update check; Play builds have none.
                         stringResource(R.string.settings_privacy_updates).takeIf { it.isNotEmpty() }?.let {
                             Label(it, muted = true, size = 14, lines = Int.MAX_VALUE)
                         }
@@ -630,6 +634,10 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                         }
                         BackupCard()
                     }
+                    Page.MyWords -> MyWordsPage(
+                        revision,
+                        selectedLayout?.layoutCode ?: speech.spoken.layout?.layoutCode ?: Locale.getDefault().language,
+                    ) { revision++ }
                     Page.Feedback -> FeedbackForm(done = { open(Page.Home) })
                     Page.Diagnostics -> if (BuildConfig.DIAGNOSTICS) DiagnosticsPage()
                     Page.Usage -> UsagePage(typing)
@@ -952,6 +960,23 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                         }
                                     } else {
                                         Entry(stringResource(R.string.learn_phrases_reset), action = { resettingPhrases = true })
+                                    }
+                                }
+                                if (blockedWords.isNotEmpty()) {
+                                    Rule()
+                                    if (clearingBlocked) {
+                                        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically) {
+                                            Label(stringResource(R.string.blocked_words_clear_confirm), size = 14, lines = 2,
+                                                mod = Modifier.weight(1f))
+                                            Action(stringResource(R.string.learn_fixes_cancel)) { clearingBlocked = false }
+                                            Action(stringResource(R.string.adaptive_touch_reset_action)) {
+                                                UserBlockedWords.clear(context); clearingBlocked = false; revision++
+                                            }
+                                        }
+                                    } else {
+                                        Entry(stringResource(R.string.blocked_words_clear),
+                                            value = blockedWords.size.toString(), action = { clearingBlocked = true })
                                     }
                                 }
                                 Rule()

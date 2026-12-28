@@ -5,7 +5,8 @@ import android.os.SystemClock
 
 /** Labs › Keyboard › Bilingual English: private on-device storage for [BilingualConfidence]'s snapshot —
  * a clamped margin, a language code and a date; never any word or text the person typed. Kept in private
- * SharedPreferences (never backed up, never leaves the phone), mirroring [PersonalLanguageStore]. */
+ * SharedPreferences (Android auto-backup is off; Erex's own manual backup carries it only when exported),
+ * mirroring [PersonalLanguageStore]. */
 internal object BilingualConfidenceStore {
     private const val FILE = "bilingualConfidence"
     private const val PRIMARY = "primary"

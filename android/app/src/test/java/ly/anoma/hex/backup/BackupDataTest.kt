@@ -41,6 +41,7 @@ class BackupDataTest {
         assertTrue(ErexBackup.allowedEntry("prefs/personalLanguage.txt"))
         assertTrue(ErexBackup.allowedEntry("files/imported-words.txt"))
         assertTrue(ErexBackup.allowedEntry("files/usage/summary.bin"))
+        assertTrue(ErexBackup.allowedEntry("files/personal-language.bin"))
         assertTrue(ErexBackup.allowedEntry("files/usage/examples/2026-12-11.ndjson"))
 
         assertFalse(ErexBackup.allowedEntry("prefs/evil.txt"))

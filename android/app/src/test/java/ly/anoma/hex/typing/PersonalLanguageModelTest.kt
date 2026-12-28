@@ -1,6 +1,7 @@
 package ly.anoma.hex.typing
 
 import java.io.File
+import kotlin.math.pow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -111,13 +112,79 @@ class PersonalLanguageModelTest {
         repeat(3) { migrated.record("es", null, "buenas", sentenceStart = true) }
 
         val encoded = migrated.serialize()
-        assertTrue(encoded.startsWith("v2\n"))
+        assertTrue(encoded.startsWith("v3\n"))
         val restored = PersonalLanguageModel.deserialize(encoded) { 300L * 86_400_000L }
         assertEquals(listOf("mejor"), restored.nextWords("es", "lo", beforePrevious = "a"))
         assertEquals(listOf("buenas"), restored.sentenceStarters("es"))
 
         restored.forget("es", "mejor")
         assertFalse("mejor" in restored.nextWords("es", "lo", beforePrevious = "a"))
+    }
+
+    @Test fun continuousDecayDoesNotReviveOldCounts() {
+        var day = 100L
+        val model = PersonalLanguageModel { day * 86_400_000L }
+        repeat(6) { model.record("es", null, "hola") }
+        day = 160
+        model.record("es", null, "hola")
+        val expected = 0.4 * kotlin.math.ln(1.0 + 6.0 * 0.5.pow(60.0 / 21.0) + 1.0)
+        assertEquals(expected, model.personalBonus("es", "hola", null), 1e-9)
+        // If the old six uses had been revived by the new commit the bonus would be far larger.
+        val revived = 0.4 * kotlin.math.ln(8.0)
+        assertTrue(model.personalBonus("es", "hola", null) < revived / 2)
+    }
+
+    @Test fun staleTrigramDoesNotBeatFreshBigram() {
+        var day = 100L
+        val model = PersonalLanguageModel { day * 86_400_000L }
+        repeat(2) { model.record("es", "te", "preocupes", beforePrevious = "no") }
+        day = 250
+        repeat(5) { model.record("es", "te", "llamo") }
+        assertEquals(listOf("llamo"), model.nextWords("es", "te", 3, beforePrevious = "no"))
+    }
+
+    @Test fun learnedWordsKeepIntentionalCasingAndDecay() {
+        var day = 100L
+        val model = PersonalLanguageModel { day * 86_400_000L }
+        repeat(3) { model.record("es", "uso", "Zorbex", sentenceStart = false) }
+        assertTrue(model.isLearned("es", "zorbex"))
+        assertEquals(listOf("Zorbex"), model.learnedWords("es"))
+        assertEquals(listOf("Zorbex"), model.completions("es", "zorb", null))
+        // Sentence-start capitals are not a word's own casing.
+        repeat(3) { model.record("es", null, "Hola", sentenceStart = true) }
+        assertTrue("Hola" !in model.learnedWords("es"))
+        assertTrue("hola" in model.learnedWords("es"))
+        // Two uses decay below the learned threshold after two months.
+        day = 160
+        assertFalse(model.isLearned("es", "zorbex"))
+        assertTrue("Zorbex" !in model.learnedWords("es"))
+    }
+
+    @Test fun forgetEverywhereRemovesAllLanguageBuckets() {
+        val model = PersonalLanguageModel { 100L * 86_400_000L }
+        repeat(2) {
+            model.record("es", "hola", "mundo")
+            model.record("en", "hello", "mundo")
+        }
+        assertTrue(model.personalBonus("es", "mundo", "hola") > 0.0)
+        assertTrue(model.personalBonus("en", "mundo", "hello") > 0.0)
+        model.forgetEverywhere("mundo")
+        assertEquals(0.0, model.personalBonus("es", "mundo", "hola"), 0.0)
+        assertEquals(0.0, model.personalBonus("en", "mundo", "hello"), 0.0)
+        assertTrue(model.nextWords("es", "hola").isEmpty())
+    }
+
+    @Test fun v3RoundTripKeepsSurfaceHitsAndDecay() {
+        var day = 100L
+        val model = PersonalLanguageModel { day * 86_400_000L }
+        repeat(2) { model.record("es", "uso", "Zorbex", sentenceStart = false) }
+        val encoded = model.serialize()
+        assertTrue(encoded.startsWith("v3\n"))
+        val restored = PersonalLanguageModel.deserialize(encoded) { day * 86_400_000L }
+        assertTrue(restored.isLearned("es", "zorbex"))
+        assertEquals(listOf("Zorbex"), restored.learnedWords("es"))
+        day = 160
+        assertFalse(restored.isLearned("es", "zorbex"))
     }
 
     @Test fun saveAsyncPersistsOffThreadWhenDirtyAndSkipsWhenClean() {

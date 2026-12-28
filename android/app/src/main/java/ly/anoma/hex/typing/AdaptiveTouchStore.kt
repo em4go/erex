@@ -5,9 +5,9 @@ import android.content.SharedPreferences
 import android.util.Base64
 
 /** Labs › Keyboard › Adaptive touch on this phone: its averages as one table of fixed size ([AdaptiveTouchModel.BYTES],
- * about 31 KB as text) in the private "adaptiveTouch" preferences, which never go into a backup (the app's
- * allowBackup is off), and the one [AdaptiveTouch] the keyboard and Settings share in this process. No letters,
- * words, times or order of taps, and nothing leaves the phone. */
+ * about 31 KB as text) in the private "adaptiveTouch" preferences. Android auto-backup is off; Erex's own manual
+ * backup includes them only when the person exports one. One [AdaptiveTouch] is shared in this process by the
+ * keyboard and Settings. No letters, words, times or order of taps, and nothing leaves the phone otherwise. */
 internal object AdaptiveTouchStore {
     const val FILE = "adaptiveTouch"
     private const val MODEL = "model"

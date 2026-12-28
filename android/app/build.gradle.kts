@@ -98,6 +98,7 @@ val prepareTinyAsr by tasks.registering {
     inputs.property("sha256", tinyAsrTarballSha256)
     inputs.property("ndkVersion", "27.2.12479018")
     inputs.property("hostThreadPool", true)
+    inputs.property("contextPhrasesPatch", 1)
     val outLib = tinyAsrPrebuiltDir.map { it.file("arm64-v8a/libtinyasr.a") }
     val outHeader = tinyAsrPrebuiltDir.map { it.file("include/tinyasr.h") }
     outputs.files(outLib, outHeader)
@@ -158,15 +159,152 @@ val prepareTinyAsr by tasks.registering {
         }
         // Remove Rust thread spawning so libtinyasr.a does not pull in std::sys::thread::unix::set_name -> prctl@LIBC;
         // hextinyasr.cpp supplies its own C++ thread pool via tinyasr_set_parallel_for.
-        val parRs = srcDir.resolve("src/par.rs")
-        val parText = parRs.readText()
-        val spawnNeedle = """std::thread::Builder::new().name("tinyasr".into()).spawn(move || worker(&sh))"""
-        val spawnReplacement = """Err::<std::thread::JoinHandle<()>, _>(std::io::Error::other("host pool only"))"""
-        when {
-            parText.contains(spawnNeedle) -> parRs.writeText(parText.replace(spawnNeedle, spawnReplacement))
-            parText.contains(spawnReplacement) -> Unit
-            else -> error("Failed to patch src/par.rs: thread spawn pattern not found")
+        fun patchFile(relPath: String, needle: String, replacement: String, label: String) {
+            val f = srcDir.resolve(relPath)
+            val text = f.readText()
+            when {
+                text.contains(replacement) -> Unit
+                text.contains(needle) -> f.writeText(text.replace(needle, replacement))
+                else -> error("Failed to patch $relPath ($label): pattern not found")
+            }
         }
+        patchFile(
+            "src/par.rs",
+            """std::thread::Builder::new().name("tinyasr".into()).spawn(move || worker(&sh))""",
+            """Err::<std::thread::JoinHandle<()>, _>(std::io::Error::other("host pool only"))""",
+            "host pool only"
+        )
+        // Store shared/lang_size on Model and encode non-English context biasing phrases with shared + the
+        // language's own BPE block, avoiding EN/ES ID tie-break collisions (non-English decoders never emit EN IDs).
+        patchFile(
+            "src/model.rs",
+            """    pub pieces: Vec<String>,
+    /// The languages, in the model's order (its lang_embed rows and output blocks).
+    pub langs: Vec<LangInfo>,""",
+            """    pub pieces: Vec<String>,
+    shared: u32,
+    lang_size: u32,
+    /// The languages, in the model's order (its lang_embed rows and output blocks).
+    pub langs: Vec<LangInfo>,""",
+            "model struct shared/lang_size"
+        )
+        patchFile(
+            "src/model.rs",
+            """            pieces: core::mem::take(&mut w.pieces),
+            langs,""",
+            """            pieces: core::mem::take(&mut w.pieces),
+            shared,
+            lang_size: size,
+            langs,""",
+            "model constructor shared/lang_size"
+        )
+        patchFile(
+            "src/model.rs",
+            """    /// Build a per-language context biasing graph from raw prioritized text sources `(text, weight)`.
+    pub fn build_context(&self, lang: usize, sources: &[(&str, f32)], score: f32) -> Option<crate::context::ContextGraph> {
+        let (_, ids) = self.joiner.out.get(lang)?;
+        crate::context::ContextGraph::from_sources(&self.pieces, ids, sources, score)
+    }
+
+    /// Build a per-language context biasing graph from explicit hotword phrases.
+    pub fn build_context_phrases(&self, lang: usize, phrases: &[&str], score: f32) -> Option<crate::context::ContextGraph> {
+        let (_, ids) = self.joiner.out.get(lang)?;
+        crate::context::ContextGraph::from_phrases(&self.pieces, ids, phrases, score)
+    }""",
+            """    /// Token IDs used to encode context-biasing phrases for `lang`. In multilingual models where block 0 (EN)
+    /// is shared with later languages (`first_block_all`), BPE encoding otherwise tie-breaks identical subwords
+    /// to lower EN IDs that non-English decoders never emit; keep shared + the language's own block instead.
+    fn context_ids(&self, lang: usize) -> Vec<u32> {
+        let Some((_, ids)) = self.joiner.out.get(lang) else {
+            return Vec::new();
+        };
+        if lang == 0 || self.lang_size == 0 {
+            return ids.clone();
+        }
+        let en_start = self.shared;
+        let en_end = self.shared.saturating_add(self.lang_size);
+        let own: Vec<u32> = ids.iter().copied().filter(|&id| id < en_start || id >= en_end).collect();
+        if own.is_empty() { ids.clone() } else { own }
+    }
+
+    /// Build a per-language context biasing graph from raw prioritized text sources `(text, weight)`.
+    pub fn build_context(&self, lang: usize, sources: &[(&str, f32)], score: f32) -> Option<crate::context::ContextGraph> {
+        let ids = self.context_ids(lang);
+        if ids.is_empty() {
+            return None;
+        }
+        crate::context::ContextGraph::from_sources(&self.pieces, &ids, sources, score)
+    }
+
+    /// Build a per-language context biasing graph from explicit hotword phrases.
+    pub fn build_context_phrases(&self, lang: usize, phrases: &[&str], score: f32) -> Option<crate::context::ContextGraph> {
+        let ids = self.context_ids(lang);
+        if ids.is_empty() {
+            return None;
+        }
+        crate::context::ContextGraph::from_phrases(&self.pieces, &ids, phrases, score)
+    }""",
+            "model context_ids"
+        )
+        // Align explicit phrase cap with VocabularySpelling.maxTermCount (100) and allow longer multi-word terms.
+        patchFile(
+            "src/context.rs",
+            "for &raw in phrases.iter().take(MAX_PHRASES * 2) {",
+            "for &raw in phrases.iter().take(100) {",
+            "context max explicit phrases"
+        )
+        patchFile(
+            "src/context.rs",
+            "if ids.len() >= 2 && ids.len() <= 12 && !seqs.contains(&ids) {",
+            "if ids.len() >= 2 && ids.len() <= 16 && !seqs.contains(&ids) {",
+            "context max token length"
+        )
+        // Expose explicit hotword phrases on the C ABI so Android bypasses extract_phrases / phantom bigrams.
+        patchFile(
+            "src/ffi.rs",
+            """/// Append `n` samples (16 kHz mono float) to the file transcription.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tinyasr_file_push(f: *mut CFile, pcm: *const f32, n: usize) {""",
+            """/// Set context biasing for a file transcription from explicit hotword phrases (bypassing raw-text extraction).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tinyasr_file_set_context_phrases(
+    f: *mut CFile,
+    phrases: *const *const c_char,
+    count: usize,
+    score: f32,
+) {
+    // SAFETY: f is null or came from tinyasr_file_new; phrases is null or points to count C strings.
+    let Some(f) = (unsafe { f.as_mut() }) else {
+        return;
+    };
+    if phrases.is_null() || count == 0 {
+        f.f.set_context_phrases(&[], score);
+        return;
+    }
+    let ptrs = unsafe { core::slice::from_raw_parts(phrases, count) };
+    let list: Vec<&str> = ptrs
+        .iter()
+        .map(|&p| unsafe { text(p) })
+        .filter(|s| !s.trim().is_empty())
+        .collect();
+    f.f.set_context_phrases(&list, score);
+}
+
+/// Append `n` samples (16 kHz mono float) to the file transcription.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tinyasr_file_push(f: *mut CFile, pcm: *const f32, n: usize) {""",
+            "ffi tinyasr_file_set_context_phrases"
+        )
+        patchFile(
+            "include/tinyasr.h",
+            """void tinyasr_file_set_context(tinyasr_file *f, const char *title, const char *description,
+                              const char *caption, float score);""",
+            """void tinyasr_file_set_context(tinyasr_file *f, const char *title, const char *description,
+                              const char *caption, float score);
+void tinyasr_file_set_context_phrases(tinyasr_file *f, const char *const *phrases,
+                                      size_t count, float score);""",
+            "header tinyasr_file_set_context_phrases"
+        )
 
         val ndkBin = android.ndkDirectory.resolve("toolchains/llvm/prebuilt")
             .listFiles().orEmpty().first { it.isDirectory }.resolve("bin")
@@ -327,8 +465,8 @@ android {
         applicationId = "dev.em4go.erex"
         minSdk = 31
         targetSdk = 36
-        versionCode = 20
-        versionName = "0.5.1"
+        versionCode = 22
+        versionName = "0.6.0"
         buildConfigField("String", "FEEDBACK_KEY", "\"$feedbackKey\"")
         // Labs › Diagnostics: Hex Preview and debug builds (below), never the Play release.
         buildConfigField("boolean", "DIAGNOSTICS", "false")
@@ -381,8 +519,10 @@ android {
             buildConfigField("boolean", "DIAGNOSTICS", "true")
         }
     }
+    // Debug builds keep src/play's empty updater. The release APK is Erex (not on Google Play), so its update check
+    // lives in src/release; Hex Preview's is in src/preview (built with its own key and application id).
     sourceSets["debug"].java.srcDir("src/play/java")
-    sourceSets["release"].java.srcDir("src/play/java")
+    sourceSets["release"].java.srcDir("src/release/java")
     // Labs › Diagnostics' speed-test clip ships only where the page does.
     sourceSets["debug"].assets.srcDir("src/diagnostics/assets")
     sourceSets["preview"].assets.srcDir("src/diagnostics/assets")
@@ -477,4 +617,6 @@ dependencies {
     implementation("androidx.emoji2:emoji2:1.7.0")
     implementation("androidx.emoji2:emoji2-emojipicker:1.7.0")
     testImplementation("junit:junit:4.13.2")
+    // Real org.json for JVM unit tests (android.jar's is a stub); the app itself uses Android's built-in one.
+    testImplementation("org.json:json:20240303")
 }

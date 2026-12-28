@@ -646,7 +646,7 @@ class HexKeyboard : InputMethodService() {
                 layoutLanguage.layoutCode, feedback)
         }
         view?.status(capture.phase, idleHint())
-        // Hex Preview's update line (Play builds have none); never in a password field.
+        // Hex Preview's or Erex's update line (Play builds have none); never in a password field.
         Updates.keyboardShown(this, engine.secure) { view?.notice(it) }
         if (BuildConfig.DIAGNOSTICS) Diagnostics.keyboardShown(this, info.packageName, engine.secure) { view?.notice(it) }
         viewing = true

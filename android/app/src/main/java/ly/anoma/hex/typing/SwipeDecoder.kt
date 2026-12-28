@@ -826,7 +826,9 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
         decoder.swears = swears
         decoder.parameters = if (lenient) SwipeDecoder.Parameters.Lenient else SwipeDecoder.Parameters()
         blockedWord = blocked
-        secondary = secondaryDecoder?.takeIf { it.model.language != model.language }?.swipe?.also { it.prepare(swears, lenient = lenient) }
+        secondary = secondaryDecoder?.takeIf { it.model.language != model.language }?.swipe?.also {
+            it.prepare(swears, lenient = lenient, neuralLm = neuralLm, personalLanguage = personalLanguage, blocked = blocked)
+        }
         neural = neuralLm?.takeIf { it.language == model.language }
         personalLm = personalLanguage
         val personal = spatial.personal
@@ -910,9 +912,10 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
         val neuralScores = if (reRank && activeNeural != null) {
             activeNeural.scoreWords(sentenceContext, candidates.map { it.text.lowercase() })
         } else null
-        val personalNext = if (reRank && activePersonal != null && prev1 != null) {
-            activePersonal.nextWords(model.language, prev1, 3, prev2).map { it.lowercase() }.toSet()
-        } else emptySet()
+        val personalScores = if (reRank && activePersonal != null && prev1 != null) {
+            activePersonal.nextScores(model.language, prev1, 6, prev2)
+                .associate { it.first.lowercase(Locale.ROOT) to it.second }
+        } else emptyMap()
         // In an English context the primary neural model and Spanish prior have nothing to say: applying
         // their deltas to English candidates (or Spanish ones boosted by an English sentence) is noise.
         val prev1Lower = prev1?.lowercase()
@@ -937,7 +940,7 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
             if (model.language == "es" && prev1 != null && !englishContext) {
                 delta += (0.5 * ContextWords.spanishPrior(lower, prev1)).coerceIn(-2.0, 2.0)
             }
-            if (lower in personalNext) delta -= 1.2
+            personalScores[lower]?.let { s -> delta -= (0.55 * ln(1.0 + s)).coerceAtMost(2.5) }
             return delta
         }
         // Each candidate's rare-name and context adjustments are computed once, not per comparison.
