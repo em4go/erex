@@ -519,8 +519,10 @@ android {
             buildConfigField("boolean", "DIAGNOSTICS", "true")
         }
     }
+    // Debug builds keep src/play's empty updater. The release APK is Erex (not on Google Play), so its update check
+    // lives in src/release; Hex Preview's is in src/preview (built with its own key and application id).
     sourceSets["debug"].java.srcDir("src/play/java")
-    sourceSets["release"].java.srcDir("src/play/java")
+    sourceSets["release"].java.srcDir("src/release/java")
     // Labs › Diagnostics' speed-test clip ships only where the page does.
     sourceSets["debug"].assets.srcDir("src/diagnostics/assets")
     sourceSets["preview"].assets.srcDir("src/diagnostics/assets")
@@ -615,4 +617,6 @@ dependencies {
     implementation("androidx.emoji2:emoji2:1.7.0")
     implementation("androidx.emoji2:emoji2-emojipicker:1.7.0")
     testImplementation("junit:junit:4.13.2")
+    // Real org.json for JVM unit tests (android.jar's is a stub); the app itself uses Android's built-in one.
+    testImplementation("org.json:json:20240303")
 }

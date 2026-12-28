@@ -1,7 +1,7 @@
 Hex for Android
-Last updated December 6, 2026
+Last updated December 28, 2026
 
-Erex is an unofficial, non-commercial fork of Hex, not affiliated with Anomaly. This policy is Hex's; Local usage below describes the optional feature Erex adds.
+Erex is an unofficial, non-commercial fork of Hex, not affiliated with Anomaly. This policy is Hex's; Local usage and updates below describe the features Erex adds.
 
 Anomaly Innovations, Inc. makes Hex and Hex Keyboard for Android. We do not collect or share your personal data, except feedback you choose to send. Hex has no accounts, ads, tracking or analytics.
 
@@ -26,6 +26,9 @@ Hex saves your settings, setup progress and downloaded models in private app sto
 
 Local usage (Erex)
 Erex adds Labs > Local usage, off by default. Record usage keeps counts on this phone for 90 days: sessions, typed words, picks, corrections and how they ended, swipes and how they ended, next words shown and picked, dictations and the keyboard settings in use. It keeps no text. Save examples also keeps the words of corrections, picks and swipes, and Save failed swipe paths keeps the finger path of swipes that ended in another reading, were deleted or read nothing. Examples are kept in private app storage left out of backups and transfers for 90 days, can contain what you type, and leave the phone only when you tap Share data. Password fields, Incognito and fields that ask Android not to learn from them record nothing; email and URL fields record counts but no examples, and dictated text is never kept. Turning the study off stops recording and keeps what is saved; Delete usage data removes it after a confirmation. Erex never uploads it and makes no network request for it.
+
+Updates (Erex)
+Erex's release APK checks GitHub Releases for its own updates when you open Erex (at most once an hour) and at most once a day from the keyboard, never in a password field. The request is an HTTPS GET to api.github.com with a fixed user agent and carries nothing about you or what you type; GitHub sees your IP address, as with any website. Check for updates automatically on Home turns the automatic checks off. Erex installs nothing itself and asks for no install permission: Download update opens the release's APK on GitHub in your browser, and Android's own installer asks before updating.
 
 Contact
 For privacy questions, use https://github.com/anomalyco/hex/issues. To report a security problem privately, use https://github.com/anomalyco/hex/security/advisories/new.

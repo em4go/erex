@@ -1,0 +1,18 @@
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <!-- Erex's release APK update check (src/release), en español. -->
+    <string name="settings_privacy_updates">Para buscar actualizaciones, Erex le pregunta a GitHub por su última versión al abrirlo y como máximo una vez al día desde el teclado. Esa petición no lleva nada sobre ti ni sobre lo que escribes, aunque GitHub ve tu dirección de internet, como con cualquier web. Puedes desactivarlo con «Buscar actualizaciones automáticamente».</string>
+    <string name="updates_available">Erex %1$s está disponible</string>
+    <string name="updates_update">Descargar actualización</string>
+    <string name="updates_browser_note">Tu navegador la descarga desde GitHub. Abre la descarga y toca Actualizar cuando Android lo pida. La primera vez, Android te pide permitir que tu navegador instale apps. Permítelo, vuelve atrás y toca la descarga otra vez.</string>
+    <string name="updates_keyboard_note">Al actualizar, el teclado se cierra un momento. Toca un campo de texto para que vuelva a salir.</string>
+    <string name="updates_auto">Buscar actualizaciones automáticamente</string>
+    <string name="updates_auto_detail">Al abrir Erex y una vez al día desde el teclado</string>
+    <string name="updates_check_now">Buscar ahora</string>
+    <string name="updates_installed">Versión %1$s, compilación %2$d</string>
+    <string name="updates_checking">Buscando…</string>
+    <string name="updates_current">Al día</string>
+    <string name="updates_check_failed">No se pudo comprobar</string>
+    <string name="updates_ready">Actualización disponible</string>
+    <string name="updates_strip">Actualización de Erex disponible</string>
+    <string name="updates_strip_dismiss">Descartar</string>
+</resources>
