@@ -9,6 +9,9 @@ internal const val QUIET_MARGIN_DB = 4.0
 internal const val MINIMUM_SPEECH_DB = -55.0
 internal const val QUIET_MINIMUM_DB = -70.0
 internal const val LOWEST_FLOOR_DB = -90.0
+/** Pure digital-zero warmup frames emitted by some Android AudioRecord HALs; ignored so they never
+ * pull the adaptive noise floor down to [LOWEST_FLOOR_DB]. */
+internal const val DIGITAL_SILENCE_DB = -120.0
 /** About +3 dB/s at 50 frames per second (20 ms per frame). */
 internal const val FLOOR_RISE_DB_PER_FRAME = 0.06
 
@@ -25,6 +28,7 @@ internal class SpeechFrames {
 
     fun classify(pcm: ShortArray, offset: Int, count: Int): FrameLevel {
         val level = levelDb(pcm, offset, count)
+        if (level <= DIGITAL_SILENCE_DB) return FrameLevel(quiet = true, speech = false)
         val prev = floorDb
         val floor = if (prev != null && level >= prev) prev + FLOOR_RISE_DB_PER_FRAME else maxOf(level, LOWEST_FLOOR_DB)
         floorDb = floor

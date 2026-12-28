@@ -2,6 +2,7 @@ package ly.anoma.hex.speech
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -63,5 +64,17 @@ class SegmentSeamsTest {
         assertArrayEquals(shortArrayOf(1, 2, 3), SegmentSeams.audio(pieces, SegmentSeams.Window(0, 2)))
         assertNull(SegmentSeams.audio(pieces, SegmentSeams.Window(1, 3)))
         assertArrayEquals(shortArrayOf(1, 2, 3), SegmentSeams.allAudio(pieces))
+    }
+
+    @Test fun canMergeSeamRespectsPunctuationGapsAndMaxDuration() {
+        val rate = 16_000
+        assertTrue(canMergeSeam("¿Y el de Whisper?", rate * 8, rate * 8, rate))
+        assertTrue(canMergeSeam("mientras hablo...", rate * 10, rate * 10, rate))
+        assertTrue(canMergeSeam("espera…", rate * 10, rate * 14, rate))
+        assertTrue(canMergeSeam("", rate * 6, rate * 6, rate))
+        assertFalse(canMergeSeam("Todo bien.", rate * 6, rate * 6, rate))
+        assertFalse(canMergeSeam("¿Y ahora?", rate * 15, rate * 10, rate))
+        assertFalse(canMergeSeam("¿Y ahora?", 0, rate * 5, rate))
+        assertFalse(canMergeSeam("¿Y ahora?", rate * 5, 0, rate))
     }
 }

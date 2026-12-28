@@ -50,40 +50,38 @@ class PauseSegmenterTest {
 
     @Test fun aRealPauseAfterMinimumSpeechSealsAtItsMidpoint() {
         val rig = Rig(rate, block)
-        assertEquals(emptyList<Int>(), rig.feed(12.0, voiced = true))
-        val seals = rig.feed(1.5, voiced = false)
+        assertEquals(emptyList<Int>(), rig.feed(5.0, voiced = true))
+        val seals = rig.feed(1.0, voiced = false)
         assertEquals(1, seals.size)
         assertEquals(listOf(false), rig.hard)
-        // Sealed about 1.2 s into the pause, cut halfway through (~600 ms after speech ended).
-        val intoPause = seals[0] - 12 * rate
-        assertTrue(intoPause in rate * 1_160 / 1000..rate * 1_240 / 1000)
-        val cutIntoPause = rig.cuts[0] - 12 * rate
-        assertTrue(cutIntoPause in rate * 560 / 1000..rate * 640 / 1000)
+        // Sealed about 650 ms into the pause (block-aligned: 680 ms), cut halfway through (~340 ms after speech ended).
+        val intoPause = seals[0] - 5 * rate
+        assertTrue(intoPause in rate * 640 / 1000..rate * 720 / 1000)
+        val cutIntoPause = rig.cuts[0] - 5 * rate
+        assertTrue(cutIntoPause in rate * 300 / 1000..rate * 380 / 1000)
     }
 
     @Test fun aBriefPauseDoesNotSeal() {
         val rig = Rig(rate, block)
-        rig.feed(12.0, voiced = true)
-        // 700 ms thinking pause must NOT seal under the calmed 1.2 s threshold.
-        assertEquals(emptyList<Int>(), rig.feed(0.7, voiced = false))
+        rig.feed(5.0, voiced = true)
+        assertEquals(emptyList<Int>(), rig.feed(0.4, voiced = false))
         assertEquals(emptyList<Int>(), rig.feed(3.0, voiced = true))
     }
 
-    @Test fun aShortOrMediumDictationUnderTwelveSecondsNeverSeals() {
+    @Test fun aShortDictationUnderFiveSecondsNeverSeals() {
         val rig = Rig(rate, block)
-        rig.feed(8.0, voiced = true)
-        assertEquals(emptyList<Int>(), rig.feed(2.0, voiced = false))
-        assertEquals(emptyList<Int>(), rig.feed(1.0, voiced = true))
+        rig.feed(3.0, voiced = true)
+        assertEquals(emptyList<Int>(), rig.feed(1.5, voiced = false))
     }
 
-    @Test fun afterTwentySecondsAShorterBreathSealsCleanly() {
+    @Test fun afterEighteenSecondsAShorterBreathSealsCleanly() {
         val rig = Rig(rate, block)
-        assertEquals(emptyList<Int>(), rig.feed(20.0, voiced = true))
-        val seals = rig.feed(0.7, voiced = false)
+        assertEquals(emptyList<Int>(), rig.feed(18.0, voiced = true))
+        val seals = rig.feed(0.6, voiced = false)
         assertEquals(1, seals.size)
         assertEquals(listOf(false), rig.hard)
-        val intoPause = seals[0] - 20 * rate
-        assertTrue(intoPause in rate * 480 / 1000..rate * 560 / 1000)
+        val intoPause = seals[0] - 18 * rate
+        assertTrue(intoPause in rate * 460 / 1000..rate * 540 / 1000)
     }
 
     @Test fun continuousSpeechSealsAtTheHardBound() {
@@ -113,12 +111,12 @@ class PauseSegmenterTest {
 
     @Test fun afterASealTheNextSegmentStartsFresh() {
         val rig = Rig(rate, block)
-        rig.feed(12.0, voiced = true)
-        assertEquals(1, rig.feed(1.5, voiced = false).size)
-        assertEquals(emptyList<Int>(), rig.feed(6.0, voiced = true))
-        assertEquals(emptyList<Int>(), rig.feed(1.5, voiced = false))
-        rig.feed(4.0, voiced = true)
-        assertEquals(1, rig.feed(1.5, voiced = false).size)
+        rig.feed(5.0, voiced = true)
+        assertEquals(1, rig.feed(1.0, voiced = false).size)
+        assertEquals(emptyList<Int>(), rig.feed(3.0, voiced = true))
+        assertEquals(emptyList<Int>(), rig.feed(1.0, voiced = false))
+        rig.feed(2.0, voiced = true)
+        assertEquals(1, rig.feed(1.0, voiced = false).size)
     }
 
     @Test fun speechFramesAdaptsToNoisyRoomAndRejectsDcOffset() {
@@ -148,5 +146,15 @@ class PauseSegmenterTest {
         // -60 dBFS is below MINIMUM_SPEECH_DB even in a dead-quiet room.
         val subThreshold = tone(block, dbFs = -60.0)
         assertFalse(frames.classifyBlock(subThreshold, 0, block))
+    }
+
+    @Test fun leadingDigitalZerosDoNotSinkNoiseFloor() {
+        val frames = SpeechFrames()
+        val digitalZeros = ShortArray(block)
+        repeat(4) { assertFalse(frames.classifyBlock(digitalZeros, 0, block)) }
+        // Room noise right after startup zeros seeds the floor and must not look like speech.
+        val roomNoise = tone(block, dbFs = -35.0)
+        repeat(10) { assertFalse(frames.classifyBlock(roomNoise, 0, block)) }
+        assertTrue(frames.classifyBlock(tone(block, dbFs = -17.0), 0, block))
     }
 }

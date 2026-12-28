@@ -69,10 +69,10 @@ internal class SpeechEdges(private val rate: Int = 16_000) {
  * (or ones with no real pause) never seal and take the single-decode path with full context.
  * After [SEGMENT_LONG_MS], the pause threshold relaxes to [SEGMENT_LONG_PAUSE_MS] so continuous speech
  * cuts at a natural breath before the 30 s hard bound (inside Cohere's 30–35 s single window). */
-internal const val SEGMENT_PAUSE_MS = 1_200
-internal const val SEGMENT_MIN_MS = 12_000
-internal const val SEGMENT_LONG_MS = 20_000
-internal const val SEGMENT_LONG_PAUSE_MS = 500
+internal const val SEGMENT_PAUSE_MS = 650
+internal const val SEGMENT_MIN_MS = 5_000
+internal const val SEGMENT_LONG_MS = 18_000
+internal const val SEGMENT_LONG_PAUSE_MS = 480
 internal const val SEGMENT_HARD_MS = 30_000
 internal const val SEGMENT_SPEECH_MIN_MS = 120
 /** Past this much sealed-but-undecoded audio, further segments stop being decoded live (their PCM waits
@@ -81,8 +81,21 @@ internal const val SEGMENT_BACKLOG_MS = 20_000
 /** Hard memory bound for pending segment PCM (about three minutes of 16 kHz mono): far beyond normal use,
  * it stops a dictation whose decoder has fallen minutes behind rather than letting memory grow without bound. */
 internal const val SEGMENT_PENDING_MAX_MS = 180_000
+/** Maximum combined raw audio duration for joint seam re-decoding on mobile CPU (stays comfortably inside
+ * Cohere's 30–35 s single window and avoids multi-second stalls after ✓). */
+internal const val SEAM_REDECODE_MAX_MS = 24_000
 /** Said when a surface with a duration cap (`maxDurationMs`) ends a recording. */
 internal const val STOPPED_AT_LIMIT_NOTE = "Stopped at 1 minute"
+
+/** Whether a previous segment ending in `?`, an ellipsis (`...`/`…`), or a blank/failed gap should be
+ * decoded together with the next segment within [SEAM_REDECODE_MAX_MS]. */
+internal fun canMergeSeam(prevText: String, prevSamples: Int, nextSamples: Int,
+                          rate: Int = 16_000, maxMs: Int = SEAM_REDECODE_MAX_MS): Boolean {
+    if (prevSamples <= 0 || nextSamples <= 0) return false
+    if (prevSamples.toLong() + nextSamples > rate.toLong() * maxMs / 1000) return false
+    val trimmed = prevText.trim()
+    return trimmed.isEmpty() || SegmentJoiner.needsJointRedecode(trimmed)
+}
 
 internal class PauseSegmenter(private val rate: Int = 16_000, private val pauseMs: Int = SEGMENT_PAUSE_MS,
                               private val minMs: Int = SEGMENT_MIN_MS, private val hardMs: Int = SEGMENT_HARD_MS,
@@ -547,14 +560,17 @@ internal class MicCapture(
         val initial = SegmentSeams.windows(texts, gaps)
         if (initial.isEmpty()) return resolved
         val queued = ArrayDeque(initial)
+        val maxSamples = 16_000L * SEAM_REDECODE_MAX_MS / 1000
         var fullTried = false
         while (queued.isNotEmpty()) {
             if (ticket.cancelled) return resolved
             var window = queued.removeFirst()
             var attempts = 0
             var text: String? = null
+            var skippedForSize = false
             while (attempts <= pieces.size) {
                 val rawAudio = SegmentSeams.audio(pieces, window) ?: break
+                if (rawAudio.size > maxSamples) { skippedForSize = true; break }
                 val audio = trimAndPadForDecode(rawAudio)
                 val heard = try {
                     recognizer.decode(audio, audio.size, ticket.options, ticket.job)
@@ -573,6 +589,7 @@ internal class MicCapture(
                 text = candidate
                 break
             }
+            if (skippedForSize) continue
             if (text != null) {
                 val original = resolved[window.start]
                 resolved[window.start] = Heard(text, null, original.spoken)
@@ -582,7 +599,7 @@ internal class MicCapture(
             if (!fullTried) {
                 fullTried = true
                 val fullRaw = SegmentSeams.allAudio(pieces)
-                if (fullRaw != null) {
+                if (fullRaw != null && fullRaw.size <= maxSamples) {
                     val full = trimAndPadForDecode(fullRaw)
                     val heard = try {
                         recognizer.decode(full, full.size, ticket.options, ticket.job)
@@ -632,14 +649,46 @@ internal class MicCapture(
         }
     }
 
+    /** Decodes [rawSeg] on the single transcriber thread. If the immediately preceding segment ended in
+     * `?`, an ellipsis (`...`/`…`), or a blank/failed gap and both fit within [SEAM_REDECODE_MAX_MS], decodes
+     * them together in one pass right now (in the background while recording, or once at ✓ for the final tail)
+     * instead of decoding separately and re-decoding after ✓. */
+    private fun decodeOrMergeSegment(ticket: Ticket, rawSeg: ShortArray, pretrimmed: ShortArray? = null) {
+        val (lastIdx, prevHeard, prevRaw) = synchronized(ticket.segmentHeards) {
+            val idx = ticket.segmentHeards.lastIndex
+            if (idx >= 0) Triple(idx, ticket.segmentHeards[idx], ticket.segmentAudio.getOrNull(idx))
+            else Triple(-1, null, null)
+        }
+        if (lastIdx >= 0 && prevHeard != null && prevRaw != null &&
+            canMergeSeam(prevHeard.text.orEmpty(), prevRaw.size, rawSeg.size)) {
+            val mergedRaw = concatShorts(listOf(prevRaw), rawSeg)
+            val mergedAudio = trimAndPadForDecode(mergedRaw)
+            val decodedMerged = try {
+                recognizer.decode(mergedAudio, mergedAudio.size, ticket.options, ticket.job)
+            } catch (_: Throwable) { null }
+            accumulateSpent(ticket, recognizer.spent(ticket.job))
+            if (ticket.cancelled) return
+            val mergedText = decodedMerged?.text?.trim()
+            if (!mergedText.isNullOrEmpty()) {
+                synchronized(ticket.segmentHeards) {
+                    ticket.segmentHeards[lastIdx] = Heard(mergedText, null, decodedMerged.spoken ?: prevHeard.spoken)
+                    ticket.segmentAudio[lastIdx] = mergedRaw
+                }
+                return
+            }
+        }
+        val audio = pretrimmed ?: trimAndPadForDecode(rawSeg)
+        val decoded = recognizer.decode(audio, audio.size, ticket.options, ticket.job)
+        accumulateSpent(ticket, recognizer.spent(ticket.job))
+        storeSegment(ticket, rawSeg, decoded)
+    }
+
     /** Decodes one sealed segment on the transcriber thread, then resumes draining any pending chunks. */
-    private fun decodeLiveSegment(ticket: Ticket, segmentPcm: ShortArray, paddedSeg: Int, rawSeg: ShortArray) {
+    private fun decodeLiveSegment(ticket: Ticket, segmentPcm: ShortArray, rawSeg: ShortArray) {
         decoding = ticket
         try {
             if (ticket.cancelled) return
-            val decodedSeg = recognizer.decode(segmentPcm, paddedSeg, ticket.options, ticket.job)
-            accumulateSpent(ticket, recognizer.spent(ticket.job))
-            storeSegment(ticket, rawSeg, decodedSeg)
+            decodeOrMergeSegment(ticket, rawSeg, pretrimmed = segmentPcm)
         } catch (_: Throwable) {
             storeFailedSegment(ticket, rawSeg)
         } finally {
@@ -676,10 +725,7 @@ internal class MicCapture(
                     if (ticket.pendingChunks.isEmpty()) null else ticket.pendingChunks.removeAt(0)
                 } ?: break
                 try {
-                    val audio = trimAndPadForDecode(rawChunk)
-                    val decoded = recognizer.decode(audio, audio.size, ticket.options, ticket.job)
-                    accumulateSpent(ticket, recognizer.spent(ticket.job))
-                    storeSegment(ticket, rawChunk, decoded)
+                    decodeOrMergeSegment(ticket, rawChunk)
                 } catch (_: Throwable) {
                     storeFailedSegment(ticket, rawChunk)
                 } finally {
@@ -788,30 +834,24 @@ internal class MicCapture(
                 for (rawChunk in pending) {
                     if (ticket.cancelled) return@execute
                     try {
-                        val audio = trimAndPadForDecode(rawChunk)
-                        val decodedChunk = recognizer.decode(audio, audio.size, ticket.options, ticket.job)
-                        accumulateSpent(ticket, recognizer.spent(ticket.job))
-                        storeSegment(ticket, rawChunk, decodedChunk)
+                        decodeOrMergeSegment(ticket, rawChunk)
                     } catch (_: Throwable) {
                         storeFailedSegment(ticket, rawChunk)
                     } finally {
                         synchronized(ticket) { ticket.backlogSamples -= rawChunk.size }
                     }
                 }
-                val heard = if (skipFinal) Heard("") else recognizer.decode(pcm, count, ticket.options, ticket.job)
-                val finalSpent = if (skipFinal) null else recognizer.spent(ticket.job)
-                if (!skipFinal) accumulateSpent(ticket, finalSpent)
+                if (!skipFinal && rawFinal != null) {
+                    decodeOrMergeSegment(ticket, rawFinal, pretrimmed = pcm)
+                }
                 if (ticket.cancelled) return@execute
-                // Doubtful pause seams (a chunk ending in `?` or `...`/`…`, a failed/empty chunk with
-                // neighbours) are decoded again from uncut raw audio as one clip first. When skipFinal is
-                // true, do NOT append a dummy blank piece (it would fool seam planning on a legitimate final `?`).
                 val pieces = synchronized(ticket.segmentHeards) {
                     ticket.segmentHeards.mapIndexed { i, h -> SegmentPiece(h, ticket.segmentAudio.getOrNull(i)) }
-                } + if (skipFinal) emptyList() else listOf(SegmentPiece(heard, rawFinal))
+                }
                 val resolved = redecodeSeams(ticket, pieces)
                 if (ticket.cancelled) return@execute
                 // Build ticket.spent AFTER redecodeSeams so Diagnostics/Usage/ModelChoice include seam re-decodes.
-                val latestSpent = recognizer.spent(ticket.job) ?: finalSpent
+                val latestSpent = recognizer.spent(ticket.job)
                 ticket.spent = latestSpent?.let { last ->
                     var firstAt = 0L
                     var segMs = 0L
@@ -832,15 +872,15 @@ internal class MicCapture(
                 val options = segmentOptions(ticket.options, resolved)
                 val joined = joinedSegments(resolved, options)
                 if (joined.isEmpty()) {
-                    if (heard.text == null && resolved.all { it.text == null }) {
-                        val reason = dictationNote(note, heard.note ?: resolved.firstNotNullOfOrNull { it.note })
+                    if (resolved.isNotEmpty() && resolved.all { it.text == null }) {
+                        val reason = dictationNote(note, resolved.firstNotNullOfOrNull { it.note })
                         complete(ticket, reason ?: "Couldn’t transcribe. Try again.", failed = true)
                     } else complete(ticket, "No speech heard")
                     return@execute
                 }
                 val text = SpokenText.format(joined, options)
                 if (text.isEmpty()) complete(ticket, "No speech heard")
-                else complete(ticket, dictationNote(note, heard.note ?: resolved.firstNotNullOfOrNull { it.note }),
+                else complete(ticket, dictationNote(note, resolved.firstNotNullOfOrNull { it.note }),
                     text, joined, options)
             } catch (_: UnsatisfiedLinkError) {
                 completeWithPriorOrFail(ticket, "Speech model unavailable")
@@ -1074,7 +1114,7 @@ internal class MicCapture(
                                     if (ticket.tickAt == 0L) ticket.tickAt = System.nanoTime()
                                 }
                                 hold -> schedulePendingDrain(ticket)
-                                else -> transcriber.execute { decodeLiveSegment(ticket, segmentPcm, paddedSeg, rawSeg) }
+                                else -> transcriber.execute { decodeLiveSegment(ticket, segmentPcm, rawSeg) }
                             }
                         }
                         segCount = 0
