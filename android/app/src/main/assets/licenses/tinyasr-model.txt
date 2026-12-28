@@ -1,0 +1,58 @@
+Fast Spanish dictation (Labs) uses tinyasr and downloads the TinyASR model only when you turn the lab on and tap Download:
+
+1. tinyasr inference library (compiled into libhextinyasr.so)
+Source: https://github.com/dkaraush/tinyasr
+Commit: 39021c5372df3d311c9968583c60331e03ab097b
+Tarball SHA-256: ef943b445296d56b16545c699db7fbb29a9c77e039dbddf58ceacb2fc713c03f
+License: GNU General Public License v3.0 or later (GPL-3.0-or-later).
+Full licence: tinyasr-gpl-3.0.txt.
+
+Modification notice (GPL-3.0 section 5(a), dated 2026-12-28):
+Erex's build (android/app/build.gradle.kts) applies two build-time modifications to the tinyasr source:
+- Patches src/par.rs to disable Rust's std::thread::Builder::spawn and supplies Erex's own C++ thread pool via tinyasr_set_parallel_for (to avoid importing prctl(PR_SET_NAME)).
+- Appends [workspace] to Cargo.toml so Cargo builds tinyasr as an isolated workspace.
+
+2. TinyASR speech model (downloaded on demand, not bundled in the APK)
+Source: https://huggingface.co/TelegramMessenger/TinyASR
+Revision: 7a22af6ecb5b28aab96afb92be6b528b079a4d7d
+File: models/en-es-it-pt.tzf.gz (32,201,841 bytes)
+SHA-256: 7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20
+License: GNU General Public License v3.0 or later (GPL-3.0-or-later).
+Full licence: tinyasr-gpl-3.0.txt.
+Erex downloads and unpacks that file unmodified when requested.
+
+3. Silero VAD model (bundled decompressed at assets/tinyasr/silero_vad.onnx)
+Original project: https://github.com/snakers4/silero-vad
+Fetched from: https://huggingface.co/TelegramMessenger/TinyASR
+Revision: 7a22af6ecb5b28aab96afb92be6b528b079a4d7d
+Source archive: silero_vad.onnx.gz
+SHA-256: 4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13
+Changes: gunzipped at build time into assets/tinyasr/silero_vad.onnx.
+
+MIT License
+
+Copyright (c) 2020-present Silero Team
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+4. Combined work notice & corresponding source (GPL-3.0 section 6(d))
+Upstream Hex source code remains licensed under the MIT License (Copyright (c) 2026 Christopher Langton).
+Because distributed Erex Android builds link libtinyasr.a (GPL-3.0-or-later) into libhextinyasr.so, the combined Erex Android application is conveyed under the GNU General Public License v3.0 or later (GPL-3.0-or-later).
+Complete corresponding source code (including build scripts, patches, and JNI wrappers) is available at:
+https://github.com/em4go/erex
