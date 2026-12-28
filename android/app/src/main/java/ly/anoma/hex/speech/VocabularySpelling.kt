@@ -81,6 +81,158 @@ internal object VocabularySpelling {
         return out.append(text, copied, text.length).toString()
     }
 
+    private data class FuzzyCandidate(val text: String, val norm: String, val fold: String, val phon: String)
+    private data class FuzzyMatch(val dPhon: Int, val dPlain: Int, val ratio: Double, val text: String)
+
+    /** Spanish-oriented phonetic key collapsing common ASR confusions (b/v, c/z/s, g/j, ll/y, qu/k, h). */
+    internal fun spanishPhoneticKey(word: String): String {
+        var t = foldKey(word)
+        t = t.replace("qu", "k").replace("ph", "f").replace("th", "t").replace("sh", "ch")
+            .replace("ll", "y").replace("gu", "g").replace("ck", "k").replace("tz", "ts")
+            .replace("x", "j").replace("ch", "c").replace("zz", "z").replace("ss", "s")
+        val out = StringBuilder(t.length)
+        for (i in t.indices) {
+            var ch = t[i]
+            if (!ch.isLetterOrDigit() || ch == 'h') continue
+            ch = when {
+                ch == 'v' -> 'b'
+                ch == 'c' && i + 1 < t.length && (t[i + 1] == 'e' || t[i + 1] == 'i') -> 's'
+                ch == 'c' -> 'k'
+                ch == 'z' -> 's'
+                ch == 'g' && i + 1 < t.length && (t[i + 1] == 'e' || t[i + 1] == 'i') -> 'j'
+                ch == 'w' -> 'g'
+                ch == 'y' -> 'i'
+                else -> ch
+            }
+            if (out.isNotEmpty() && out[out.length - 1] == ch && ch !in '0'..'9') continue
+            out.append(ch)
+        }
+        return out.toString()
+    }
+
+    /** Guarded Spanish phonetic + bounded edit-distance rescue for single-word vocabulary terms.
+     * Never touches words accepted by [isKnownWord] (backed by es.hextm + es.valid + es.capitals)
+     * or tokens adjacent to URL/email/path joiners (`@`, `/`, `.`, `_`). */
+    fun applySpanishPhoneticFuzzy(terms: List<String>, text: String, isKnownWord: (String) -> Boolean): String {
+        if (terms.isEmpty() || text.isEmpty()) return text
+        val termNorms = HashSet<String>()
+        val candidates = ArrayList<FuzzyCandidate>()
+        val byPhon = HashMap<String, ArrayList<FuzzyCandidate>>()
+        for (term in terms) {
+            if (term.any { it == ' ' || it == '\t' || it == '-' || it == '.' || it == '/' || it == '+' || it == '#' }) continue
+            val norm = normalize(term)
+            if (length(norm) < 4 || !termNorms.add(norm)) continue
+            val cand = FuzzyCandidate(term, norm, foldKey(norm), spanishPhoneticKey(term))
+            candidates += cand
+            byPhon.getOrPut(cand.phon) { ArrayList() } += cand
+        }
+        if (candidates.isEmpty()) return text
+
+        val out = StringBuilder(text.length)
+        var copied = 0
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            if (!isLetterOrMark(cp)) {
+                i += Character.charCount(cp)
+                continue
+            }
+            val start = i
+            while (i < text.length) {
+                val c = text.codePointAt(i)
+                if (isLetterOrMark(c)) i += Character.charCount(c) else break
+            }
+            val end = i
+            if (isJoinerAdjacent(text, start, end)) continue
+            val word = text.substring(start, end)
+            val wl = Normalizer.normalize(word.lowercase(Locale.ROOT), Normalizer.Form.NFC)
+            if (wl.length < 4 || wl in termNorms) continue
+            val wfold = foldKey(wl)
+            if (isKnownWord(wl) || (wfold != wl && isKnownWord(wfold))) continue
+
+            val wpk = spanishPhoneticKey(wl)
+            val phonHits = byPhon[wpk]
+            if (phonHits != null && phonHits.size == 1) {
+                val target = phonHits[0].text
+                if (target.lowercase(Locale.ROOT) != wl) {
+                    out.append(text, copied, start).append(target)
+                    copied = end
+                    continue
+                }
+            }
+
+            if (wl.length < 5) continue
+            var best: FuzzyMatch? = null
+            var tied = false
+            for (cand in candidates) {
+                if (kotlin.math.abs(wfold.length - cand.fold.length) > 2) continue
+                val dp = levenshtein(wfold, cand.fold)
+                val dph = levenshtein(wpk, cand.phon)
+                val dmin = minOf(dp, dph)
+                if (dmin > 2) continue
+                val denom = maxOf(wfold.length, cand.fold.length)
+                val ratio = dmin.toDouble() / denom
+                if (ratio > 0.22) continue
+                if (dph > 1 && dp > 1) continue
+                val match = FuzzyMatch(dph, dp, ratio, cand.text)
+                val prev = best
+                if (prev == null || compareFuzzy(match, prev) < 0) {
+                    tied = prev != null && match.dPhon == prev.dPhon && match.dPlain == prev.dPlain
+                    best = match
+                } else if (match.dPhon == prev.dPhon && match.dPlain == prev.dPlain) {
+                    tied = true
+                }
+            }
+            if (best != null && !tied) {
+                out.append(text, copied, start).append(best.text)
+                copied = end
+            }
+        }
+        return if (copied == 0) text else out.append(text, copied, text.length).toString()
+    }
+
+    private fun compareFuzzy(a: FuzzyMatch, b: FuzzyMatch): Int {
+        if (a.dPhon != b.dPhon) return a.dPhon.compareTo(b.dPhon)
+        if (a.dPlain != b.dPlain) return a.dPlain.compareTo(b.dPlain)
+        if (a.ratio != b.ratio) return a.ratio.compareTo(b.ratio)
+        return a.text.compareTo(b.text)
+    }
+
+    private fun isLetterOrMark(cp: Int) = Character.isLetter(cp) ||
+        Character.getType(cp) == Character.NON_SPACING_MARK.toInt()
+
+    private fun isJoinerAdjacent(text: String, start: Int, end: Int): Boolean {
+        if (start > 0) {
+            val prev = text[start - 1]
+            if (prev == '@' || prev == '/') return true
+            if ((prev == '.' || prev == '_') && start >= 2 && text[start - 2].isLetterOrDigit()) return true
+        }
+        if (end < text.length) {
+            val next = text[end]
+            if ((next == '@' || next == '/' || next == '.' || next == '_') &&
+                end + 1 < text.length && text[end + 1].isLetterOrDigit()) return true
+        }
+        return false
+    }
+
+    private fun levenshtein(a: String, b: String): Int {
+        if (a == b) return 0
+        if (a.isEmpty()) return b.length
+        if (b.isEmpty()) return a.length
+        val prev = IntArray(b.length + 1) { it }
+        val curr = IntArray(b.length + 1)
+        for (i in 1..a.length) {
+            curr[0] = i
+            val ca = a[i - 1]
+            for (j in 1..b.length) {
+                val cost = if (ca == b[j - 1]) 0 else 1
+                curr[j] = minOf(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+            }
+            System.arraycopy(curr, 0, prev, 0, prev.size)
+        }
+        return prev[b.length]
+    }
+
     private fun match(i: Int, words: List<Word>, text: String,
                       glued: Map<String, Spelling>, gluedFold: Map<String, Spelling>,
                       phrases: Map<List<String>, Spelling>, phrasesFold: Map<List<String>, Spelling>): Match? {

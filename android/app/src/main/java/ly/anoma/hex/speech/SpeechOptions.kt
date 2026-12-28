@@ -164,20 +164,48 @@ internal data class SpeechOptions(val style: Style, val spoken: DictationLanguag
     /** These options once the decode chose [heard] among [candidates]: the text is formatted and inserted in it, and it
      * was translated only when it was Spanish (whisper-language-choice.patch transcribes any other). */
     fun writtenIn(heard: DictationLanguage) = copy(spoken = heard, translate = translate && heard == DictationLanguage.Spanish)
-    /** Whisper's prompt and Parakeet's vocabulary. A translated dictation gets only the custom terms, and off
-     * the lab's hints are the terms exactly as they always were. */
-    val recognitionHints get() = if (!learnFixes || translate) vocabulary else hints
+    /** Whisper's prompt, Parakeet's vocabulary, and TinyASR's context phrases. A translated dictation gets only
+     * the custom terms; otherwise eligible word-replacement outputs join the hints (and learned words when on). */
+    val recognitionHints: List<String>
+        get() = when {
+            translate -> vocabulary
+            learnFixes -> hints
+            replacements.isEmpty() -> vocabulary
+            else -> VocabularySpelling.sanitize(vocabulary + replacementHints(replacements))
+        }
 }
 
-/** The recognizers' hints: the custom terms alone unless the lab is on and the dictation isn't translated,
- * then the terms and the learned spellings, deduplicated and capped. */
-internal fun recognitionHints(terms: List<String>, learned: List<DictationFix>, learning: Boolean, translated: Boolean) =
-    if (learning && !translated) DictationFixes.hints(terms, learned) else terms
+/** Short replacement outputs (names and technical terms) eligible as recognizer context hints. */
+internal fun replacementHints(replacements: List<WordReplacement>): List<String> {
+    if (replacements.isEmpty()) return emptyList()
+    val candidates = ArrayList<String>(replacements.size)
+    for (entry in replacements) {
+        val write = entry.write.trim()
+        if (write.isEmpty() || '\n' in write || '\r' in write || '@' in write || "://" in write) continue
+        if (write.length > 32) continue
+        if (write.split(Regex("\\s+")).size > 3) continue
+        candidates += write
+    }
+    return VocabularySpelling.sanitize(candidates)
+}
+
+/** The recognizers' hints: custom terms plus eligible word-replacement outputs (unless translated),
+ * and when the lab is on, the learned spellings too, deduplicated and capped. */
+internal fun recognitionHints(terms: List<String>, learned: List<DictationFix>, learning: Boolean, translated: Boolean,
+                              replacements: List<WordReplacement> = emptyList()): List<String> {
+    if (translated) return terms
+    val base = if (replacements.isEmpty()) terms else VocabularySpelling.sanitize(terms + replacementHints(replacements))
+    return if (learning) DictationFixes.hints(base, learned) else base
+}
 
 /** The spellings formatting forces: the custom terms, and only learned words that carry a capital. A plain
  * learned word ("there") is a hint, never a spelling, so it cannot rewrite another word that sounds the same. */
 internal fun forcedSpellings(terms: List<String>, learned: List<DictationFix>, learning: Boolean, translated: Boolean) =
     if (!learning || translated) terms else terms + DictationFixes.spellings(learned)
+/** Labs › Automatic listens for the language defaults off while a single-language fast lab is on. */
+internal fun defaultListenForLanguage(fastEnglish: Boolean, tinyAsrSpanish: Boolean) =
+    !fastEnglish && !tinyAsrSpanish
+
 internal class SpeechPreferences(private val context: Context) {
     private val prefs = context.getSharedPreferences("speech", Context.MODE_PRIVATE)
     private val fixes by lazy { DictationFixStore(context) }
@@ -211,9 +239,9 @@ internal class SpeechPreferences(private val context: Context) {
     val phoneLanguage: PhoneLanguage
         get() = phoneLanguage(language, Spoken.matching(typing.getString("layout", null)), systemLocales(context))
             .copy(listensAmong = candidates.takeIf { it.size > 1 } ?: emptyList())
-    // Labs › Automatic listens for the language, on by default unless Faster English dictation is on.
+    // Labs › Automatic listens for the language, on by default unless Faster English or Fast Spanish (TinyASR) is on.
     var listenForLanguage: Boolean
-        get() = prefs.getBoolean("listenForLanguage", !fastEnglish)
+        get() = prefs.getBoolean("listenForLanguage", defaultListenForLanguage(fastEnglish, tinyAsrSpanish))
         set(value) { prefs.edit().putBoolean("listenForLanguage", value).apply() }
     /** What Automatic chooses among, whether or not it is the language chosen now: [automaticLanguage] alone with the
      * lab off. */
@@ -313,8 +341,10 @@ internal class SpeechPreferences(private val context: Context) {
         // Formatting forces the spellings in vocabulary. Learned words join it only when they carry a capital,
         // as iOS's spellings do; their other words are recognition hints alone.
         val vocabulary = forcedSpellings(terms, learned, learnFixes, translated)
+        val replacements = if (customVocabulary) wordReplacements else emptyList()
         return SpeechOptions(style, spoken, clean, translated, lowercase, endWithPeriod, formatLists, spokenPunctuation,
-            vocabulary, fastEnglish, tinyAsrSpanish, learned, learnFixes, recognitionHints(terms, learned, learnFixes, translated),
-            if (customVocabulary) wordReplacements else emptyList(), candidates)
+            vocabulary, fastEnglish, tinyAsrSpanish, learned, learnFixes,
+            recognitionHints(terms, learned, learnFixes, translated, replacements),
+            replacements, candidates)
     }
 }

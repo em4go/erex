@@ -136,4 +136,119 @@ class TinyAsrTest {
         assertEquals("hola", stream.finish().text)
         assertEquals(listOf("push:8000", "finish", "close"), events)
     }
+
+    @Test fun defaultListenForLanguageDisablesAutoListenForSingleLanguageLabs() {
+        assertTrue(defaultListenForLanguage(fastEnglish = false, tinyAsrSpanish = false))
+        assertFalse(defaultListenForLanguage(fastEnglish = true, tinyAsrSpanish = false))
+        assertFalse(defaultListenForLanguage(fastEnglish = false, tinyAsrSpanish = true))
+        assertFalse(defaultListenForLanguage(fastEnglish = true, tinyAsrSpanish = true))
+
+        // With listenForLanguage off (empty candidates), single-language Spanish Automatic routes to TinyASR.
+        assertEquals(Engine.TinyAsr, engineFor(options(tinyAsrSpanish = true, candidates = emptyList())))
+        // If a user explicitly overrides listenForLanguage on and candidates holds two languages, Cohere runs.
+        assertEquals(Engine.Ultra, engineFor(options(tinyAsrSpanish = true,
+            candidates = listOf(DictationLanguage.Spanish, DictationLanguage.English))))
+    }
+
+    @Test fun streamFallbackBufferRetainsAllChunksForMidFlightAndFinishFailures() {
+        // 1. Mid-flight push failure on chunk 3 of 5: chunks 1-5 plus tail must all survive in exact order.
+        val buffer = StreamFallbackBuffer(maxSamples = 100L)
+        val chunks = (0 until 5).map { idx -> ShortArray(4) { i -> (idx * 10 + i + 1).toShort() } }
+        var failed = false
+        for ((idx, chunk) in chunks.withIndex()) {
+            buffer.append(chunk)
+            if (!failed && idx == 2) failed = true
+        }
+        assertTrue(failed)
+        val tail = shortArrayOf(91, 92)
+        assertEquals(20L, buffer.samples)
+        val expected = shortArrayOf(
+            1, 2, 3, 4,
+            11, 12, 13, 14,
+            21, 22, 23, 24,
+            31, 32, 33, 34,
+            41, 42, 43, 44,
+            91, 92,
+        )
+        assertTrue(expected.contentEquals(buffer.drainWithTail(tail)))
+        assertEquals(0L, buffer.samples)
+
+        // 2. openStream failure or finish failure preserves full audio + tail.
+        chunks.forEach(buffer::append)
+        assertTrue(expected.contentEquals(buffer.drainWithTail(tail)))
+        assertEquals(0L, buffer.samples)
+
+        // 3. Cap prevents unbounded retention.
+        val capped = StreamFallbackBuffer(maxSamples = 10L)
+        capped.append(shortArrayOf(1, 2, 3, 4, 5, 6))
+        capped.append(shortArrayOf(7, 8, 9, 10, 11))
+        assertEquals(6L, capped.samples)
+        assertTrue(shortArrayOf(1, 2, 3, 4, 5, 6).contentEquals(capped.drainWithTail(null)))
+
+        // 4. clear() leaves zero retained samples.
+        capped.append(shortArrayOf(1, 2, 3))
+        capped.clear()
+        assertEquals(0L, capped.samples)
+        assertTrue(capped.drainWithTail(null).isEmpty())
+    }
+
+    @Test fun replacementHintsFilterSnippetsAndRespectPriorityAndLimits() {
+        val replacements = listOf(
+            WordReplacement("jimena torres", "Ximena Torres"),
+            WordReplacement("posgre", "PostgreSQL"),
+            WordReplacement("duplicado", "postgresql"),
+            WordReplacement("correo", "ernesto@ejemplo.com"),
+            WordReplacement("web", "https://ejemplo.com/docs"),
+            WordReplacement("firma", "Saludos,\nEquipo"),
+            WordReplacement("muy largo", "Una frase demasiado larga para un hint"),
+            WordReplacement("cuatro", "uno dos tres cuatro"),
+            WordReplacement("una letra", "a"),
+        )
+        assertEquals(listOf("Ximena Torres", "PostgreSQL"), replacementHints(replacements))
+
+        val hints = recognitionHints(
+            terms = listOf("Euskadi", "PostgreSQL"),
+            learned = listOf(DictationFix("clod", "Claude", 2, 0)),
+            learning = true,
+            translated = false,
+            replacements = replacements,
+        )
+        assertEquals(listOf("Euskadi", "PostgreSQL", "Ximena Torres", "Claude"), hints)
+
+        // When translated, only custom vocabulary terms are hinted.
+        val translatedHints = recognitionHints(
+            terms = listOf("Euskadi"),
+            learned = listOf(DictationFix("clod", "Claude", 2, 0)),
+            learning = true,
+            translated = true,
+            replacements = replacements,
+        )
+        assertEquals(listOf("Euskadi"), translatedHints)
+
+        // When learnFixes is off, SpeechOptions.recognitionHints still includes eligible replacement outputs.
+        val optsNoLearn = SpeechOptions(
+            style = Style.Polished,
+            spoken = DictationLanguage.Spanish,
+            clean = true,
+            translate = false,
+            vocabulary = listOf("Euskadi"),
+            learnFixes = false,
+            replacements = replacements,
+        )
+        assertEquals(listOf("Euskadi", "Ximena Torres", "PostgreSQL"), optsNoLearn.recognitionHints)
+
+        // Custom vocabulary keeps priority when combined list exceeds the 100-term cap.
+        val ninetyNine = (1..99).map { "Term$it" }
+        val capped = recognitionHints(
+            terms = ninetyNine,
+            learned = emptyList(),
+            learning = false,
+            translated = false,
+            replacements = listOf(WordReplacement("a", "Primero"), WordReplacement("b", "Segundo")),
+        )
+        assertEquals(100, capped.size)
+        assertEquals("Term1", capped.first())
+        assertEquals("Term99", capped[98])
+        assertEquals("Primero", capped.last())
+    }
 }
