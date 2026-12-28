@@ -8,7 +8,7 @@ The Android app adds the Faro NWP ES Spanish next-word model: https://huggingfac
 
 - applicationId: `dev.em4go.erex`
 - app name: Erex
-- launcher mark: Hex's for now
+- launcher mark: Erex's lowercase-e mark (sources in `android/brand/logo/`)
 - build and keyboard setup: [android/README.md](android/README.md)
 
 ## Releases

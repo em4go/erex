@@ -1,6 +1,12 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="32dp" android:height="32dp" android:viewportWidth="64" android:viewportHeight="64">
-    <path android:pathData="M32,4 L57,18.5 L57,45.5 L32,60 L7,45.5 L7,18.5 Z M32,15 L48,24.25 L48,39.75 L32,49 L16,39.75 L16,24.25 Z"
-        android:strokeWidth="4" android:strokeLineJoin="round" android:strokeColor="#ffffff" />
-    <path android:pathData="M32,24 L39.5,28.25 L39.5,36.75 L32,41 L24.5,36.75 L24.5,28.25 Z" android:fillColor="#ffffff" />
+    <!-- Erex e-in-e mark: outer hexagonal e, inner hexagonal e, centre dot. -->
+    <path android:pathData="M55.383,45.5 L32,59 L8.617,45.5 L8.617,18.5 L32,5 L55.383,18.5 L55.383,32 L11.117,32"
+        android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="5"
+        android:strokeLineCap="round" android:strokeLineJoin="round" />
+    <path android:pathData="M44.298,39.1 L32,46.2 L19.702,39.1 L19.702,24.9 L32,17.8 L44.298,24.9 L44.298,32 L21.652,32"
+        android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="3.9"
+        android:strokeLineCap="round" android:strokeLineJoin="round" />
+    <path android:pathData="M34.2,32 A2.2,2.2 0 1,1 29.8,32 A2.2,2.2 0 1,1 34.2,32 Z"
+        android:fillColor="#FFFFFF" />
 </vector>
