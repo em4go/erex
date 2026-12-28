@@ -8,6 +8,7 @@ import android.util.Log
 import ly.anoma.hex.BuildConfig
 import ly.anoma.hex.typing.TypingModel
 import java.io.File
+import java.io.IOException
 import java.time.LocalDate
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
@@ -84,9 +85,15 @@ internal object SpeechModel {
     private var parakeetKind: Engine? = null
     /** Whether libhexenglish.so has been loaded in this process: until then nothing touches [Parakeet]. */
     @Volatile private var englishUsed = false
+    /** Active TinyASR models handle (Labs › Fast Spanish dictation), while it is loaded. */
+    private var tinyAsr = 0L
+    /** Whether libhextinyasr.so has been loaded in this process: until then nothing touches [TinyAsr]. */
+    @Volatile private var tinyAsrUsed = false
     /** Android's available memory below which a Parakeet dictation keeps today's model, when that is the one loaded,
      * rather than load another: loading is what gets the keyboard's process killed. */
     private const val SHORT_OF_MEMORY = 300_000_000L
+    /** TinyASR keeps ~46 MB of INT4 weights in RAM. */
+    private const val TINYASR_SHORT_OF_MEMORY = 150_000_000L
 
     /** Debug builds only: core ratings that stand in for the kernel's, so an emulator (which rates none) can take the
      * pinned branch once. MainActivity sets it from `--es cpu_capacity 300,300,1024,1024` before anything reads them. */
@@ -128,14 +135,20 @@ internal object SpeechModel {
 
     @Synchronized fun prepare(app: Context, engine: Engine): Boolean {
         val before = opened
-        if (engine == Engine.Standard) { load(app); ensurePool() }
-        else {
-            val unavailable = openParakeet(app, engine)
-            // Faster English's existing fallback can preload Whisper; Cohere never falls back.
-            if (unavailable != null && engine == Engine.English) { load(app); ensurePool() }
-            // Cohere initializes its scheduler, KV cache and persistent threadpool lazily on the first decode;
-            // do a short discardable warm-up now, while the person is still speaking.
-            if (engine == Engine.Ultra && unavailable == null && opened != before) warmUpUltra()
+        when (engine) {
+            Engine.Standard -> { load(app); ensurePool() }
+            Engine.TinyAsr -> {
+                val unavailable = openTinyAsr(app)
+                if (unavailable != null) { load(app); ensurePool() }
+            }
+            else -> {
+                val unavailable = openParakeet(app, engine)
+                // Faster English's existing fallback can preload Whisper; Cohere never falls back.
+                if (unavailable != null && engine == Engine.English) { load(app); ensurePool() }
+                // Cohere initializes its scheduler, KV cache and persistent threadpool lazily on the first decode;
+                // do a short discardable warm-up now, while the person is still speaking.
+                if (engine == Engine.Ultra && unavailable == null && opened != before) warmUpUltra()
+            }
         }
         keep()
         return opened != before
@@ -170,18 +183,22 @@ internal object SpeechModel {
         val before = opened
         decodeAt = 0L; decodeCpu = -1L; whisperRan = false
         val requested = engineFor(options)
-        // Faster English's fallback keeps later segments on Whisper after it already failed once; Cohere never does.
-        val engine = if (requested == Engine.English && job == quickFailedJob) Engine.Standard else requested
+        // Faster English and TinyASR fall back to Whisper on failure; later segments skip retrying the failed engine.
+        val engine = if ((requested == Engine.English || requested == Engine.TinyAsr) && job == quickFailedJob)
+            Engine.Standard else requested
         val decoded = transcribe(engine, pcm, count, { abandoned == job },
             english = { audio, n ->
-                openParakeet(app, engine) ?: if (engine == Engine.Ultra)
-                    decodeUltra(audio, n, options.spoken, options.recognitionHints,
+                when (engine) {
+                    Engine.TinyAsr -> openTinyAsr(app) ?: decodeTinyAsr(audio, n, options.recognitionHints, options.spoken.code, job)
+                    Engine.Ultra -> openParakeet(app, engine) ?: decodeUltra(audio, n, options.spoken, options.recognitionHints,
                         options.spoken.code.takeIf { options.candidates.size <= 1 }, job)
-                else decodeEnglish(app, audio, n, options.recognitionHints, job)
+                    else -> openParakeet(app, engine) ?: decodeEnglish(app, audio, n, options.recognitionHints, job)
+                }
             },
             standard = { audio, n -> decodeStandard(app, audio, n, options.languages.joinToString(",") { it.code }, options.translate,
                 whisperPrompt(options.recognitionHints), job) })
         if (requested == Engine.English && decoded.ran != RanOn.Faster) quickFailedJob = job
+        if (requested == Engine.TinyAsr && decoded.ran != RanOn.TinyAsr) quickFailedJob = job
         val ended = System.nanoTime()
         val started = if (decodeAt != 0L) decodeAt else ended
         val processor = cpuMs().let { if (it < 0 || decodeCpu < 0) -1L else it - decodeCpu }
@@ -329,18 +346,18 @@ internal object SpeechModel {
 
     /** Ends [job]'s decode at whisper.cpp's next check (after an encoder pass or a token). Not under the lock,
      * which that decode holds. */
-    fun abort(job: Long) { abandoned = job; Whisper.abort(job); if (englishUsed) Parakeet.abort(job) }
+    fun abort(job: Long) { abandoned = job; Whisper.abort(job); if (englishUsed) Parakeet.abort(job); if (tinyAsrUsed) TinyAsr.abort(job) }
 
     /** Frees the model off the caller's thread (it may wait for a dictation in progress). */
     fun releaseSoon() { timer.execute(::release) }
 
-    @Synchronized private fun release() { pending?.cancel(false); pending = null; unload(); freeParakeet() }
+    @Synchronized private fun release() { pending?.cancel(false); pending = null; unload(); freeParakeet(); freeTinyAsr() }
 
     /** Returns whether the downloaded model is the one loaded. */
     private fun load(app: Context): Boolean {
         val installed = ModelStore.small.installed(app)?.absolutePath
         if (handle != 0L && loaded == (installed ?: "")) return installed != null
-        unload(); freeParakeet()
+        unload(); freeParakeet(); freeTinyAsr()
         val path = ModelStore.small.verified(app)?.absolutePath
         if (path != null) {
             if (open(app, path)) return true
@@ -374,7 +391,7 @@ internal object SpeechModel {
         val outOfMemory = if (kind == Engine.Ultra) !cohereMemoryOk(app) else shortOfMemory(app, SHORT_OF_MEMORY)
         if (outOfMemory) return EnglishResult.Unavailable(Unready.LowMemory)
         val file = store.verified(app) ?: return EnglishResult.Unavailable(Unready.NoFile)
-        unload(); freeParakeet()
+        unload(); freeParakeet(); freeTinyAsr()
         val pack = if (kind == Engine.Ultra) ultraCpuPack(app) else true
         val loadedSession = try {
             Parakeet.load(file.absolutePath, threads, poolMask, pack)
@@ -392,6 +409,38 @@ internal object SpeechModel {
     }
 
     private fun freeParakeet() { if (parakeet != 0L) Parakeet.free(parakeet); parakeet = 0L; parakeetKind = null }
+
+    /** Opens TinyASR (Labs › Fast Spanish dictation), freeing any other loaded model. */
+    private fun openTinyAsr(app: Context): EnglishResult.Unavailable? {
+        if (tinyAsr != 0L) return null
+        if (ModelStore.tinyAsr.installed(app) == null) return EnglishResult.Unavailable(Unready.NoFile)
+        if (shortOfMemory(app, TINYASR_SHORT_OF_MEMORY)) return EnglishResult.Unavailable(Unready.LowMemory)
+        val gz = ModelStore.tinyAsr.verified(app) ?: return EnglishResult.Unavailable(Unready.NoFile)
+        val (tzf, vad) = try {
+            TinyAsrFiles.unpackGzip(gz, TinyAsrFiles.unpackedModelFile(gz)) to TinyAsrFiles.ensureVadFile(app)
+        } catch (_: IOException) {
+            return EnglishResult.Unavailable(Unready.LoadFailed)
+        }
+        unload(); freeParakeet(); freeTinyAsr()
+        val loadedModels = try {
+            TinyAsr.load(tzf.absolutePath, vad.absolutePath, threads, poolMask)
+        } catch (_: UnsatisfiedLinkError) {
+            return EnglishResult.Unavailable(Unready.LoadFailed)
+        }
+        opened++
+        if (loadedModels == 0L) return EnglishResult.Unavailable(Unready.LoadFailed)
+        tinyAsr = loadedModels
+        tinyAsrUsed = true
+        return null
+    }
+
+    private fun freeTinyAsr() { if (tinyAsr != 0L) TinyAsr.free(tinyAsr); tinyAsr = 0L }
+
+    private fun decodeTinyAsr(pcm: ShortArray, count: Int, vocabulary: List<String>, language: String, job: Long): EnglishResult {
+        decodeStarts()
+        return TinyAsr.decode(tinyAsr, pcm, count, vocabulary.takeIf { it.isNotEmpty() }?.toTypedArray(), language, job)
+            ?.decodeToString()?.trim()?.let(EnglishResult::Text) ?: EnglishResult.Failed
+    }
 
     /** A tiny discardable Cohere decode to build its lazy scheduler/KV/threadpool while the user speaks;
      * output, timings and usage are ignored. */

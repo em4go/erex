@@ -114,4 +114,5 @@ Converted to 16 kHz mono PCM16 WAV by android/benchmark/es/make-corpus.py. Diagn
 C++ neural inference reader (nwp_model): OpenSwipe (https://github.com/itsdestin/openswipe), MIT.
 
 Faro NWP ES Spanish next-word model, ODC-BY 1.0. See faro-nwp-es-license.txt and faro-nwp-es-notice.txt.
+Fast Spanish dictation (Labs): tinyasr (https://github.com/dkaraush/tinyasr) and TinyASR en-es-it-pt / Silero VAD models (https://huggingface.co/TelegramMessenger/TinyASR), GPL-3.0. See tinyasr-gpl-3.0.txt.
 Erex is an unofficial fork of Hex. Not affiliated with Anomaly or the official Hex app.

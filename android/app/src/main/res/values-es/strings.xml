@@ -158,6 +158,8 @@
     <string name="fast_english_no_connection">Sin conexión</string>
     <string name="fast_english_no_space">No hay espacio suficiente</string>
     <string name="fast_english_in_use">El inglés usa el dictado más rápido (Labs).</string>
+    <string name="tiny_asr_spanish">Dictado rápido en español (TinyASR)</string>
+    <string name="tiny_asr_spanish_detail">Usa el modelo ligero TinyASR de Telegram tras una descarga única de %1$d MB, con soporte de vocabulario personalizado. La traducción y la escucha automática multilingüe siguen con los modelos estándar.</string>
     <string name="parakeet_ultra">Cohere Nano (Q8)</string>
     <string name="parakeet_ultra_detail">Modelo de voz multilingüe (Cohere Transcribe 2 Nano Q8_0) tras una descarga única de %1$d MB. Cubre inglés, español, alemán, francés, italiano, neerlandés, portugués y polaco; los demás idiomas y la traducción siguen con Whisper.</string>
     <string name="parakeet_ultra_in_use">Los idiomas compatibles usan Cohere Nano (Labs).</string>

@@ -212,3 +212,12 @@ target_link_libraries(hexnwp PRIVATE android log)
 target_link_options(hexnwp PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
 add_custom_command(TARGET hexnwp POST_BUILD VERBATIM
     COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DLIB=$<TARGET_FILE:hexnwp> -P ${CMAKE_CURRENT_LIST_DIR}/check-imports.cmake)
+
+# Fast Spanish dictation (Labs): Telegram's TinyASR INT4 Zipformer via libtinyasr.a (runtime ARM64 SIMD dispatch).
+add_library(hextinyasr SHARED hextinyasr.cpp)
+target_compile_features(hextinyasr PRIVATE cxx_std_17)
+target_include_directories(hextinyasr PRIVATE "${TINYASR_PREBUILT_DIR}/include")
+target_link_libraries(hextinyasr PRIVATE "${TINYASR_PREBUILT_DIR}/${ANDROID_ABI}/libtinyasr.a" android log m)
+target_link_options(hextinyasr PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
+add_custom_command(TARGET hextinyasr POST_BUILD VERBATIM
+    COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DLIB=$<TARGET_FILE:hextinyasr> -P ${CMAKE_CURRENT_LIST_DIR}/check-imports.cmake)

@@ -1,0 +1,78 @@
+package ly.anoma.hex.speech
+
+import android.content.Context
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.zip.GZIPInputStream
+
+/** Labs › Fast Spanish dictation (TinyASR): Telegram's INT4 Zipformer model through libhextinyasr.so,
+ * which detects i8mm/dotprod/NEON at runtime and is loaded only when that lab is on and downloaded. */
+internal object TinyAsr {
+    init { System.loadLibrary("hextinyasr") }
+
+    /** Loads an uncompressed `.tzf` model and Silero VAD `.onnx` from disk, returning a handle or 0 on failure. */
+    external fun load(modelFile: String, vadFile: String, threads: Int, fastCores: Long): Long
+    external fun free(handle: Long)
+    /** UTF-8 transcript for 16 kHz mono PCM, or null when it failed or [abort] stopped it. */
+    external fun decode(handle: Long, pcm: ShortArray, count: Int, vocabulary: Array<String>?,
+                        language: String, job: Long): ByteArray?
+    external fun abort(job: Long)
+}
+
+/** Pure file helpers for TinyASR, kept separate from [TinyAsr] so unit tests and Settings Delete don't load the .so. */
+internal object TinyAsrFiles {
+    private const val VAD_ASSET = "tinyasr/silero_vad.onnx"
+    private const val VAD_FILE = "tinyasr-silero-vad.onnx"
+
+    fun unpackedModelFile(gzFile: File): File = File(gzFile.parentFile, gzFile.name.removeSuffix(".gz"))
+
+    /** Atomically unpacks [source] (.gz) to [target], reusing [target] when it is already up to date. */
+    fun unpackGzip(source: File, target: File): File {
+        if (target.isFile && target.length() > 0 && target.lastModified() >= source.lastModified()) return target
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        try {
+            GZIPInputStream(source.inputStream().buffered()).use { input ->
+                FileOutputStream(tmp).use { output ->
+                    input.copyTo(output, bufferSize = 64 * 1024)
+                    output.fd.sync()
+                }
+            }
+            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            return target
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
+    }
+
+    /** Unpacks the bundled Silero VAD asset once into noBackupFilesDir. */
+    fun ensureVadFile(context: Context): File {
+        val target = File(context.noBackupFilesDir, VAD_FILE)
+        if (target.isFile && target.length() > 0) return target
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        try {
+            context.assets.open(VAD_ASSET).use { input ->
+                FileOutputStream(tmp).use { output ->
+                    input.copyTo(output, bufferSize = 64 * 1024)
+                    output.fd.sync()
+                }
+            }
+            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            return target
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
+    }
+
+    /** Removes the unpacked `.tzf` copy and any leftover `.tmp` file beside [ModelStore.tinyAsr]. */
+    fun deleteUnpacked(context: Context) {
+        val unpacked = unpackedModelFile(File(context.noBackupFilesDir, ModelStore.tinyAsr.fileName))
+        unpacked.delete()
+        File(unpacked.parentFile, "${unpacked.name}.tmp").delete()
+    }
+}

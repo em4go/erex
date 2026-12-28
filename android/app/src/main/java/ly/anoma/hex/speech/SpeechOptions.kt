@@ -145,6 +145,8 @@ internal data class SpeechOptions(val style: Style, val spoken: DictationLanguag
                                    /** Custom terms plus any learned fixed word with a capital: formatting forces
                                     * exactly these spellings, never the plain learned words. */
                                    val vocabulary: List<String> = emptyList(), val fastEnglish: Boolean = false,
+                                   /** Labs › Fast Spanish dictation (TinyASR), off by default. */
+                                   val tinyAsrSpanish: Boolean = false,
                                    /** Labs › Learn from my fixes' active fixes, applied to the raw transcript. */
                                    val fixes: List<DictationFix> = emptyList(),
                                    /** Whether the lab was on when the dictation started; its tracking is keyboard-only. */
@@ -262,6 +264,10 @@ internal class SpeechPreferences(private val context: Context) {
     var fastEnglish: Boolean
         get() = prefs.getBoolean("fastEnglish", false)
         set(value) { prefs.edit().putBoolean("fastEnglish", value).apply() }
+    // Labs › Fast Spanish dictation (TinyASR), off by default: single-language Spanish dictations use TinyASR once downloaded.
+    var tinyAsrSpanish: Boolean
+        get() = prefs.getBoolean("tinyAsrSpanish", false)
+        set(value) { prefs.edit().putBoolean("tinyAsrSpanish", value).apply() }
     // Faster English dictation turned off by hand (its switch or Delete download): Labs › Pick the English model for this
     // phone never turns it on again. Kept when that lab goes off.
     var fastEnglishOffByHand: Boolean
@@ -308,7 +314,7 @@ internal class SpeechPreferences(private val context: Context) {
         // as iOS's spellings do; their other words are recognition hints alone.
         val vocabulary = forcedSpellings(terms, learned, learnFixes, translated)
         return SpeechOptions(style, spoken, clean, translated, lowercase, endWithPeriod, formatLists, spokenPunctuation,
-            vocabulary, fastEnglish, learned, learnFixes, recognitionHints(terms, learned, learnFixes, translated),
+            vocabulary, fastEnglish, tinyAsrSpanish, learned, learnFixes, recognitionHints(terms, learned, learnFixes, translated),
             if (customVocabulary) wordReplacements else emptyList(), candidates)
     }
 }

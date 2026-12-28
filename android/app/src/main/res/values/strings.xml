@@ -176,6 +176,8 @@
     <string name="fast_english_no_space">Not enough storage</string>
     <!-- Dictation › Speech model, while Faster English dictation is on and downloaded. -->
     <string name="fast_english_in_use">English uses faster dictation (Labs).</string>
+    <string name="tiny_asr_spanish">Fast Spanish dictation (TinyASR)</string>
+    <string name="tiny_asr_spanish_detail">Uses Telegram’s lightweight TinyASR model after a one-time %1$d MB download, with custom vocabulary support. Translation and automatic multi-language keep using the standard models.</string>
     <string name="parakeet_ultra">Cohere Nano (Q8)</string>
     <string name="parakeet_ultra_detail">Multilingual speech model (Cohere Transcribe 2 Nano Q8_0) after a one-time %1$d MB download. Covers English, Spanish, German, French, Italian, Dutch, Portuguese and Polish; other languages and translation stay on Whisper.</string>
     <string name="parakeet_ultra_in_use">Supported languages use Cohere Nano (Labs).</string>

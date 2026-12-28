@@ -224,6 +224,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val signature = remember(revision) { speech.signature }
     val signatureSameLine = remember(revision) { speech.signatureSameLine }
     val fastEnglish = remember(revision) { speech.fastEnglish }
+    val tinyAsrSpanish = remember(revision) { speech.tinyAsrSpanish }
     val pickModel = remember(revision) { speech.pickModel }
     // Labs › Pick the English model for this phone chose faster English dictation, and nobody turned it off since.
     val chosenForPhone = remember(revision) { pickModel && !speech.fastEnglishOffByHand && ModelChoiceStore(context).state.decided }
@@ -235,6 +236,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val storedFixes = remember(revision) { fixStore.hasRecords() }
     var forgetting by remember { mutableStateOf(false) }
     val english = ModelStore.english.state.collectAsState().value
+    val tinyAsrState = ModelStore.tinyAsr.state.collectAsState().value
     var signatureDraft by remember { mutableStateOf(speech.signatureText) }
     val emojiSuggestions = remember(revision) { typing.emojiSuggestions }
     val emojiSearch = remember(revision) { typing.emojiSearch }
@@ -669,6 +671,35 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                             action = {
                                                 ModelStore.english.delete(context); speech.fastEnglish = false
                                                 speech.fastEnglishOffByHand = ModelChoice.offByHandWhenFasterEnglishTurned(false, speech.fastEnglishOffByHand)
+                                            })
+                                    }
+                                }
+                                Rule()
+                                val tinyAsrSize = ModelStore.tinyAsr.megabytes
+                                Toggle(stringResource(R.string.tiny_asr_spanish), stringResource(R.string.tiny_asr_spanish_detail, tinyAsrSize),
+                                    tinyAsrSpanish, noteLines = Int.MAX_VALUE) {
+                                    speech.tinyAsrSpanish = it
+                                    if (!it && tinyAsrState != ModelStore.State.Ready) {
+                                        ModelStore.tinyAsr.delete(context)
+                                        TinyAsrFiles.deleteUnpacked(context)
+                                    }
+                                }
+                                if (tinyAsrSpanish) {
+                                    Rule()
+                                    when (tinyAsrState) {
+                                        ModelStore.State.Available -> Entry(stringResource(R.string.fast_english_download, tinyAsrSize), value = "",
+                                            action = { ModelStore.tinyAsr.download(context) })
+                                        ModelStore.State.WaitingForWifi -> Entry(stringResource(R.string.fast_english_waiting_wifi, tinyAsrSize),
+                                            value = stringResource(R.string.model_use_mobile_data), action = { ModelStore.tinyAsr.useMobileData(context) }, titleLines = 2)
+                                        is ModelStore.State.Loading -> Entry(stringResource(R.string.fast_english_loading, tinyAsrSize, tinyAsrState.percent))
+                                        is ModelStore.State.Retry -> Entry(stringResource(fastEnglishProblem(tinyAsrState.problem)),
+                                            value = stringResource(R.string.model_try_again), action = { ModelStore.tinyAsr.download(context) })
+                                        ModelStore.State.Ready -> Entry(stringResource(R.string.fast_english_ready, tinyAsrSize),
+                                            value = stringResource(R.string.fast_english_delete),
+                                            action = {
+                                                ModelStore.tinyAsr.delete(context)
+                                                TinyAsrFiles.deleteUnpacked(context)
+                                                speech.tinyAsrSpanish = false
                                             })
                                     }
                                 }

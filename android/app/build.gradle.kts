@@ -4,6 +4,7 @@ import java.nio.file.StandardCopyOption
 import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.Properties
+import java.util.zip.GZIPInputStream
 
 plugins {
     id("com.android.application")
@@ -47,6 +48,154 @@ val prepareSpeechModel by tasks.registering {
 
 // Offline Spanish neural next-word prediction model (Faro NWP ES, resolved at build time).
 val nwpAssets = layout.buildDirectory.dir("generated/nwp/assets")
+// TinyASR (Labs › Fast Spanish dictation): Silero VAD bundled in assets; libtinyasr.a cross-compiled from pinned Rust source.
+val tinyAsrVadAssets = layout.buildDirectory.dir("generated/tinyasr-vad/assets")
+val tinyAsrHfRevision = "7a22af6ecb5b28aab96afb92be6b528b079a4d7d"
+val tinyAsrVadSha256 = "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13"
+val prepareTinyAsrVad by tasks.registering {
+    val vadUrl = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/$tinyAsrHfRevision/models/silero_vad.onnx.gz"
+    inputs.property("url", vadUrl)
+    inputs.property("sha256", tinyAsrVadSha256)
+    val destination = tinyAsrVadAssets.map { it.file("tinyasr/silero_vad.onnx") }
+    outputs.file(destination)
+    doLast {
+        val file = destination.get().asFile
+        if (file.isFile && file.length() > 0L) return@doLast
+        file.parentFile.mkdirs()
+        val gzPart = Files.createTempFile(file.parentFile.toPath(), "silero-vad-gz", ".part")
+        val part = Files.createTempFile(file.parentFile.toPath(), "silero-vad", ".part")
+        try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            URI(vadUrl).toURL().openConnection().apply {
+                connectTimeout = 30_000
+                readTimeout = 120_000
+            }.getInputStream().use { stream ->
+                DigestInputStream(stream, digest).use { input ->
+                    Files.newOutputStream(gzPart).use { output -> input.copyTo(output) }
+                }
+            }
+            check(digest.digest().joinToString("") { "%02x".format(it) } == tinyAsrVadSha256) {
+                "TinyASR Silero VAD checksum mismatch"
+            }
+            GZIPInputStream(Files.newInputStream(gzPart)).use { input ->
+                Files.newOutputStream(part).use { output -> input.copyTo(output) }
+            }
+            Files.move(part, file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            Files.deleteIfExists(gzPart)
+            Files.deleteIfExists(part)
+        }
+    }
+}
+
+val tinyAsrCommit = "39021c5372df3d311c9968583c60331e03ab097b"
+val tinyAsrTarballSha256 = "ef943b445296d56b16545c699db7fbb29a9c77e039dbddf58ceacb2fc713c03f"
+val tinyAsrRoot = layout.buildDirectory.dir("generated/tinyasr")
+val tinyAsrPrebuiltDir = tinyAsrRoot.map { it.dir("prebuilt") }
+val prepareTinyAsr by tasks.registering {
+    val tarballUrl = "https://codeload.github.com/dkaraush/tinyasr/tar.gz/$tinyAsrCommit"
+    inputs.property("url", tarballUrl)
+    inputs.property("sha256", tinyAsrTarballSha256)
+    inputs.property("ndkVersion", "27.2.12479018")
+    inputs.property("hostThreadPool", true)
+    val outLib = tinyAsrPrebuiltDir.map { it.file("arm64-v8a/libtinyasr.a") }
+    val outHeader = tinyAsrPrebuiltDir.map { it.file("include/tinyasr.h") }
+    outputs.files(outLib, outHeader)
+    doLast {
+        val rootDir = tinyAsrRoot.get().asFile
+        val srcDir = rootDir.resolve("src")
+        val tarball = rootDir.resolve("tinyasr-$tinyAsrCommit.tar.gz")
+        rootDir.mkdirs()
+
+        fun sha256Of(file: File): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { s ->
+                val buf = ByteArray(8192)
+                while (true) {
+                    val n = s.read(buf)
+                    if (n <= 0) break
+                    digest.update(buf, 0, n)
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        }
+
+        if (!tarball.isFile || sha256Of(tarball) != tinyAsrTarballSha256) {
+            val part = Files.createTempFile(rootDir.toPath(), "tinyasr", ".part")
+            try {
+                val digest = MessageDigest.getInstance("SHA-256")
+                URI(tarballUrl).toURL().openConnection().apply {
+                    connectTimeout = 30_000
+                    readTimeout = 120_000
+                }.getInputStream().use { stream ->
+                    DigestInputStream(stream, digest).use { input ->
+                        Files.newOutputStream(part).use { output -> input.copyTo(output) }
+                    }
+                }
+                check(digest.digest().joinToString("") { "%02x".format(it) } == tinyAsrTarballSha256) {
+                    "TinyASR source tarball checksum mismatch"
+                }
+                Files.move(part, tarball.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                Files.deleteIfExists(part)
+            }
+            srcDir.deleteRecursively()
+        }
+
+        if (!srcDir.resolve("Cargo.toml").isFile) {
+            srcDir.deleteRecursively()
+            srcDir.mkdirs()
+            val extract = ProcessBuilder("tar", "-xzf", tarball.absolutePath, "--strip-components=1", "-C", srcDir.absolutePath)
+                .redirectErrorStream(true).start()
+            val extractOut = extract.inputStream.bufferedReader().readText()
+            check(extract.waitFor() == 0) { "Failed to extract TinyASR tarball: $extractOut" }
+        }
+        // Keep Cargo from treating the repo's root Cargo.toml as a parent workspace.
+        val cargoToml = srcDir.resolve("Cargo.toml")
+        val cargoText = cargoToml.readText()
+        if (!cargoText.contains("[workspace]")) {
+            cargoToml.writeText("$cargoText\n[workspace]\n")
+        }
+        // Remove Rust thread spawning so libtinyasr.a does not pull in std::sys::thread::unix::set_name -> prctl@LIBC;
+        // hextinyasr.cpp supplies its own C++ thread pool via tinyasr_set_parallel_for.
+        val parRs = srcDir.resolve("src/par.rs")
+        val parText = parRs.readText()
+        val spawnNeedle = """std::thread::Builder::new().name("tinyasr".into()).spawn(move || worker(&sh))"""
+        val spawnReplacement = """Err::<std::thread::JoinHandle<()>, _>(std::io::Error::other("host pool only"))"""
+        when {
+            parText.contains(spawnNeedle) -> parRs.writeText(parText.replace(spawnNeedle, spawnReplacement))
+            parText.contains(spawnReplacement) -> Unit
+            else -> error("Failed to patch src/par.rs: thread spawn pattern not found")
+        }
+
+        val ndkBin = android.ndkDirectory.resolve("toolchains/llvm/prebuilt")
+            .listFiles().orEmpty().first { it.isDirectory }.resolve("bin")
+        val clang = ndkBin.resolve("aarch64-linux-android31-clang").absolutePath
+        val ar = ndkBin.resolve("llvm-ar").absolutePath
+        val cargoHome = System.getenv("CARGO_HOME")?.let(::File) ?: File(System.getProperty("user.home"), ".cargo")
+        val cargoBin = cargoHome.resolve("bin/cargo").takeIf { it.canExecute() }?.absolutePath ?: "cargo"
+
+        val build = ProcessBuilder(cargoBin, "build", "--release", "--target", "aarch64-linux-android", "--features", "c-api")
+            .directory(srcDir)
+            .redirectErrorStream(true)
+            .apply {
+                environment()["CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"] = clang
+                environment()["CC_aarch64_linux_android"] = clang
+                environment()["AR_aarch64_linux_android"] = ar
+                environment()["RUSTFLAGS"] = "-C panic=abort"
+            }.start()
+        val buildOut = build.inputStream.bufferedReader().readText()
+        check(build.waitFor() == 0) { "Failed to build libtinyasr.a:\n$buildOut" }
+
+        val builtLib = srcDir.resolve("target/aarch64-linux-android/release/libtinyasr.a")
+        val builtHeader = srcDir.resolve("include/tinyasr.h")
+        check(builtLib.isFile) { "Missing built libtinyasr.a at $builtLib" }
+        check(builtHeader.isFile) { "Missing tinyasr.h at $builtHeader" }
+
+        outLib.get().asFile.apply { parentFile.mkdirs(); builtLib.copyTo(this, overwrite = true) }
+        outHeader.get().asFile.apply { parentFile.mkdirs(); builtHeader.copyTo(this, overwrite = true) }
+    }
+}
 // The UI strings stay upstream so merges stay clean; the Erex brand is applied to a generated copy.
 val erexRes = layout.buildDirectory.dir("generated/erex/res")
 val prepareErexRes by tasks.registering {
@@ -185,8 +334,12 @@ android {
         buildConfigField("boolean", "DIAGNOSTICS", "false")
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild.cmake {
-            arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
-            targets += listOf("hexspeech", "hexspeech_v82dp", "hexspeech_v82", "hexenglish", "hexenglish_v82dp", "hexenglish_v82", "hexnwp")
+            arguments += listOf(
+                "-DANDROID_STL=c++_static",
+                "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
+                "-DTINYASR_PREBUILT_DIR=${tinyAsrPrebuiltDir.get().asFile.absolutePath}"
+            )
+            targets += listOf("hexspeech", "hexspeech_v82dp", "hexspeech_v82", "hexenglish", "hexenglish_v82dp", "hexenglish_v82", "hexnwp", "hextinyasr")
         }
     }
     externalNativeBuild.cmake {
@@ -240,6 +393,7 @@ android {
     androidResources { noCompress += listOf("bin", "hextm", "valid", "capitals", "spellings", "wav") }
     sourceSets["main"].assets.srcDir(modelAssets)
     sourceSets["main"].assets.srcDir(nwpAssets)
+    sourceSets["main"].assets.srcDir(tinyAsrVadAssets)
     sourceSets["main"].res.setSrcDirs(listOf(erexRes.get().asFile))
     sourceSets["main"].assets.srcDir(soundAssets)
     // The same plain-text Android policy ships in Settings and in the Play listing drafts.
@@ -290,7 +444,9 @@ val verifyTypingModels by tasks.registering {
         }
     }
 }
-tasks.named("preBuild").configure { dependsOn(prepareSpeechModel, prepareSpanishNwpModel, prepareDictationSounds, prepareErexRes, verifyInter, verifyTypingModels) }
+tasks.named("preBuild").configure { dependsOn(prepareSpeechModel, prepareSpanishNwpModel, prepareTinyAsrVad, prepareTinyAsr, prepareDictationSounds, prepareErexRes, verifyInter, verifyTypingModels) }
+tasks.matching { it.name.startsWith("configureCMake") || it.name.startsWith("buildCMake") }
+    .configureEach { dependsOn(prepareTinyAsr) }
 // Every native library the APK ships, Hex's own and AndroidX's prebuilt ones, gets the check Hex's get when they are built
 // (src/main/cpp/check-imports.cmake): no call that starts, replaces or traces a process or loads a shared object, and
 // nothing exported but JNI entry points.
