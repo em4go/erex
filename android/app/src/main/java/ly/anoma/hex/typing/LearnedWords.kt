@@ -2,6 +2,7 @@ package ly.anoma.hex.typing
 
 import android.content.ContentResolver
 import android.content.Context
+import android.provider.BaseColumns
 import android.provider.UserDictionary
 import java.util.Locale
 
@@ -62,10 +63,43 @@ internal class PendingKeep {
 internal object PersonalDictionary {
     private const val FREQUENCY = 250
 
-    /** Adds [word] for [language]'s locale; whether Android took it. */
-    fun add(context: Context, word: String, language: String): Boolean = try {
-        UserDictionary.Words.addWord(context, word, FREQUENCY, null, Locale.forLanguageTag(language))
+    /** One entry in Android's personal dictionary, with the row id needed for individual removal. */
+    data class Entry(val id: Long, val word: String, val shortcut: String?, val locale: String?)
+
+    /** Adds [word] for [language]'s locale, optionally expanding [shortcut]; whether Android took it. */
+    fun add(context: Context, word: String, language: String, shortcut: String? = null): Boolean = try {
+        UserDictionary.Words.addWord(context, word, FREQUENCY, shortcut, Locale.forLanguageTag(language))
         true
+    } catch (_: RuntimeException) { false }
+
+    /** All entries Android's personal dictionary returns to this app, sorted by word. Call off the main
+     * thread. Failures and a provider that answers nothing read as an empty list. */
+    fun entries(resolver: ContentResolver): List<Entry> {
+        val out = ArrayList<Entry>()
+        try {
+            resolver.query(
+                UserDictionary.Words.CONTENT_URI,
+                arrayOf(BaseColumns._ID, UserDictionary.Words.WORD, UserDictionary.Words.SHORTCUT, UserDictionary.Words.LOCALE),
+                null, null, null,
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val word = cursor.getString(1)?.trim().orEmpty()
+                    if (word.isEmpty()) continue
+                    val shortcut = cursor.getString(2)?.trim()?.takeIf { it.isNotEmpty() }
+                    val locale = cursor.getString(3)?.trim()?.takeIf { it.isNotEmpty() }
+                    out.add(Entry(cursor.getLong(0), word, shortcut, locale))
+                }
+            }
+        } catch (_: RuntimeException) {
+            out.clear()
+        }
+        out.sortWith(compareBy({ it.word.lowercase(Locale.ROOT) }, { it.id }))
+        return out
+    }
+
+    /** Removes one entry by row id; whether a row was deleted. */
+    fun remove(resolver: ContentResolver, id: Long): Boolean = try {
+        resolver.delete(UserDictionary.Words.CONTENT_URI, "${BaseColumns._ID}=?", arrayOf(id.toString())) > 0
     } catch (_: RuntimeException) { false }
 
     /** Removes the entry [add] made for [word] and [language]. */

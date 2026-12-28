@@ -9,6 +9,7 @@ import org.junit.Test
  * personal dictionary, written by Labs › Keyboard › Learn new words) can be swiped. */
 class PersonalSwipeTest {
     private val esModel by lazy { TypingModel.file(File("src/main/assets/typing/es.hextm"), "es") }
+    private val enModel by lazy { TypingModel.file(File("src/main/assets/typing/en.hextm"), "en") }
 
     private fun swipeGrid(language: String): KeyGrid {
         val rows = ly.anoma.hex.keyboard.KeyboardLetters.rows(language)
@@ -104,6 +105,20 @@ class PersonalSwipeTest {
         repeat(5) { learned.record("es", "los", "subagentes") }
         reader.prepare(false, null, null, learned)
         assertEquals("subagentes", reader.read("subagentes", grid).first())
+    }
+
+    @Test fun bilingualSwipeFindsEnglishWordsLearnedInEnglishContext() {
+        val grid = swipeGrid("es")
+        val learned = PersonalLanguageModel { 100L * 86_400_000L }.apply {
+            repeat(5) { record("en", "the", "Zorbex", sentenceStart = false) }
+        }
+        val reader = SpatialDecoder(esModel).swipe.apply {
+            prepare(false, secondaryDecoder = SpatialDecoder(enModel), personalLanguage = learned)
+        }
+        val (xs, ys, ts) = swipe("zorbex", grid)
+        val reading = reader.decode(xs, ys, ts, xs.size, grid, "the", 8)
+        val ranked = reader.ranked(reading.candidates, listOf("the"))
+        assertTrue("Expected Zorbex in $ranked", ranked.any { it.equals("Zorbex", ignoreCase = true) })
     }
 
     @Test fun withoutYourWordsTheSameSwipeDoesNotReadIt() {

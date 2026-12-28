@@ -38,7 +38,7 @@ internal object ErexBackup {
     )
 
     /** Data files under filesDir carried verbatim, plus the usage examples directory. */
-    private val FILES = listOf("imported-words.txt", "usage/summary.bin")
+    private val FILES = listOf("imported-words.txt", "usage/summary.bin", "personal-language.bin")
     private const val EXAMPLES_DIR = "usage/examples"
     private val SAFE_NAME = Regex("[A-Za-z0-9._-]+")
 

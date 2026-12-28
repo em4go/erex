@@ -6,6 +6,7 @@ import java.security.MessageDigest
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.pow
 import ly.anoma.hex.keyboard.CursorSpeed
 import ly.anoma.hex.keyboard.CustomHeight
 import ly.anoma.hex.keyboard.HardwareShortcut
@@ -18,7 +19,7 @@ import ly.anoma.hex.keyboard.KeyColor
 import ly.anoma.hex.keyboard.HoldSpace
 import ly.anoma.hex.speech.Spoken
 
-internal class TypingPreferences(private val prefs: SharedPreferences) {
+internal class TypingPreferences(private val prefs: SharedPreferences, private val clock: () -> Long = System::currentTimeMillis) {
     constructor(context: Context) : this(context.getSharedPreferences("typing", Context.MODE_PRIVATE))
     var layout: Spoken?
         get() = Spoken.matching(prefs.getString("layout", null))
@@ -477,7 +478,44 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         prefs.edit().putInt(key, next).apply()
         if (next >= 2) loadedBlockedKeys().add(key)
     }
+
+    // A decayed, context-sensitive rejection ledger. Values are hashed (never plain text), stored as
+    // "count;day" strings so they do not collide with the older hashed-pair Int counts above.
+    private fun rejectionKey(language: String, previous: String?, original: String, replacement: String): String {
+        val bytes = (language + "\u0000" + previous.orEmpty().lowercase(Locale.ROOT) + "\u0000" +
+            original.lowercase(Locale.ROOT).replace('\u2019', '\'') + "\u0000" +
+            replacement.lowercase(Locale.ROOT).replace('\u2019', '\'')).toByteArray()
+        return REJECTION_PREFIX + Base64.getEncoder().encodeToString(sha256.get()!!.digest(bytes))
+    }
+    fun noteRejection(language: String, previous: String?, original: String, replacement: String) {
+        val key = rejectionKey(language, previous, original, replacement)
+        val nowDay = (clock() / 86_400_000L).coerceAtLeast(0L).toInt()
+        val raw = prefs.getString(key, null)
+        var count = 0.0
+        if (raw != null) {
+            val parts = raw.split(';')
+            val storedCount = parts.getOrNull(0)?.toDoubleOrNull() ?: 0.0
+            val storedDay = parts.getOrNull(1)?.toIntOrNull() ?: nowDay
+            val age = (nowDay - storedDay).coerceAtLeast(0)
+            count = storedCount * 0.5.pow(age / REJECTION_HALF_LIFE_DAYS)
+        }
+        count = (count + 1.0).coerceAtMost(8.0)
+        prefs.edit().putString(key, "$count;$nowDay").apply()
+    }
+    fun rejectionPenalty(language: String, previous: String?, original: String, replacement: String): Double {
+        val raw = prefs.getString(rejectionKey(language, previous, original, replacement), null) ?: return 0.0
+        val parts = raw.split(';')
+        val storedCount = parts.getOrNull(0)?.toDoubleOrNull() ?: return 0.0
+        val storedDay = parts.getOrNull(1)?.toIntOrNull() ?: return 0.0
+        val nowDay = (clock() / 86_400_000L).coerceAtLeast(0L).toInt()
+        val age = (nowDay - storedDay).coerceAtLeast(0)
+        val decayed = storedCount * 0.5.pow(age / REJECTION_HALF_LIFE_DAYS)
+        if (decayed <= 0.01) return 0.0
+        return minOf(2.0, 0.8 * kotlin.math.ln(1.0 + decayed))
+    }
     companion object {
+        private const val REJECTION_PREFIX = "rej:"
+        private const val REJECTION_HALF_LIFE_DAYS = 30.0
         private val sha256 = ThreadLocal.withInitial { MessageDigest.getInstance("SHA-256") }
         const val SUGGEST_SWEAR_WORDS = "suggestSwearWords"
         const val NUMBER_ROW = "numberRow"

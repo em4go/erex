@@ -20,6 +20,14 @@ internal class BlockedWordSet {
         return set.add(clean)
     }
 
+    fun unblock(language: String, word: String): Boolean {
+        val clean = normalize(word) ?: return false
+        val set = perLanguage[language] ?: return false
+        val removed = set.remove(clean)
+        if (set.isEmpty()) perLanguage.remove(language)
+        return removed
+    }
+
     fun snapshot(language: String): Set<String> = perLanguage[language]?.toSet() ?: emptySet()
 
     fun replaceAll(entries: Map<String, Set<String>>) {
@@ -75,6 +83,33 @@ internal object UserBlockedWords {
         if (!set.block(language, word)) return
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         prefs.edit().putStringSet("$KEY_PREFIX$language", set.snapshot(language)).apply()
+    }
+
+    /** Removes [word] from the blocked suggestions for [language]; false when it was not blocked. */
+    fun unblock(context: Context, language: String, word: String): Boolean {
+        load(context)
+        if (!set.unblock(language, word)) return false
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val rest = set.snapshot(language)
+        val editor = prefs.edit()
+        if (rest.isEmpty()) editor.remove("$KEY_PREFIX$language") else editor.putStringSet("$KEY_PREFIX$language", rest)
+        editor.apply()
+        return true
+    }
+
+    fun blockedWords(language: String): Set<String> = set.snapshot(language)
+
+    /** Every blocked suggestion as (language, word), sorted for a settings list. */
+    fun entries(context: Context): List<Pair<String, String>> {
+        val out = ArrayList<Pair<String, String>>()
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        for ((key, value) in prefs.all) {
+            if (!key.startsWith(KEY_PREFIX) || value !is Set<*>) continue
+            val language = key.removePrefix(KEY_PREFIX)
+            for (word in value) if (word is String) out.add(language to word)
+        }
+        out.sortWith(compareBy<Pair<String, String>> { it.second }.thenBy { it.first })
+        return out
     }
 
     fun clear(context: Context) {
