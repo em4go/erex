@@ -57,6 +57,7 @@ internal object UsageSettings {
         "custom hardware shortcut" to { p -> p.hardwareShortcut != ly.anoma.hex.keyboard.HardwareShortcut.CtrlSpace },
         "clipboard keys" to { p -> p.clipboardKeys },
         "silent keys" to { p -> p.silentKeys },
+        "split keyboard when unfolded" to { p -> p.splitUnfolded },
     )
 
     fun mask(preferences: TypingPreferences): Long {

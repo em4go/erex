@@ -208,6 +208,8 @@
     <string name="listen_for_language_detail">Dicta en el idioma que hablas, entre los idiomas de tu teclado y de tu teléfono.</string>
     <string name="learn_fixes">Aprender de mis correcciones</string>
     <string name="learn_fixes_detail">Aprende de las palabras que corriges justo después de dictar. Se queda en este teléfono; solo se guardan pares de palabras, recuentos y cuándo hiciste cada corrección por última vez.</string>
+    <string name="field_words">Palabras en el campo</string>
+    <string name="field_words_detail">Los nombres y términos que ya están en el campo de texto, como Ghidra o Y700, ayudan a Hex a escribirlos en ese dictado. Se leen al empezar y luego se olvidan; nunca en campos de contraseña.</string>
     <string name="learn_fixes_count">Corregida %1$d veces</string>
     <string name="learn_fixes_empty">Aún no ha aprendido nada. Corrige la misma palabra dos veces y Hex la recordará.</string>
     <string name="learn_fixes_delete">Eliminar lo que Hex aprendió</string>
@@ -393,6 +395,8 @@
     <string name="voice_bar_first_detail">Con Barra de voz en el menú de Hex activada, el teclado se abre como la pequeña barra de dictado. Mostrar teclado devuelve las teclas hasta que se cierre el teclado. Los campos de contraseña siempre muestran sus teclas.</string>
     <string name="hex_key_left">Tecla Hex a la izquierda</string>
     <string name="hex_key_left_detail">Mueve al extremo izquierdo de la barra de sugerencias la tecla Hex que mantienes pulsada para hablar</string>
+    <string name="split_unfolded">Teclado dividido al desplegar</string>
+    <string name="split_unfolded_detail">En un plegable desplegado o una tableta, divide las teclas en dos mitades a los lados para escribir con los dos pulgares. Plegado, el teclado vuelve a estar unido</string>
     <string name="volume_in_menu">Volumen en el menú de Hex</string>
     <string name="volume_in_menu_detail">Añade Volumen al menú de Hex, que abre los controles de volumen del teléfono</string>
     <string name="recent_languages_first">Idiomas recientes primero</string>

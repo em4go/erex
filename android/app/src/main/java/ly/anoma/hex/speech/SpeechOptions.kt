@@ -158,21 +158,32 @@ internal data class SpeechOptions(val style: Style, val spoken: DictationLanguag
                                    val replacements: List<WordReplacement> = emptyList(),
                                    /** Labs › Automatic listens for the language's candidates, [spoken] first: empty unless
                                     * Automatic is chosen with the lab on. One candidate decodes as the lab off does. */
-                                   val candidates: List<DictationLanguage> = emptyList()) {
+                                   val candidates: List<DictationLanguage> = emptyList(),
+                                   /** Labs › Dictation › Words in the field: terms read from the field as this dictation
+                                    * started ([FieldWords]), hints for it alone and never forced spellings. */
+                                   val fieldHints: List<String> = emptyList()) {
     /** The languages the standard model may write in, [spoken] first. */
     val languages get() = candidates.ifEmpty { listOf(spoken) }
     /** These options once the decode chose [heard] among [candidates]: the text is formatted and inserted in it, and it
      * was translated only when it was Spanish (whisper-language-choice.patch transcribes any other). */
     fun writtenIn(heard: DictationLanguage) = copy(spoken = heard, translate = translate && heard == DictationLanguage.Spanish)
     /** Whisper's prompt, Parakeet's vocabulary, and TinyASR's context phrases. A translated dictation gets only
-     * the custom terms; otherwise eligible word-replacement outputs join the hints (and learned words when on). */
+     * the custom terms; otherwise eligible word-replacement outputs join the hints (and learned words when on).
+     * Words in the field's terms join after them unless the dictation is translated. */
     val recognitionHints: List<String>
-        get() = when {
-            translate -> vocabulary
-            learnFixes -> hints
-            replacements.isEmpty() -> vocabulary
-            else -> VocabularySpelling.sanitize(vocabulary + replacementHints(replacements))
+        get() {
+            val base = when {
+                translate -> vocabulary
+                learnFixes -> hints
+                replacements.isEmpty() -> vocabulary
+                else -> VocabularySpelling.sanitize(vocabulary + replacementHints(replacements))
+            }
+            if (translate || fieldHints.isEmpty()) return base
+            val seen = base.mapTo(HashSet()) { it.lowercase() }
+            return base + fieldHints.filter { seen.add(it.lowercase()) }
         }
+    /** These options with the terms Words in the field read; a translated dictation hints none of them. */
+    fun withFieldHints(terms: List<String>) = if (translate) this else copy(fieldHints = terms)
 }
 
 /** Short replacement outputs (names and technical terms) eligible as recognizer context hints. */
@@ -333,6 +344,10 @@ internal class SpeechPreferences(private val context: Context) {
     var soundSet: SoundSet
         get() = SoundSet.matching(prefs.getString("soundSet", null))
         set(value) { prefs.edit().putString("soundSet", value.name).apply() }
+    // Labs › Dictation › Words in the field, off by default (FieldWords): only the keyboard reads its field.
+    var fieldWords: Boolean
+        get() = prefs.getBoolean("fieldWords", false)
+        set(value) { prefs.edit().putBoolean("fieldWords", value).apply() }
     fun options(nextEnglish: Boolean?): SpeechOptions {
         val translated = translation && translatable && (nextEnglish ?: true)
         // A translated dictation is English the model wrote: nothing learned applies to it, and it hints nothing.
