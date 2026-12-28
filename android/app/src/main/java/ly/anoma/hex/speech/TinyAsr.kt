@@ -19,7 +19,21 @@ internal object TinyAsr {
     external fun decode(handle: Long, pcm: ShortArray, count: Int, vocabulary: Array<String>?,
                         language: String, job: Long): ByteArray?
     external fun abort(job: Long)
+    /** Opens an incremental `tinyasr_file` stream using the loaded model handle, or 0 on failure. */
+    external fun streamOpen(handle: Long, vocabulary: Array<String>?, language: String): Long
+    /** Feeds 16 kHz mono PCM into an open stream; false on failure or [abort]. */
+    external fun streamPush(stream: Long, pcm: ShortArray, count: Int, job: Long): Boolean
+    /** Flushes remaining audio and returns the full UTF-8 transcript, or null on failure or [abort]. */
+    external fun streamFinish(stream: Long, job: Long): ByteArray?
+    /** Frees an open stream handle; safe to call with 0. */
+    external fun streamClose(stream: Long)
 }
+
+/** TinyASR's EOU head appends ASCII "..." at EOF when speech stops mid-sentence. Strip only that
+ * synthetic suffix so SpokenText applies the user's punctuation style; Unicode '…' from spoken
+ * punctuation ("puntos suspensivos") stays untouched. */
+internal fun stripTrailingTinyAsrEllipsis(text: String): String =
+    if (text.endsWith("...")) text.removeSuffix("...").trimEnd() else text
 
 /** Pure file helpers for TinyASR, kept separate from [TinyAsr] so unit tests and Settings Delete don't load the .so. */
 internal object TinyAsrFiles {

@@ -360,6 +360,93 @@ Java_ly_anoma_hex_speech_TinyAsr_abort(JNIEnv *, jobject, jlong job) {
     if (job != 0) abandoned.store(job);
 }
 
+struct TinyAsrStream {
+    tinyasr_file *file = nullptr;
+    jlong mask = 0;
+    std::string text;
+};
+
+static std::string extract_language(JNIEnv *env, jstring language) {
+    std::string lang = "es";
+    if (!language) return lang;
+    const char *chars = env->GetStringUTFChars(language, nullptr);
+    if (!chars) return {};
+    if (chars[0] != '\0') lang = chars;
+    env->ReleaseStringUTFChars(language, chars);
+    return lang;
+}
+
+static bool extract_context_terms(JNIEnv *env, jobjectArray vocabulary, std::string &contextTerms) {
+    contextTerms.clear();
+    const jsize n_vocab = vocabulary ? env->GetArrayLength(vocabulary) : 0;
+    for (jsize i = 0; i < n_vocab; ++i) {
+        auto term = static_cast<jstring>(env->GetObjectArrayElement(vocabulary, i));
+        if (!term) continue;
+        const char *chars = env->GetStringUTFChars(term, nullptr);
+        if (chars && chars[0] != '\0') {
+            if (!contextTerms.empty()) contextTerms += ", ";
+            contextTerms += chars;
+        }
+        if (chars) env->ReleaseStringUTFChars(term, chars);
+        env->DeleteLocalRef(term);
+        if (env->ExceptionCheck()) return false;
+    }
+    return true;
+}
+
+static jbyteArray to_utf8_bytes(JNIEnv *env, const std::string &text) {
+    // JNI's modified UTF-8 is not standard UTF-8 (notably for supplementary code points).
+    auto result = env->NewByteArray(static_cast<jsize>(text.size()));
+    if (result && !text.empty()) {
+        env->SetByteArrayRegion(result, 0, static_cast<jsize>(text.size()),
+                                reinterpret_cast<const jbyte *>(text.data()));
+    }
+    return result;
+}
+
+// Streams samples[0..count) into tinyasr_file in 0.5 s slices without allocating a full-length float buffer.
+static bool push_shorts_to_file(JNIEnv *env, tinyasr_file *f, jshortArray samples, jint count, jlong job,
+                                std::string &out) {
+    constexpr jint CHUNK = 8000; // 0.5 s at 16 kHz for responsive cancellation and low peak RAM.
+    jshort page[2048];
+    float buf[CHUNK];
+    for (jint off = 0; off < count; off += CHUNK) {
+        if (job != 0 && abandoned.load() == job) return false;
+        const jint chunkLen = std::min(CHUNK, count - off);
+        for (jint i = 0; i < chunkLen; i += 2048) {
+            const jint n = std::min<jint>(2048, chunkLen - i);
+            env->GetShortArrayRegion(samples, off + i, n, page);
+            if (env->ExceptionCheck()) return false;
+            for (jint j = 0; j < n; ++j) buf[i + j] = page[j] / 32768.0f;
+        }
+        tinyasr_file_push(f, buf, static_cast<size_t>(chunkLen));
+        while (const char *json = tinyasr_file_next(f)) {
+            if (job != 0 && abandoned.load() == job) return false;
+            append_words_json(json, out);
+        }
+    }
+    return true;
+}
+
+static bool finish_file(tinyasr_file *f, jlong job, std::string &out) {
+    if (job != 0 && abandoned.load() == job) return false;
+    // Append 300 ms of silence at 16 kHz so Silero VAD + Zipformer cleanly flush short utterances.
+    constexpr size_t TAIL_SILENCE = 4800;
+    float tail[TAIL_SILENCE] = {};
+    tinyasr_file_push(f, tail, TAIL_SILENCE);
+    while (const char *json = tinyasr_file_next(f)) {
+        if (job != 0 && abandoned.load() == job) return false;
+        append_words_json(json, out);
+    }
+    if (job != 0 && abandoned.load() == job) return false;
+    tinyasr_file_finish(f);
+    while (const char *json = tinyasr_file_next(f)) {
+        if (job != 0 && abandoned.load() == job) return false;
+        append_words_json(json, out);
+    }
+    return true;
+}
+
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_ly_anoma_hex_speech_TinyAsr_decode(JNIEnv *env, jobject, jlong handle, jshortArray samples,
                                         jint count, jobjectArray vocabulary, jstring language, jlong job) {
@@ -367,39 +454,11 @@ Java_ly_anoma_hex_speech_TinyAsr_decode(JNIEnv *env, jobject, jlong handle, jsho
         auto m = reinterpret_cast<tinyasr_models *>(handle);
         if (!m || !samples || count < 1 || count > env->GetArrayLength(samples)) return nullptr;
 
-        // Append 300 ms of silence at 16 kHz so Silero VAD + Zipformer cleanly flush short 1-word utterances.
-        constexpr size_t TAIL_SILENCE = 4800;
-        std::vector<float> pcm(static_cast<size_t>(count) + TAIL_SILENCE, 0.0f);
-        jshort page[2048];
-        for (int i = 0; i < count; i += 2048) {
-            const int n = std::min(2048, count - i);
-            env->GetShortArrayRegion(samples, i, n, page);
-            if (env->ExceptionCheck()) return nullptr;
-            for (int j = 0; j < n; ++j) pcm[i + j] = page[j] / 32768.0f;
-        }
-
-        std::string lang = "es";
-        if (language) {
-            const char *chars = env->GetStringUTFChars(language, nullptr);
-            if (!chars) return nullptr;
-            if (chars[0] != '\0') lang = chars;
-            env->ReleaseStringUTFChars(language, chars);
-        }
+        std::string lang = extract_language(env, language);
+        if (lang.empty()) return nullptr;
 
         std::string contextTerms;
-        const jsize n_vocab = vocabulary ? env->GetArrayLength(vocabulary) : 0;
-        for (jsize i = 0; i < n_vocab; ++i) {
-            auto term = static_cast<jstring>(env->GetObjectArrayElement(vocabulary, i));
-            if (!term) continue;
-            const char *chars = env->GetStringUTFChars(term, nullptr);
-            if (chars && chars[0] != '\0') {
-                if (!contextTerms.empty()) contextTerms += ", ";
-                contextTerms += chars;
-            }
-            if (chars) env->ReleaseStringUTFChars(term, chars);
-            env->DeleteLocalRef(term);
-            if (env->ExceptionCheck()) return nullptr;
-        }
+        if (!extract_context_terms(env, vocabulary, contextTerms)) return nullptr;
 
         jlong mask = 0;
         {
@@ -418,31 +477,90 @@ Java_ly_anoma_hex_speech_TinyAsr_decode(JNIEnv *env, jobject, jlong handle, jsho
             if (!contextTerms.empty()) {
                 tinyasr_file_set_context(f.get(), contextTerms.c_str(), nullptr, nullptr, 0.0f);
             }
-
-            constexpr size_t CHUNK = 8000; // 0.5 s at 16 kHz for responsive cancellation.
-            for (size_t off = 0; off < pcm.size(); off += CHUNK) {
-                if (job != 0 && abandoned.load() == job) return nullptr;
-                const size_t len = std::min(CHUNK, pcm.size() - off);
-                tinyasr_file_push(f.get(), pcm.data() + off, len);
-                while (const char *json = tinyasr_file_next(f.get())) {
-                    if (job != 0 && abandoned.load() == job) return nullptr;
-                    append_words_json(json, text);
-                }
-            }
-            if (job != 0 && abandoned.load() == job) return nullptr;
-            tinyasr_file_finish(f.get());
-            while (const char *json = tinyasr_file_next(f.get())) {
-                if (job != 0 && abandoned.load() == job) return nullptr;
-                append_words_json(json, text);
-            }
+            if (!push_shorts_to_file(env, f.get(), samples, count, job, text)) return nullptr;
+            if (!finish_file(f.get(), job, text)) return nullptr;
         }
 
-        // JNI's modified UTF-8 is not standard UTF-8 (notably for supplementary code points).
-        auto result = env->NewByteArray(static_cast<jsize>(text.size()));
-        if (result) env->SetByteArrayRegion(result, 0, static_cast<jsize>(text.size()),
-                                            reinterpret_cast<const jbyte *>(text.data()));
-        return result;
+        return to_utf8_bytes(env, text);
     } catch (...) {
         return nullptr;
     }
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_ly_anoma_hex_speech_TinyAsr_streamOpen(JNIEnv *env, jobject, jlong handle, jobjectArray vocabulary,
+                                            jstring language) {
+    try {
+        auto m = reinterpret_cast<tinyasr_models *>(handle);
+        if (!m) return 0;
+
+        std::string lang = extract_language(env, language);
+        if (lang.empty()) return 0;
+
+        std::string contextTerms;
+        if (!extract_context_terms(env, vocabulary, contextTerms)) return 0;
+
+        jlong mask = 0;
+        {
+            std::lock_guard<std::mutex> hold(models_lock);
+            auto found = models_map.find(m);
+            if (found != models_map.end()) mask = found->second.mask;
+        }
+
+        tinyasr_file *f = nullptr;
+        {
+            AffinityGuard pin(mask);
+            char err[512] = {};
+            f = tinyasr_file_new(m, lang.c_str(), 4, err, sizeof(err));
+            if (f && !contextTerms.empty()) {
+                tinyasr_file_set_context(f, contextTerms.c_str(), nullptr, nullptr, 0.0f);
+            }
+        }
+        if (!f) return 0;
+        auto *stream = new TinyAsrStream{f, mask, {}};
+        return reinterpret_cast<jlong>(stream);
+    } catch (...) {
+        return 0;
+    }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_ly_anoma_hex_speech_TinyAsr_streamPush(JNIEnv *env, jobject, jlong streamHandle, jshortArray samples,
+                                            jint count, jlong job) {
+    try {
+        auto *s = reinterpret_cast<TinyAsrStream *>(streamHandle);
+        if (!s || !s->file || !samples || count < 1 || count > env->GetArrayLength(samples)) return JNI_FALSE;
+        AffinityGuard pin(s->mask);
+        return push_shorts_to_file(env, s->file, samples, count, job, s->text) ? JNI_TRUE : JNI_FALSE;
+    } catch (...) {
+        return JNI_FALSE;
+    }
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_ly_anoma_hex_speech_TinyAsr_streamFinish(JNIEnv *env, jobject, jlong streamHandle, jlong job) {
+    try {
+        auto *s = reinterpret_cast<TinyAsrStream *>(streamHandle);
+        if (!s || !s->file) return nullptr;
+        {
+            AffinityGuard pin(s->mask);
+            if (!finish_file(s->file, job, s->text)) return nullptr;
+        }
+        return to_utf8_bytes(env, s->text);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_ly_anoma_hex_speech_TinyAsr_streamClose(JNIEnv *, jobject, jlong streamHandle) {
+    try {
+        auto *s = reinterpret_cast<TinyAsrStream *>(streamHandle);
+        if (!s) return;
+        if (s->file) {
+            tinyasr_file_free(s->file);
+            s->file = nullptr;
+        }
+        delete s;
+    } catch (...) {}
 }

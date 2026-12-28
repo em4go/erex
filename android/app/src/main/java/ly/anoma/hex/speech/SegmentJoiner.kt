@@ -34,8 +34,20 @@ internal object SegmentJoiner {
 
     /** A chunk ending in a question mark (after closing quotes/brackets) is likely only a clause cut at a
      * pause: the final assembly decodes that seam again as one clip instead of trusting the mark. */
-    fun asksAtSeam(piece: String): Boolean = piece.trimEnd().trimEnd(*CLOSERS).endsWith('?') ||
-        piece.trimEnd().trimEnd(*CLOSERS).endsWith('\uFF1F')
+    fun asksAtSeam(piece: String): Boolean {
+        val trimmed = piece.trimEnd().trimEnd(*CLOSERS)
+        return trimmed.endsWith('?') || trimmed.endsWith('\uFF1F')
+    }
+
+    /** A chunk ending in an ellipsis (`...` or `…`, after closing quotes/brackets) was likely cut mid-thought
+     * at a pause rather than finishing a sentence. */
+    fun trailsAtSeam(piece: String): Boolean {
+        val trimmed = piece.trimEnd().trimEnd(*CLOSERS)
+        return trimmed.endsWith("...") || trimmed.endsWith('\u2026')
+    }
+
+    /** Whether a non-final segment's ending warrants re-decoding it together with the next segment. */
+    fun needsJointRedecode(piece: String): Boolean = asksAtSeam(piece) || trailsAtSeam(piece)
 
     private val CLOSERS = charArrayOf('\'', '"', '\u201D', '\u2019', ')', ']', '}', '\uFF09', '\u3011', '\u300D',
         '\u300F', '\u300B', '\u2014', '\u00BB')
@@ -101,7 +113,7 @@ internal object SegmentJoiner {
     }
 
     private fun keepsCapital(word: String, terms: List<String>, lang: String): Boolean {
-        if (word == "I" || word.startsWith("I'") || word.startsWith("I\u2019")) return true
+        if (lang == "en" && (word == "I" || word.startsWith("I'") || word.startsWith("I\u2019"))) return true
         if (word.count { it.isUpperCase() } >= 2) return true
         val key = fold(word)
         if (namesTerm(key, terms)) return true
@@ -126,21 +138,21 @@ internal object SegmentJoiner {
 
     private val DANGLING_ES = words(
         "a al algo algun alguna algunas algunos ante aunque bajo bien cada casi claro como con contra cual " +
-            "cuales cuando cuanto de del desde donde durante e el ella ellas ellos en entre era eran eres es esa " +
-            "esas ese eso esos esta estaba estaban estamos estas este esto estos estoy fue fueron fui fuimos ha " +
-            "habia habian haber habra hace hacen hacer hacia hago hasta hay he hemos iba iban ir la las le les lo " +
-            "los mas me menos mi mientras mis mucho muy nada ni no nos nosotros nuestra nuestro o os otra otras " +
-            "otro otros para pero poco podemos poder puede pueden puedo pues que quien quienes se segun ser sera " +
-            "si sin sino sobre solamente solo son su sus tal tambien tan tampoco tanto te tener tengo tenemos " +
-            "tiene tienen todavia todo todos tras tu tus un una unas uno unos va vamos van varios ver voy y ya yo " +
-            "sepas sabe saben saber se dice dicen decir digo decimos quiere quieren querer quiero queremos debe " +
-            "deben deber debo debemos pueda puedan podia podian haga hacen hago hacemos hizo hicieron tenia tenian " +
-            "estan estamos estoy estaba estaban estuvieron fueron era eran sera seran seria serian han hemos habia " +
-            "habian hay hubo van vamos voy iba iban ir ve ven vemos vio vieron da dan doy damos dio dieron pone " +
-            "ponen pongo ponemos puso pusieron sale salen salgo viene vienen vengo llega llegan lleva llevan " +
-            "llevo toma toman tomo pasa pasan queda quedan quedo parece parecen piensa piensan pienso siento " +
-            "sientes siente sienten entiendo entiende entienden conozco conoce conocen recuerdo recuerda " +
-            "recuerdan espero espera esperan necesito necesita necesitan")
+            "cuales cuando cuanto da dan damos de debe deben deber debo debemos decir decimos del desde dice " +
+            "dicen digo dio dieron donde doy durante e el ella ellas ellos en entre era eran eres es esa esas " +
+            "ese eso esos esta estaba estaban estamos estan estas este esto estos estoy estuvo estuvieron fue " +
+            "fueron fui fuimos ha habia habian haber habra hace hacen hacemos hacer haciendo hacia hago haga " +
+            "han hasta hay he hemos hizo hicieron hubo iba iban ir la las le les lo los mas me menos mi mientras " +
+            "mis mucho muy nada ni no nos nosotros nuestra nuestro o os otra otras otro otros para pero poco " +
+            "podemos poder podia podian pone ponen pongo ponemos pueda puedan puede pueden puedo pues puso " +
+            "pusieron que queda quedan quedo queremos querer quiere quieren quiero quien quienes sale salen salgo " +
+            "se sabe saben saber sepas segun ser sera seran seria serian si siento sientes siente sienten sin " +
+            "sino sobre solamente solo son su sus tal tambien tan tampoco tanto te tenemos tener tengo tenia " +
+            "tenian tiene tienen todavia todo todos toma toman tomo tras tu tus un una unas uno unos va vamos " +
+            "van varios ve ven vemos vengo veo ver viene vienen vio vieron voy y ya yo " +
+            "parece parecen piensa piensan pienso entiendo entiende entienden conozco conoce conocen recuerdo " +
+            "recuerda recuerdan espero espera esperan necesito necesita necesitan llega llegan lleva llevan " +
+            "llevo pasa pasan")
 
     private val CONTINUES_ES = words("que porque")
 
@@ -151,11 +163,8 @@ internal object SegmentJoiner {
             "which why yeah yes yesterday yet you")
 
     private val OPENERS_ES = words(
-        "ahora ademas además ayer bueno claro cuando donde dónde entonces eso esa ese esos esas esta este estos " +
-            "estas esto el él ella ellas ellos finalmente gracias hoy luego manana mañana mira nosotros nosotras " +
-            "nunca otra otro para pero por primero pues quizas quizás siempre si sí tambien también tampoco tu tú " +
-            "usted ustedes vale vamos yo y o e u aunque mientras como cual cuál quien quién cuando cuándo " +
-            "donde dónde como cómo")
+        "ahora ademas ayer bueno claro entonces finalmente gracias hoy luego manana mira nosotros nosotras " +
+            "nunca pero primero pues quizas siempre tambien tampoco usted ustedes vale vamos yo")
 
     private val PROPER_EN = words(
         "amazon android anthropic apple april arabic august british chinese cloudflare css december dutch elixir " +
@@ -165,13 +174,14 @@ internal object SegmentJoiner {
             "russian rust saturday scala september slack spanish sql sunday swedish swift thai thursday tokyo " +
             "tuesday turkish typescript vercel vietnamese vue wednesday")
 
+    // Single-word proper nouns only: `words()` splits on whitespace, so multi-word names like
+    // "El Salvador" or "Semana Santa" would poison common words ("el", "semana").
     private val PROPER_ES = words(
-        "madrid barcelona valencia sevilla malaga málaga bilbao zaragoza murcia espana españa mexico méxico argentina " +
-            "colombia peru perú chile bolivia ecuador uruguay paraguay venezuela cuba guatemala honduras panama " +
-            "panamá costa rica nicaragua el salvador republica república dominicana puerto rico brasil portugal " +
-            "francia alemania italia reino unido estados unidos europa asia africa áfrica america américa " +
-            "navidad semana santa whatsapp google apple microsoft amazon openai github iphone android internet " +
-            "windows linux macos ipad juan juana maria maría carlos ana luis luisa laura pablo marta diego javier " +
-            "carmen pedro sofia sofía miguel lucia lucía andres andrés raul raúl fernando cristina elena alberto " +
-            "beatriz alvaro álvaro sergio patricia roberto isabel francisco antonio manuel jose josé")
+        "madrid barcelona valencia sevilla malaga bilbao zaragoza murcia espana mexico argentina colombia " +
+            "peru chile bolivia ecuador uruguay paraguay venezuela cuba guatemala honduras panama nicaragua " +
+            "salvador dominicana brasil portugal francia alemania italia europa asia africa america navidad " +
+            "whatsapp google apple microsoft amazon openai github iphone android internet windows linux macos " +
+            "ipad juan juana maria carlos ana luis luisa laura pablo marta diego javier carmen pedro sofia " +
+            "miguel lucia andres raul fernando cristina elena alberto beatriz alvaro sergio patricia roberto " +
+            "isabel francisco antonio manuel jose")
 }

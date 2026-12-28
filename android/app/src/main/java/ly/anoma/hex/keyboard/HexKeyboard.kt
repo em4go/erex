@@ -452,8 +452,7 @@ class HexKeyboard : InputMethodService() {
         if (feedback.rememberEmails) loadOwnProfile()
         if (feedback.learnPhrases) PersonalLanguageStore.getOrLoadAsync(this, words) { main.post { engine.learnPhrasesChanged() } }
         capture = MicCapture(applicationContext, LocalSpeech(applicationContext), DictationPlace.Keyboard, update = ::showStatus, meter = ::showLevel,
-            insert = ::commitSpeech, partial = ::showPartial, completed = ::dictationCompleted,
-            decodeGate = { engine.usageAllowed() })
+            insert = ::commitSpeech, decodeGate = { engine.usageAllowed() })
         Usage.start(this, feedback)
         // The lab off is the keyboard it always was: never touch the system's subtype list for it.
         if (feedback.voiceOnly) VoiceOnly.setEnabled(this, true)
@@ -548,7 +547,7 @@ class HexKeyboard : InputMethodService() {
         if (barKind(subtype) == bar?.collapsed) return
         if (view == null && bar == null) return // Nothing shown yet: onCreateInputView picks the mode.
         // Neither mode inherits a dictation started in the other, except the keys and their collapsed bar.
-        if (!keepDictation) { engine.cancelDictationPreview(); capture.cancel() } else { view?.cancelGestures(); view?.reset() }
+        if (!keepDictation) capture.cancel() else { view?.cancelGestures(); view?.reset() }
         setInputView(inputView())
         if (!isInputViewShown) return
         editorLeft = false
@@ -759,7 +758,6 @@ class HexKeyboard : InputMethodService() {
     }
 
     internal fun nextIme() {
-        engine.cancelDictationPreview()
         capture.cancel()
         if (!switchToNextInputMethod(false)) getSystemService(InputMethodManager::class.java).showInputMethodPicker()
     }
@@ -826,16 +824,7 @@ class HexKeyboard : InputMethodService() {
         if (capture.phase == SpeechPhase.Listening || capture.phase == SpeechPhase.Opening) capture.finish()
     }
     internal fun cancelSpeech() {
-        // Fase 2 step 3: MicCapture reports the cancelled job through [dictationCompleted], which takes
-        // exactly that dictation's preview back out — an earlier dictation's still-pending preview state
-        // (its lost text awaiting insertion) survives cancelling a newer one.
         capture.cancelLatest()
-    }
-
-    /** A dictation ended without text going in (failure, no speech, discarded): its in-field preview, if
-     * any, comes back out. Inserted dictations already consumed their preview state in the engine. */
-    private fun dictationCompleted(job: Long, inserted: Boolean) {
-        if (!inserted) engine.cancelDictationPreview(job)
     }
 
     /** The bar records as it appears, with [beginSpeech]'s guards: a field or microphone that can't dictate
@@ -931,14 +920,6 @@ class HexKeyboard : InputMethodService() {
             openKeyboardSettings()
         }
     }
-    /** Fase 2 step 3: segments decoded so far, as composing text in the field itself — the one place
-     * partial text is shown (never over the strip's waveform or the voice bar: the waveform stays the
-     * clean “it hears you” signal). Only while the field spoken in is still the field open. The composing
-     * preview is replaced whole by the final insertion; cancelling takes it back out. */
-    private fun showPartial(text: String, spokenIn: Int, language: String?, job: Long) {
-        if (!field.takes(spokenIn, currentInputConnection != null, engine.secure)) return
-        engine.dictationPreview(text, language, job)
-    }
     /** The bar's line for [phase] when there is no note. */
     private fun barText(phase: SpeechPhase) = getString(when (phase) {
         SpeechPhase.Opening, SpeechPhase.Listening -> R.string.voice_only_listening
@@ -954,29 +935,26 @@ class HexKeyboard : InputMethodService() {
     }
     /** A dictation's text, for the field it was spoken in ([spokenIn]): typed there even with the keyboard hidden, or
      * dropped when that field is gone. */
-    private fun commitSpeech(text: String, heard: String, options: SpeechOptions, spokenIn: Int, job: Long) {
+    private fun commitSpeech(text: String, heard: String, options: SpeechOptions, spokenIn: Int) {
         if (field.takes(spokenIn, currentInputConnection != null, engine.secure)) {
-            if (!insertSpoken(text, heard, options, job)) {
+            if (!insertSpoken(text, heard, options)) {
                 // The editor refused the commit: keep the dictation (offered here once) instead of
                 // losing it silently, exactly as when its field went away.
-                engine.cancelDictationPreview(job)
                 keep(text, heard, options, field.appOf(spokenIn))
             }
         } else {
-            // Not going into the field it was spoken in: its preview must not linger there as composing text.
-            engine.cancelDictationPreview(job)
             keep(text, heard, options, field.appOf(spokenIn))
         }
         leaveVoiceOnly()
     }
-    private fun insertSpoken(text: String, heard: String, options: SpeechOptions, owner: Long = 0L): Boolean {
+    private fun insertSpoken(text: String, heard: String, options: SpeechOptions): Boolean {
         // Read now, so a toggle or text changed while it transcribed applies to this dictation. Hex's own
         // fields, such as Settings' practice box, never get the signature.
         val own = currentInputEditorInfo?.packageName == packageName
         val signed = if (own) null else Signature.append(text, preferences.signatureText, preferences.signature,
             preferences.signatureSameLine)
         return engine.insertDictation(signed ?: text, if (options.translate) "en" else options.spoken.code, signed != null,
-            heard, options.learnFixes && preferences.learnFixes && !options.translate, owner)
+            heard, options.learnFixes && preferences.learnFixes && !options.translate)
     }
 
     /** A dictation whose field went away, held in memory only for [KEPT_MS], never written to disk, the clipboard or a

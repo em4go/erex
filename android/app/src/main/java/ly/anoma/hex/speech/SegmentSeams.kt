@@ -4,22 +4,25 @@ package ly.anoma.hex.speech
 internal class SegmentPiece(val heard: Heard, val pcm: ShortArray?)
 
 /** Pure window planning for seam re-decoding, ported from desktop Hex's `pause_seams.rs`.
- * A chunk ending in `?` before another chunk is decoded again together with the next chunk (growing
- * while the result still asks), and a failed/empty chunk is decoded again with its neighbours. */
+ * A chunk ending in `?` or an ellipsis (`...`/`…`) before another chunk is decoded again together with
+ * the next chunk (growing while the result still asks/trails), and a failed/empty chunk is decoded again
+ * with its neighbours. */
 internal object SegmentSeams {
     data class Window(val start: Int, val end: Int) // end is exclusive
 
     fun asksAtSeam(text: String) = SegmentJoiner.asksAtSeam(text)
 
+    fun needsJointRedecode(text: String) = SegmentJoiner.needsJointRedecode(text)
+
     fun seamWindows(texts: List<String>): List<Window> {
         val pieces = texts.size
-        val asks = { i: Int -> i + 1 < pieces && asksSeam(texts[i]) }
+        val needs = { i: Int -> i + 1 < pieces && needsJointRedecode(texts[i]) }
         val windows = mutableListOf<Window>()
         var index = 0
         while (index < pieces) {
-            if (!asks(index)) { index++; continue }
+            if (!needs(index)) { index++; continue }
             var last = index + 1
-            while (asks(last)) last++
+            while (needs(last)) last++
             windows += Window(index, minOf(last + 1, pieces))
             index = last + 1
         }
@@ -91,5 +94,4 @@ internal object SegmentSeams {
         return out
     }
 
-    private fun asksSeam(text: String) = asksAtSeam(text)
 }

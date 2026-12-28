@@ -18,10 +18,19 @@ import java.util.concurrent.TimeUnit
  * for the language chose for it among several ([spoken]; null when it chose none). */
 internal class Heard(val text: String?, val note: String? = null, val spoken: DictationLanguage? = null)
 
+/** Incremental audio stream owned by a single dictation on the transcriber thread. */
+internal interface SpeechStream {
+    fun push(pcm: ShortArray, count: Int): Boolean
+    fun finish(): Heard
+    fun close()
+}
+
 internal interface Recognizer {
     /** Loads the model [options] dictate with ahead of a dictation, while it records (on the transcription thread).
      * Returns whether it read a model, false when the one it needs was already loaded. */
     fun prepare(options: SpeechOptions): Boolean = false
+    /** Opens a native incremental stream for engines that manage their own segmentation (TinyASR), or null. */
+    fun openStream(options: SpeechOptions, job: Long): SpeechStream? = null
     /** [job] names this decode, so [abort] can stop it. */
     fun decode(pcm: ShortArray, count: Int, options: SpeechOptions, job: Long = 0): Heard
     /** Stops [job]'s decode, from any thread, if it is running: the person discarded it. */
@@ -50,6 +59,8 @@ internal fun coherePacksWeights(availMem: Long, lowMemory: Boolean) = !lowMemory
 
 internal class LocalSpeech(private val app: Context) : Recognizer {
     override fun prepare(options: SpeechOptions) = SpeechModel.prepare(app, engineFor(options))
+    override fun openStream(options: SpeechOptions, job: Long): SpeechStream? =
+        if (engineFor(options) == Engine.TinyAsr) SpeechModel.openTinyAsrStream(app, options, job) else null
     override fun decode(pcm: ShortArray, count: Int, options: SpeechOptions, job: Long): Heard {
         val decoded = SpeechModel.decode(app, pcm, count, options, job)
         val note = decoded.note ?: (if (decoded.lowMemory && lowMemoryNoteDue()) LOW_MEMORY_NOTE else null)
@@ -87,6 +98,10 @@ internal object SpeechModel {
     @Volatile private var englishUsed = false
     /** Active TinyASR models handle (Labs › Fast Spanish dictation), while it is loaded. */
     private var tinyAsr = 0L
+    /** Number of open incremental TinyASR streams; prevents releasing [tinyAsr] mid-dictation. */
+    private var activeTinyAsrStreams = 0
+    /** Whether a release request arrived while a TinyASR stream was open. */
+    private var releaseDeferred = false
     /** Whether libhextinyasr.so has been loaded in this process: until then nothing touches [TinyAsr]. */
     @Volatile private var tinyAsrUsed = false
     /** Android's available memory below which a Parakeet dictation keeps today's model, when that is the one loaded,
@@ -351,7 +366,13 @@ internal object SpeechModel {
     /** Frees the model off the caller's thread (it may wait for a dictation in progress). */
     fun releaseSoon() { timer.execute(::release) }
 
-    @Synchronized private fun release() { pending?.cancel(false); pending = null; unload(); freeParakeet(); freeTinyAsr() }
+    @Synchronized private fun release() {
+        pending?.cancel(false); pending = null
+        unload(); freeParakeet()
+        if (activeTinyAsrStreams > 0) { releaseDeferred = true; return }
+        releaseDeferred = false
+        freeTinyAsr()
+    }
 
     /** Returns whether the downloaded model is the one loaded. */
     private fun load(app: Context): Boolean {
@@ -434,12 +455,88 @@ internal object SpeechModel {
         return null
     }
 
-    private fun freeTinyAsr() { if (tinyAsr != 0L) TinyAsr.free(tinyAsr); tinyAsr = 0L }
+    private fun freeTinyAsr() {
+        if (activeTinyAsrStreams > 0) { releaseDeferred = true; return }
+        if (tinyAsr != 0L) TinyAsr.free(tinyAsr)
+        tinyAsr = 0L
+    }
 
     private fun decodeTinyAsr(pcm: ShortArray, count: Int, vocabulary: List<String>, language: String, job: Long): EnglishResult {
         decodeStarts()
         return TinyAsr.decode(tinyAsr, pcm, count, vocabulary.takeIf { it.isNotEmpty() }?.toTypedArray(), language, job)
-            ?.decodeToString()?.trim()?.let(EnglishResult::Text) ?: EnglishResult.Failed
+            ?.decodeToString()?.trim()?.let(::stripTrailingTinyAsrEllipsis)?.let(EnglishResult::Text) ?: EnglishResult.Failed
+    }
+
+    /** Opens an incremental `tinyasr_file` stream for a Spanish dictation, keeping [tinyAsr] alive until closed.
+     * Returns null if TinyASR cannot open so [MicCapture] falls back cleanly to Whisper via [decode]. */
+    @Synchronized fun openTinyAsrStream(app: Context, options: SpeechOptions, job: Long): SpeechStream? {
+        if (abandoned == job) return null
+        val before = opened
+        if (openTinyAsr(app) != null || tinyAsr == 0L) return null
+        val loadedOnOpen = opened != before
+        val vocab = options.recognitionHints.takeIf { it.isNotEmpty() }?.toTypedArray()
+        val handle = try {
+            TinyAsr.streamOpen(tinyAsr, vocab, options.spoken.code)
+        } catch (_: UnsatisfiedLinkError) {
+            return null
+        }
+        if (handle == 0L) return null
+        activeTinyAsrStreams++
+        keep()
+        val choice = languageChoice(options.candidates)
+        return object : SpeechStream {
+            private var stream = handle
+            private var firstStartedAt = 0L
+            private var totalDecodeMs = 0L
+            private var totalCpuMs = 0L
+            private var cpuValid = true
+
+            override fun push(pcm: ShortArray, count: Int): Boolean = synchronized(SpeechModel) {
+                if (stream == 0L || abandoned == job) return false
+                val startCpu = cpuMs()
+                val startNs = System.nanoTime()
+                if (firstStartedAt == 0L) firstStartedAt = startNs
+                val ok = TinyAsr.streamPush(stream, pcm, count, job)
+                val endNs = System.nanoTime()
+                val endCpu = cpuMs()
+                totalDecodeMs += (endNs - startNs) / 1_000_000
+                if (startCpu < 0 || endCpu < 0) cpuValid = false else totalCpuMs += endCpu - startCpu
+                keep()
+                ok
+            }
+
+            override fun finish(): Heard = synchronized(SpeechModel) {
+                try {
+                    if (stream == 0L || abandoned == job) return Heard(null)
+                    val startCpu = cpuMs()
+                    val startNs = System.nanoTime()
+                    if (firstStartedAt == 0L) firstStartedAt = startNs
+                    val bytes = TinyAsr.streamFinish(stream, job)
+                    val endNs = System.nanoTime()
+                    val endCpu = cpuMs()
+                    totalDecodeMs += (endNs - startNs) / 1_000_000
+                    if (startCpu < 0 || endCpu < 0) cpuValid = false else totalCpuMs += endCpu - startCpu
+                    spent = Spent(job, firstStartedAt, endNs, if (cpuValid) totalCpuMs else -1L,
+                        null, loadedOnOpen, RanOn.TinyAsr, threads, choice, totalDecodeMs)
+                    keep()
+                    val text = bytes?.decodeToString()?.trim()?.let(::stripTrailingTinyAsrEllipsis)
+                    Heard(text)
+                } finally {
+                    close()
+                }
+            }
+
+            override fun close() = synchronized(SpeechModel) {
+                if (stream == 0L) return
+                TinyAsr.streamClose(stream)
+                stream = 0L
+                activeTinyAsrStreams = (activeTinyAsrStreams - 1).coerceAtLeast(0)
+                if (activeTinyAsrStreams == 0 && releaseDeferred) {
+                    releaseDeferred = false
+                    release()
+                }
+            }
+        }
     }
 
     /** A tiny discardable Cohere decode to build its lazy scheduler/KV/threadpool while the user speaks;

@@ -139,10 +139,6 @@ internal object SpokenText {
     private val abbreviations = setOf("mr", "mrs", "ms", "dr", "st", "jr", "sr", "prof", "vs", "etc", "inc", "ltd", "approx", "e.g", "i.e",
         "sra", "sres", "dra", "drs", "ud", "uds", "pag", "num", "av", "aprox", "ej")
 
-    /** A dictation preview's trailing full stop is provisional while the text is still growing: remove
-     * only a plain sentence-ending period, never `?`, `!`, ellipses or abbreviations like `etc.`/`U.S.`. */
-    fun provisionalPreview(text: String): String = droppingFinalFullStop(text)
-
     /** [line] without the full stop that ends it; an ellipsis, "etc." or "U.S." keeps it. */
     fun droppingFinalFullStop(line: String): String {
         var stop = line.length - 1

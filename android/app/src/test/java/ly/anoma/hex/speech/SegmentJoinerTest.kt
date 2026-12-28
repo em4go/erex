@@ -62,7 +62,7 @@ class SegmentJoinerTest {
         )) assertTrue(join(previous, next), join(previous, next).startsWith(previous))
     }
 
-    @Test fun questionsAtASeamAreFlaggedForJointDecode() {
+    @Test fun questionsAndEllipsesAtASeamAreFlaggedForJointDecode() {
         for (piece in listOf(
             "Can you check whether the backup finished?",
             "make exports faster?",
@@ -70,9 +70,22 @@ class SegmentJoinerTest {
             "好嗎？",
             "is it done? ",
             "¿Qué tal?",
-        )) assertTrue(piece, SegmentJoiner.asksAtSeam(piece))
-        for (piece in listOf("I tried it last night.", "what? no", "send it to", "wow!")) {
+        )) {
+            assertTrue(piece, SegmentJoiner.asksAtSeam(piece))
+            assertTrue(piece, SegmentJoiner.needsJointRedecode(piece))
+        }
+        for (piece in listOf(
+            "mientras yo hablo...",
+            "que me está clavando…",
+            "he said \"wait...\"",
+            "wait… ",
+        )) {
             assertFalse(piece, SegmentJoiner.asksAtSeam(piece))
+            assertTrue(piece, SegmentJoiner.trailsAtSeam(piece))
+            assertTrue(piece, SegmentJoiner.needsJointRedecode(piece))
+        }
+        for (piece in listOf("I tried it last night.", "what? no", "send it to", "wow!")) {
+            assertFalse(piece, SegmentJoiner.needsJointRedecode(piece))
         }
     }
 
@@ -92,6 +105,16 @@ class SegmentJoinerTest {
             join("esto es para ti.", "Que lo sepas.", "es"))
         assertEquals("vamos a la casa de mi madre.",
             join("vamos a la", "Casa de mi madre.", "es"))
+        assertEquals("vamos a el parque",
+            join("vamos a", "El parque", "es"))
+        assertEquals("voy a el parque.",
+            join("voy a.", "El parque.", "es"))
+        assertEquals("es de tu hermano.",
+            join("es de.", "Tu hermano.", "es"))
+        assertEquals("sino que se está haciendo porque el modelo.",
+            join("sino que se está haciendo.", "Porque el modelo.", "es"))
+        assertEquals("quiero saber cuando llegas.",
+            join("quiero saber.", "Cuando llegas.", "es"))
         assertEquals("estoy muy cansado. Pero mañana seguimos.",
             join("estoy muy cansado.", "Pero mañana seguimos.", "es"))
         assertEquals("hablé con México y España.",
@@ -99,7 +122,7 @@ class SegmentJoinerTest {
         assertEquals("escribe a Juan", join("escribe a", "Juan", "es"))
     }
 
-    @Test fun aPreviewAndTheFinalTextRepairTheSameSeam() {
+    @Test fun joinedSegmentsFormatConsistently() {
         val options = SpeechOptions(Style.Polished, DictationLanguage.Spanish, clean = false, translate = false)
         val pieces = listOf(Heard("quiero que sepas."), Heard("que todavía te quiero."))
         val joined = joinedSegments(pieces, options)

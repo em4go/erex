@@ -24,6 +24,17 @@ class SegmentSeamsTest {
         assertTrue(SegmentSeams.windows(listOf("we should probably do", "onboarding audits."), emptyList()).isEmpty())
     }
 
+    @Test fun nonFinalEllipsesProduceSeamWindowsAndFinalEllipsesDoNot() {
+        assertTrue(SegmentSeams.windows(listOf("Wait..."), emptyList()).isEmpty())
+        assertTrue(SegmentSeams.windows(listOf("Espera…"), emptyList()).isEmpty())
+        assertEquals(listOf(SegmentSeams.Window(0, 2)),
+            SegmentSeams.windows(listOf("Mientras yo hablo...", "y sigue la frase."), emptyList()))
+        assertEquals(listOf(SegmentSeams.Window(0, 2)),
+            SegmentSeams.windows(listOf("me está clavando…", "y no tiene sentido."), emptyList()))
+        assertEquals(listOf(SegmentSeams.Window(0, 3)),
+            SegmentSeams.windows(listOf("uno...", "dos…", "tres."), emptyList()))
+    }
+
     @Test fun aGapDecodesAgainWithOnlyItsNeighbours() {
         val words = listOf("One.", "Two.", "", "Four.", "Five.", "Six.")
         assertEquals(listOf(SegmentSeams.Window(1, 4)), SegmentSeams.windows(words, listOf(2)))

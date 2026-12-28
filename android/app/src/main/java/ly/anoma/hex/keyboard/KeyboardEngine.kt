@@ -192,23 +192,6 @@ internal class KeyboardEngine(
     // replaced whole at each letter ([composeToTarget]), from [composingStart] in the field.
     private var composing = false
     private var composingStart = -1
-    // Fase 2 step 3: a dictation's in-field preview is composing text too ([dictationPreview]), replaced whole
-    // by the final commit. [dictationPreviewLost] is ours once something finished it as real text: the final
-    // insertion then adds only what is not already in the field. Anchors are the field context the preview was
-    // shaped against, kept so the final text shapes identically instead of against its own preview.
-    private var dictationPreviewText: String? = null
-    private var dictationPreviewLost: String? = null
-    /** Which dictation (its MicCapture job) each of those belongs to: cancelling one dictation must never
-     * clear another's still-pending preview state, and insertions only consume their own. */
-    private var previewOwner = 0L
-    private var lostOwner = 0L
-    private var previewAnchorBefore: String? = null
-    private var previewAnchorAfter: String? = null
-    private var previewStandalone = false
-    private var lostAnchorBefore: String? = null
-    private var lostAnchorAfter: String? = null
-    private var lostStandalone = false
-    private var previewFailed = false
     // Labs › Keyboard › Korean layout: the jamo typed since the last commit, shown as composing text from [composingStart].
     private val hangul = HangulComposer()
 
@@ -294,16 +277,10 @@ internal class KeyboardEngine(
         return true
     }
 
-    /** The word a physical keyboard was composing is done: the editor keeps it as text, never as a stale region.
-     * Ours (a dictation preview) becomes finished text the final insertion must not duplicate: see [dictationPreviewLost]. */
+    /** The word a physical keyboard was composing is done: the editor keeps it as text, never as a stale region. */
     private fun endComposing() {
         if (!composing) return
         composing = false; composingStart = -1; hangul.reset()
-        dictationPreviewText?.let { lost ->
-            dictationPreviewLost = lost; dictationPreviewText = null; lostOwner = previewOwner
-            lostAnchorBefore = previewAnchorBefore; lostAnchorAfter = previewAnchorAfter; lostStandalone = previewStandalone
-            previewAnchorBefore = null; previewAnchorAfter = null; previewStandalone = false; previewOwner = 0L
-        }
         target.finishComposing()
     }
 
@@ -401,9 +378,6 @@ internal class KeyboardEngine(
         swipeRepair = null
         // The previous field's word, composing region and all, is gone with it.
         composing = false; composingStart = -1; hangul.reset()
-        dictationPreviewText = null; dictationPreviewLost = null; previewOwner = 0L; lostOwner = 0L
-        previewAnchorBefore = null; previewAnchorAfter = null; previewStandalone = false
-        lostAnchorBefore = null; lostAnchorAfter = null; lostStandalone = false; previewFailed = false
         editor = attribute
         val field = FieldTyping.of(attribute.inputType, attribute.imeOptions, feedback.searchAutocorrect)
         secure = field.secure
@@ -2103,7 +2077,6 @@ internal class KeyboardEngine(
     fun clearForDictation() {
         flushDictationObserve()
         tracker.settle(); scheduleDictationCheck()
-        previewFailed = false
         offerUndo(null); adaptive?.forget(); resetTyping(); clearSpaces(); showStrip(emptyList())
     }
 
@@ -2152,82 +2125,6 @@ internal class KeyboardEngine(
         return if (smartQuotesHere()) SmartQuotes.text(spaced, before?.lastOrNull()) else spaced
     }
 
-    /** Whether [actual]'s preview belongs to the dictation [owner] inserting its text. */
-    private fun ownsPreview(actual: Long, owner: Long) = owner == 0L || actual == 0L || actual == owner
-
-    /** A preview's trailing full stop is provisional (the style added it to a still-growing text): left in
-     * the field it would survive into the final text as "world. again" once the preview is finished as
-     * text. The verified final commit puts the real punctuation back either way. */
-    private fun provisionalPreview(text: String): String = SpokenText.provisionalPreview(text)
-
-    /** Fase 2 step 3: show the segments decoded so far as the editor's composing text, shaped against the
-     * field as it was when the first preview landed. Never clobbers a hardware word being composed, never
-     * resumes once our preview was finished as text (that text is in the field now; the final insertion
-     * adds only the rest, see [insertDictation]), and gives up for this dictation if the editor refuses
-     * composing. The strip preview is unaffected either way. */
-    fun dictationPreview(text: String, language: String?, owner: Long = 0L) {
-        if (previewFailed || dictationPreviewLost != null || secure || keyEventEditor || !target.connected) return
-        if (composing && dictationPreviewText == null) return
-        if (dictationPreviewText == null) {
-            // Never land on a selection: composing would replace it, and cancelling could not restore it.
-            if (selStart >= 0 && selEnd >= 0 && selStart != selEnd) { previewFailed = true; return }
-            val before = target.before(maxOf(64, continuation.reach)) ?: return
-            val after = target.after(DictationTracker.anchorLength)
-            val at = when {
-                expectedCaret >= 0 -> expectedCaret
-                selStart >= 0 && selEnd >= 0 -> minOf(selStart, selEnd)
-                else -> -1
-            }
-            if (at < 0) { previewFailed = true; return }
-            val standalone = continuation.standalone(before)
-            val shaped = provisionalPreview(shapeDictation(text, language, before, after, standalone, signature = false))
-            if (shaped.isEmpty()) return
-            if (!composeToTarget(shaped, at)) { previewFailed = true; return }
-            composing = true; composingStart = at
-            previewAnchorBefore = before; previewAnchorAfter = after; previewStandalone = standalone
-            previewOwner = owner
-            dictationPreviewText = shaped
-            // The editor echoes our selection back; without this the echo reads as the user moving the
-            // caret and finishes our preview as text at once.
-            recordExpectedCaret(at + shaped.length)
-        } else {
-            if (owner != 0L && previewOwner != 0L && owner != previewOwner) return
-            val shaped = provisionalPreview(shapeDictation(text, language, previewAnchorBefore, previewAnchorAfter,
-                previewStandalone, signature = false))
-            if (shaped.isEmpty()) return
-            if (!composeToTarget(shaped, composingStart)) {
-                previewFailed = true
-                endComposing()
-                return
-            }
-            dictationPreviewText = shaped
-            recordExpectedCaret(composingStart + shaped.length)
-        }
-    }
-
-    /** A dictation was discarded: take its preview out of the field again. With an [owner] (its MicCapture
-     * job) only that dictation's preview is touched — another dictation's finished preview awaiting its
-     * insertion survives cancelling this one. A finished ([dictationPreviewLost]) preview is real text at
-     * the cursor in every honest case and is deleted only when it still ends exactly there. */
-    fun cancelDictationPreview(owner: Long? = null) {
-        val preview = dictationPreviewText
-        if (preview != null && (owner == null || previewOwner == owner)) {
-            dictationPreviewText = null; previewOwner = 0L
-            previewAnchorBefore = null; previewAnchorAfter = null; previewStandalone = false
-            if (composing) {
-                composing = false; composingStart = -1
-                if (target.before(preview.length)?.endsWith(preview) == true) deleteBeforeTarget(preview.length)
-                else target.finishComposing()
-            }
-        }
-        val lost = dictationPreviewLost
-        if (lost != null && (owner == null || lostOwner == owner)) {
-            dictationPreviewLost = null; lostOwner = 0L
-            lostAnchorBefore = null; lostAnchorAfter = null; lostStandalone = false
-            if (target.before(lost.length)?.endsWith(lost) == true) deleteBeforeTarget(lost.length)
-        }
-    }
-
     /** Dictated text with only the separators missing at the cursor; mid-sentence its first word loses
      * the capital Whisper gave it ([SpokenText.continuing], [language] as dictated or "en" translated).
      * [signature] says a signature was appended (Labs › Signature): it joins the text at the cursor as
@@ -2237,72 +2134,19 @@ internal class KeyboardEngine(
     /** Whether the text went in. An editor that refuses the commit reports false here so the caller can
      * keep the dictation instead of losing it silently. */
     fun insertDictation(text: String, language: String?, signature: Boolean = false, heard: String? = null,
-                        learn: Boolean = false, owner: Long = 0L): Boolean {
+                        learn: Boolean = false): Boolean {
         if (!target.connected) return false
-        // A dictation inserted earlier takes back a later dictation's temporary preview first: its text
-        // goes before the later dictation's final insertion, which will put that text in again after this.
-        if (owner != 0L) {
-            if (dictationPreviewText != null && !ownsPreview(previewOwner, owner)) cancelDictationPreview(previewOwner)
-            if (dictationPreviewLost != null && !ownsPreview(lostOwner, owner)) cancelDictationPreview(lostOwner)
-        }
-        // Fase 2 step 3: our in-field preview may still be composing at the cursor (verified: the text
-        // right before it is exactly it), already finished into real text ([dictationPreviewLost]), or
-        // gone with its field. Verified: shape against the anchors the preview used and let the commit
-        // replace the region whole. Lost: shape the same way, delete the finished preview whole, and
-        // commit the shaped text, so a preview whose prefix changed after formatting (Spanish ¿…?,
-        // Notes bullets, lists, cleanup) is never duplicated after itself. Another dictation's preview
-        // belongs to its own owner and is not consumed by this insertion.
-        val ownsPreviewText = dictationPreviewText != null && ownsPreview(previewOwner, owner)
-        val ownsLostText = dictationPreviewLost != null && ownsPreview(lostOwner, owner)
-        val preview = if (ownsPreviewText) dictationPreviewText else null
-        val lost = if (ownsLostText) dictationPreviewLost else null
-        val hasPreview = preview != null || lost != null
-        val baseBefore = if (preview != null) previewAnchorBefore else if (lost != null) lostAnchorBefore else null
-        val baseAfter = if (preview != null) previewAnchorAfter else if (lost != null) lostAnchorAfter else null
-        val baseStandalone = if (preview != null) previewStandalone else if (lost != null) lostStandalone else false
-        val previewStart = composingStart
-        // Still composing *ours*: engine flag plus the text right before the cursor is exactly the preview.
-        // (Android exposes no composing-range API; an editor finishing the region itself is indistinguishable
-        // here and degrades to the lost path below whenever the engine hears about it via selection/typing.)
-        val verified = preview != null && composing &&
-            target.before(preview.length)?.endsWith(preview) == true
-        val alreadyText = lost ?: preview
-        val lostVerified = !verified && alreadyText != null &&
-            target.before(alreadyText.length)?.endsWith(alreadyText) == true
-        if (ownsPreviewText) {
-            dictationPreviewText = null; previewOwner = 0L
-            previewAnchorBefore = null; previewAnchorAfter = null; previewStandalone = false
-        }
-        if (ownsLostText) {
-            dictationPreviewLost = null; lostOwner = 0L
-            lostAnchorBefore = null; lostAnchorAfter = null; lostStandalone = false
-        }
-        if (!verified && (ownsPreviewText || dictationPreviewText == null)) endComposing()
-        val before = if (hasPreview && baseBefore != null) baseBefore
-            else if (secure) null else target.before(maxOf(64, continuation.reach))
+        endComposing()
+        val before = if (secure) null else target.before(maxOf(64, continuation.reach))
         // The lab's anchors; off, the single character spacing has always read.
-        val after = if (hasPreview && baseAfter != null) baseAfter
-            else target.after(if (learn || usageAllowed) DictationTracker.anchorLength else 1)
-        val standalone = if (hasPreview) baseStandalone else continuation.standalone(before)
-        val full = shapeDictation(text, language, before, after, standalone, signature)
-        // A finished preview still right before the cursor is taken back out whole before the shaped text
-        // goes in: its formatting can change its prefix when more segments join (never assume a prefix diff).
-        if (lostVerified) deleteBeforeTarget(alreadyText!!.length)
-        val result = full
+        val after = target.after(if (learn || usageAllowed) DictationTracker.anchorLength else 1)
+        val standalone = continuation.standalone(before)
+        val result = shapeDictation(text, language, before, after, standalone, signature)
         val trackedText = result
         // The dictation before is judged against the field as it is now, never the one this call is about to add.
         flushDictationObserve()
         tracker.settle()
-        if (verified) { selStart = previewStart; selEnd = previewStart }
         val committed = result.isNotEmpty() && commitToTarget(result)
-        if (verified) {
-            composing = false; composingStart = -1
-            if (!committed) {
-                // The replacing commit was refused: take the preview out rather than strand it composing.
-                if (target.before(preview.length)?.endsWith(preview) == true) target.deleteBefore(preview.length)
-                else target.finishComposing()
-            }
-        }
         if (committed) {
             if (usageAllowed) Usage.dictationInserted(language)
             adaptive?.forget()
@@ -2320,7 +2164,6 @@ internal class KeyboardEngine(
             if (((learn && learnsTyping) || trackForStudy) && !signature && heard != null && !secure && wordField &&
                 !keyEventEditor && words in 1..DictationEdits.maxWords)
                 tracker.inserted(heard, trackedText, before, after, learn = learn && learnsTyping)
-            if (hasPreview && selStart >= 0) recordExpectedCaret(selStart)
             scheduleDictationCheck()
         }
         return committed

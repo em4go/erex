@@ -1,19 +1,23 @@
 package ly.anoma.hex.speech
 
+import kotlin.math.PI
+import kotlin.math.pow
+import kotlin.math.sin
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Fase 2 step 1: segments seal at real pauses while recording continues, so long dictations decode
- * overlapped with speech and the old 60 s cap is gone. Short dictations never seal (old path). */
+/** Pause segmentation and adaptive noise floor (ported from desktop `src/transcription/pause_segmenter.rs`). */
 class PauseSegmenterTest {
     private val rate = 16_000
     private val block = rate / 25 // 40 ms, as MicCapture reads
 
-    /** Emulates the recorder: segment-local positions, buffer+segmenter reset after each seal. */
+    /** Emulates the recorder: segment-local positions, cutting at cutAt and resetting after each seal. */
     private class Rig(val rate: Int, val block: Int) {
         val seg = PauseSegmenter(rate)
         val hard = mutableListOf<Boolean>()
+        val cuts = mutableListOf<Int>()
         private var local = 0
         private var total = 0
 
@@ -21,10 +25,12 @@ class PauseSegmenterTest {
             val seals = mutableListOf<Int>()
             repeat((seconds * rate / block).toInt()) {
                 val sealed = seg.block(local, block, voiced)
-                local += block
+                val end = local + block
+                local = end
                 total += block
                 if (sealed) {
                     seals += total
+                    cuts += seg.cutAt
                     hard += seg.lastWasHard
                     seg.reset()
                     local = 0
@@ -34,39 +40,50 @@ class PauseSegmenterTest {
         }
     }
 
-    @Test fun aRealPauseAfterEnoughSpeechSealsOnce() {
+    private fun tone(samples: Int, dbFs: Double, dc: Double = 0.0, freq: Double = 440.0): ShortArray {
+        val amp = 10.0.pow(dbFs / 20.0) * kotlin.math.sqrt(2.0)
+        return ShortArray(samples) { i ->
+            val v = (dc + amp * sin(2.0 * PI * freq * i / rate)).coerceIn(-1.0, 1.0)
+            (v * 32767.0).toInt().toShort()
+        }
+    }
+
+    @Test fun aRealPauseAfterMinimumSpeechSealsAtItsMidpoint() {
         val rig = Rig(rate, block)
-        assertEquals(emptyList<Int>(), rig.feed(10.0, voiced = true))
-        val seals = rig.feed(1.0, voiced = false)
+        assertEquals(emptyList<Int>(), rig.feed(12.0, voiced = true))
+        val seals = rig.feed(1.5, voiced = false)
         assertEquals(1, seals.size)
-        // Sealed about 700 ms into the pause, not at its start.
-        val intoPause = seals[0] - 10 * rate
-        assertTrue(intoPause in rate * 600 / 1000..rate * 800 / 1000)
+        assertEquals(listOf(false), rig.hard)
+        // Sealed about 1.2 s into the pause, cut halfway through (~600 ms after speech ended).
+        val intoPause = seals[0] - 12 * rate
+        assertTrue(intoPause in rate * 1_160 / 1000..rate * 1_240 / 1000)
+        val cutIntoPause = rig.cuts[0] - 12 * rate
+        assertTrue(cutIntoPause in rate * 560 / 1000..rate * 640 / 1000)
     }
 
     @Test fun aBriefPauseDoesNotSeal() {
         val rig = Rig(rate, block)
-        rig.feed(10.0, voiced = true)
-        assertEquals(emptyList<Int>(), rig.feed(0.3, voiced = false))
-        // Speech resumes: still one segment.
+        rig.feed(12.0, voiced = true)
+        // 700 ms thinking pause must NOT seal under the calmed 1.2 s threshold.
+        assertEquals(emptyList<Int>(), rig.feed(0.7, voiced = false))
         assertEquals(emptyList<Int>(), rig.feed(3.0, voiced = true))
     }
 
-    @Test fun aPauseTooEarlyDoesNotSeal() {
-        // The first segment can seal from 3 s total after a real pause, not before.
+    @Test fun aShortOrMediumDictationUnderTwelveSecondsNeverSeals() {
         val rig = Rig(rate, block)
-        rig.feed(1.0, voiced = true)
-        assertEquals(emptyList<Int>(), rig.feed(1.5, voiced = false))
-        assertTrue(rig.feed(0.4, voiced = false).isEmpty())
+        rig.feed(8.0, voiced = true)
+        assertEquals(emptyList<Int>(), rig.feed(2.0, voiced = false))
+        assertEquals(emptyList<Int>(), rig.feed(1.0, voiced = true))
     }
 
-    @Test fun theFirstPauseAfterThreeSecondsSealsTheFirstSegment() {
+    @Test fun afterTwentySecondsAShorterBreathSealsCleanly() {
         val rig = Rig(rate, block)
-        rig.feed(4.0, voiced = true)
-        val seals = rig.feed(1.0, voiced = false)
+        assertEquals(emptyList<Int>(), rig.feed(20.0, voiced = true))
+        val seals = rig.feed(0.7, voiced = false)
         assertEquals(1, seals.size)
-        assertTrue(seals[0] in rate * 4600 / 1000..rate * 4800 / 1000)
         assertEquals(listOf(false), rig.hard)
+        val intoPause = seals[0] - 20 * rate
+        assertTrue(intoPause in rate * 480 / 1000..rate * 560 / 1000)
     }
 
     @Test fun continuousSpeechSealsAtTheHardBound() {
@@ -79,28 +96,57 @@ class PauseSegmenterTest {
     }
 
     @Test fun continuousSilenceNeverSeals() {
-        // The hard bound must not queue decodes of pure silence: with no voiced block ever, nothing seals
-        // (the recorder discards the filled buffer and keeps listening instead).
         val rig = Rig(rate, block)
         assertEquals(emptyList<Int>(), rig.feed(56.0, voiced = false))
     }
 
-    @Test fun aShortDictationNeverSeals() {
-        // A dictation shorter than the first minimum (3 s) stays on the single final decode path.
-        val rig = Rig(rate, block)
-        assertEquals(emptyList<Int>(), rig.feed(2.0, voiced = true))
-        assertEquals(emptyList<Int>(), rig.feed(0.9, voiced = false))
+    @Test fun aSingleClickNeverSeals() {
+        val seg = PauseSegmenter(rate)
+        // One 40 ms loud click (< 120 ms minimum speech) must never trigger a pause or hard seal.
+        assertFalse(seg.block(0, block, isVoiced = true))
+        var local = block
+        repeat((35.0 * rate / block).toInt()) {
+            assertFalse(seg.block(local, block, isVoiced = false))
+            local += block
+        }
     }
 
     @Test fun afterASealTheNextSegmentStartsFresh() {
         val rig = Rig(rate, block)
-        rig.feed(10.0, voiced = true)
-        assertEquals(1, rig.feed(1.0, voiced = false).size)
-        // New segment: early speech + a pause cannot re-seal below the minimum again.
-        assertEquals(emptyList<Int>(), rig.feed(3.0, voiced = true))
-        assertEquals(emptyList<Int>(), rig.feed(1.0, voiced = false))
-        // But another real pause after enough new speech seals again.
-        rig.feed(5.0, voiced = true)
-        assertEquals(1, rig.feed(1.0, voiced = false).size)
+        rig.feed(12.0, voiced = true)
+        assertEquals(1, rig.feed(1.5, voiced = false).size)
+        assertEquals(emptyList<Int>(), rig.feed(6.0, voiced = true))
+        assertEquals(emptyList<Int>(), rig.feed(1.5, voiced = false))
+        rig.feed(4.0, voiced = true)
+        assertEquals(1, rig.feed(1.5, voiced = false).size)
+    }
+
+    @Test fun speechFramesAdaptsToNoisyRoomAndRejectsDcOffset() {
+        val frames = SpeechFrames()
+        val roomNoise = tone(block, dbFs = -35.0)
+        // Initial frame seeds the noise floor at -35 dBFS; steady room noise is NOT speech.
+        repeat(50) { assertFalse(frames.classifyBlock(roomNoise, 0, block)) }
+        // Speech 18 dB above the -35 dBFS floor IS speech.
+        val speech = tone(block, dbFs = -17.0)
+        assertTrue(frames.classifyBlock(speech, 0, block))
+        // Back to room noise: NOT speech again.
+        assertFalse(frames.classifyBlock(roomNoise, 0, block))
+
+        // Large DC offset on quiet silence must be removed and never read as speech.
+        val dcFrames = SpeechFrames()
+        val dcOnly = tone(block, dbFs = -80.0, dc = 0.25)
+        repeat(10) { assertFalse(dcFrames.classifyBlock(dcOnly, 0, block)) }
+    }
+
+    @Test fun speechFramesHearsQuietVoiceAboveLowFloor() {
+        val frames = SpeechFrames()
+        val quietRoom = tone(block, dbFs = -75.0)
+        repeat(10) { assertFalse(frames.classifyBlock(quietRoom, 0, block)) }
+        // -52 dBFS is above MINIMUM_SPEECH_DB (-55 dBFS) and > 12 dB over the floor.
+        val softVoice = tone(block, dbFs = -52.0)
+        assertTrue(frames.classifyBlock(softVoice, 0, block))
+        // -60 dBFS is below MINIMUM_SPEECH_DB even in a dead-quiet room.
+        val subThreshold = tone(block, dbFs = -60.0)
+        assertFalse(frames.classifyBlock(subThreshold, 0, block))
     }
 }

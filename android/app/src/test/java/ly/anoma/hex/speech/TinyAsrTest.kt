@@ -105,4 +105,35 @@ class TinyAsrTest {
         assertEquals("segundo", target.readText())
         assertFalse(File(dir, "${target.name}.tmp").exists())
     }
+
+    @Test fun stripTrailingTinyAsrEllipsisRemovesOnlySyntheticAsciiSuffix() {
+        assertEquals("Hola mundo", stripTrailingTinyAsrEllipsis("Hola mundo..."))
+        assertEquals("Hola mundo", stripTrailingTinyAsrEllipsis("Hola mundo ..."))
+        assertEquals("Hola…", stripTrailingTinyAsrEllipsis("Hola…"))
+        assertEquals("Hola... mundo.", stripTrailingTinyAsrEllipsis("Hola... mundo."))
+        assertEquals("Hola.", stripTrailingTinyAsrEllipsis("Hola."))
+        assertEquals("", stripTrailingTinyAsrEllipsis("..."))
+    }
+
+    @Test fun recognizerStreamDefaultReturnsNullAndCustomStreamFollowsLifecycle() {
+        val opts = options()
+        val fallbackRecognizer = object : Recognizer {
+            override fun decode(pcm: ShortArray, count: Int, options: SpeechOptions, job: Long) = Heard("fallback")
+        }
+        assertNull(fallbackRecognizer.openStream(opts, 1L))
+
+        val events = mutableListOf<String>()
+        val streamingRecognizer = object : Recognizer {
+            override fun decode(pcm: ShortArray, count: Int, options: SpeechOptions, job: Long) = Heard("unused")
+            override fun openStream(options: SpeechOptions, job: Long): SpeechStream = object : SpeechStream {
+                override fun push(pcm: ShortArray, count: Int): Boolean { events += "push:$count"; return true }
+                override fun finish(): Heard { events += "finish"; close(); return Heard("hola") }
+                override fun close() { events += "close" }
+            }
+        }
+        val stream = streamingRecognizer.openStream(opts, 2L)!!
+        assertTrue(stream.push(ShortArray(8_000), 8_000))
+        assertEquals("hola", stream.finish().text)
+        assertEquals(listOf("push:8000", "finish", "close"), events)
+    }
 }
