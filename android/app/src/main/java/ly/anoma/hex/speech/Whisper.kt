@@ -204,7 +204,7 @@ internal object SpeechModel {
         val decoded = transcribe(engine, pcm, count, { abandoned == job },
             english = { audio, n ->
                 when (engine) {
-                    Engine.TinyAsr -> openTinyAsr(app) ?: decodeTinyAsr(audio, n, options.recognitionHints, options.spoken.code, job)
+                    Engine.TinyAsr -> openTinyAsr(app) ?: decodeTinyAsr(audio, n, options, job)
                     Engine.Ultra -> openParakeet(app, engine) ?: decodeUltra(audio, n, options.spoken, options.recognitionHints,
                         options.spoken.code.takeIf { options.candidates.size <= 1 }, job)
                     else -> openParakeet(app, engine) ?: decodeEnglish(app, audio, n, options.recognitionHints, job)
@@ -461,10 +461,12 @@ internal object SpeechModel {
         tinyAsr = 0L
     }
 
-    private fun decodeTinyAsr(pcm: ShortArray, count: Int, vocabulary: List<String>, language: String, job: Long): EnglishResult {
+    private fun decodeTinyAsr(pcm: ShortArray, count: Int, options: SpeechOptions, job: Long): EnglishResult {
         decodeStarts()
-        return TinyAsr.decode(tinyAsr, pcm, count, vocabulary.takeIf { it.isNotEmpty() }?.toTypedArray(), language, job)
-            ?.decodeToString()?.trim()?.let(::stripTrailingTinyAsrEllipsis)?.let(EnglishResult::Text) ?: EnglishResult.Failed
+        val vocab = options.recognitionHints.takeIf { it.isNotEmpty() }?.toTypedArray()
+        return TinyAsr.decode(tinyAsr, pcm, count, vocab, options.spoken.code, job)
+            ?.let { joinTinyAsrPieces(it, options).let(::stripTrailingTinyAsrEllipsis) }
+            ?.let(EnglishResult::Text) ?: EnglishResult.Failed
     }
 
     /** Opens an incremental `tinyasr_file` stream for a Spanish dictation, keeping [tinyAsr] alive until closed.
@@ -519,7 +521,7 @@ internal object SpeechModel {
                     spent = Spent(job, firstStartedAt, endNs, if (cpuValid) totalCpuMs else -1L,
                         null, loadedOnOpen, RanOn.TinyAsr, threads, choice, totalDecodeMs)
                     keep()
-                    val text = bytes?.decodeToString()?.trim()?.let(::stripTrailingTinyAsrEllipsis)
+                    val text = bytes?.let { joinTinyAsrPieces(it, options).let(::stripTrailingTinyAsrEllipsis) }
                     Heard(text)
                 } finally {
                     close()

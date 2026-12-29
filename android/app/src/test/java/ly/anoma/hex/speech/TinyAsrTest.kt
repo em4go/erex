@@ -106,6 +106,23 @@ class TinyAsrTest {
         assertFalse(File(dir, "${target.name}.tmp").exists())
     }
 
+    @Test fun tinyAsrPiecesDecodeSplitAndRepairSeams() {
+        assertEquals(listOf("Hola.", "Mundo."), tinyAsrPieces(arrayOf(
+            "Hola.".encodeToByteArray(), ByteArray(0), " ".encodeToByteArray(), "Mundo.".encodeToByteArray())))
+
+        // A piece split at a pause can gain a dangling period and a fresh-clip capital.
+        val split = arrayOf("Quiero que vengas.".encodeToByteArray(), "Porque mañana no puedo".encodeToByteArray())
+        assertEquals("Quiero que vengas porque mañana no puedo", joinTinyAsrPieces(split, options()))
+
+        // Names and vocabulary terms keep their capital at a repaired seam.
+        val name = arrayOf("Vamos a.".encodeToByteArray(), "Madrid mañana".encodeToByteArray())
+        assertEquals("Vamos a Madrid mañana", joinTinyAsrPieces(name, options()))
+
+        // The end-of-stream synthetic ellipsis is still stripped after joining.
+        val trailing = arrayOf("Primera parte.".encodeToByteArray(), "Y esto sigue...".encodeToByteArray())
+        assertEquals("Primera parte. Y esto sigue", stripTrailingTinyAsrEllipsis(joinTinyAsrPieces(trailing, options())))
+    }
+
     @Test fun stripTrailingTinyAsrEllipsisRemovesOnlySyntheticAsciiSuffix() {
         assertEquals("Hola mundo", stripTrailingTinyAsrEllipsis("Hola mundo..."))
         assertEquals("Hola mundo", stripTrailingTinyAsrEllipsis("Hola mundo ..."))

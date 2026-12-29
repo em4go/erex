@@ -15,19 +15,29 @@ internal object TinyAsr {
     /** Loads an uncompressed `.tzf` model and Silero VAD `.onnx` from disk, returning a handle or 0 on failure. */
     external fun load(modelFile: String, vadFile: String, threads: Int, fastCores: Long): Long
     external fun free(handle: Long)
-    /** UTF-8 transcript for 16 kHz mono PCM, or null when it failed or [abort] stopped it. */
+    /** UTF-8 sentence pieces for 16 kHz mono PCM, or null when it failed or [abort] stopped it. */
     external fun decode(handle: Long, pcm: ShortArray, count: Int, vocabulary: Array<String>?,
-                        language: String, job: Long): ByteArray?
+                        language: String, job: Long): Array<ByteArray>?
     external fun abort(job: Long)
     /** Opens an incremental `tinyasr_file` stream using the loaded model handle, or 0 on failure. */
     external fun streamOpen(handle: Long, vocabulary: Array<String>?, language: String): Long
     /** Feeds 16 kHz mono PCM into an open stream; false on failure or [abort]. */
     external fun streamPush(stream: Long, pcm: ShortArray, count: Int, job: Long): Boolean
-    /** Flushes remaining audio and returns the full UTF-8 transcript, or null on failure or [abort]. */
-    external fun streamFinish(stream: Long, job: Long): ByteArray?
+    /** Flushes remaining audio and returns the UTF-8 sentence pieces, or null on failure or [abort]. */
+    external fun streamFinish(stream: Long, job: Long): Array<ByteArray>?
     /** Frees an open stream handle; safe to call with 0. */
     external fun streamClose(stream: Long)
 }
+
+/** Decodes the native UTF-8 sentence pieces into non-blank text pieces. */
+internal fun tinyAsrPieces(parts: Array<ByteArray>): List<String> =
+    parts.map { it.decodeToString() }.filter { it.isNotBlank() }
+
+/** Joins TinyASR's sentence pieces with the same seam repair used by the pause-segmented engines: a dangling
+ * full stop at a split is removed and a capital that only opened a separate piece is lowered, preserving names,
+ * acronyms and vocabulary terms. Pure string work; no second model pass. */
+internal fun joinTinyAsrPieces(parts: Array<ByteArray>, options: SpeechOptions): String =
+    joinedSegments(tinyAsrPieces(parts).map(::Heard), options).trim()
 
 /** TinyASR's EOU head appends ASCII "..." at EOF when speech stops mid-sentence. Strip only that
  * synthetic suffix so SpokenText applies the user's punctuation style; Unicode '…' from spoken
