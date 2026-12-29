@@ -628,13 +628,14 @@
     <string name="usage_share">Share data</string>
     <string name="usage_share_warning">The file includes the words from the examples. Review it before sending it.</string>
     <string name="usage_share_confirm">Share</string>
+    <string name="usage_share_working">Preparing file…</string>
     <string name="usage_delete">Delete usage data</string>
     <string name="usage_delete_confirm">Counts, examples and swipe paths will be deleted. This cannot be undone.</string>
     <string name="usage_delete_examples">Delete examples only</string>
     <string name="usage_delete_examples_confirm">Examples and swipe paths will be deleted. Counts are kept.</string>
     <string name="usage_delete_action">Delete</string>
     <string name="usage_cancel">Cancel</string>
-    <string name="usage_share_error">The file could not be created.</string>
+    <string name="usage_share_error">The file could not be prepared for sharing.</string>
     <string name="usage_preview_title">Recent examples</string>
     <string name="usage_loading">Reading…</string>
     <string name="settings_privacy_lab_usage">Counts and, if you turn it on, the words of corrections and swipes, kept on this phone until you delete them.</string>

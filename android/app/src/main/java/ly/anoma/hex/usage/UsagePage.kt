@@ -36,6 +36,7 @@ import ly.anoma.hex.Label
 import ly.anoma.hex.R
 import ly.anoma.hex.Rule
 import ly.anoma.hex.Toggle
+import ly.anoma.hex.inter
 import ly.anoma.hex.typing.TypingPreferences
 import org.json.JSONObject
 
@@ -56,6 +57,7 @@ internal fun UsagePage(typing: TypingPreferences) {
     var confirmingExamples by remember { mutableStateOf(false) }
     var confirmingShare by remember { mutableStateOf(false) }
     var shareFailed by remember { mutableStateOf(false) }
+    var sharing by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<List<String>?>(null) }
     var previewLoading by remember { mutableStateOf(false) }
     val main = remember { Handler(Looper.getMainLooper()) }
@@ -134,19 +136,65 @@ internal fun UsagePage(typing: TypingPreferences) {
                 Card {
                     SelectionContainer {
                         BasicText(summary.joinToString("\n"), Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                            style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp,
+                            style = TextStyle(fontFamily = inter, fontSize = 14.sp, lineHeight = 21.sp,
                                 color = colorResource(R.color.ink)))
                     }
                 }
                 Card {
-                    Entry(stringResource(R.string.usage_share), value = "", action = { shareFailed = false; confirmingShare = true })
-                    if (examples) {
-                        Rule()
-                        Entry(stringResource(R.string.usage_delete_examples), value = "", action = { confirmingExamples = true })
+                    when {
+                        confirmingShare -> {
+                            Label(stringResource(R.string.usage_share_warning), size = 14, lines = Int.MAX_VALUE,
+                                mod = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                Action(stringResource(R.string.usage_cancel)) { confirmingShare = false }
+                                Action(stringResource(R.string.usage_share_confirm)) {
+                                    confirmingShare = false; shareFailed = false; sharing = true
+                                    UsageExport.share(context, days) { ok ->
+                                        sharing = false; shareFailed = !ok
+                                    }
+                                }
+                            }
+                        }
+                        confirmingExamples -> {
+                            Label(stringResource(R.string.usage_delete_examples_confirm), size = 14, lines = Int.MAX_VALUE,
+                                mod = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                Action(stringResource(R.string.usage_cancel)) { confirmingExamples = false }
+                                Action(stringResource(R.string.usage_delete_action)) {
+                                    Usage.deleteExamples(context)
+                                    confirmingExamples = false; preview = null; refresh++
+                                }
+                            }
+                        }
+                        confirmingDelete -> {
+                            Label(stringResource(R.string.usage_delete_confirm), size = 14, lines = Int.MAX_VALUE,
+                                mod = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                Action(stringResource(R.string.usage_cancel)) { confirmingDelete = false }
+                                Action(stringResource(R.string.usage_delete_action)) {
+                                    Usage.deleteAll(context)
+                                    confirmingDelete = false; preview = null; refresh++
+                                }
+                            }
+                        }
+                        else -> {
+                            Entry(stringResource(R.string.usage_share), value = "", action = {
+                                shareFailed = false
+                                confirmingShare = true
+                            })
+                            if (examples) {
+                                Rule()
+                                Entry(stringResource(R.string.usage_delete_examples), value = "",
+                                    action = { confirmingExamples = true })
+                            }
+                            Rule()
+                            Entry(stringResource(R.string.usage_delete), value = "",
+                                action = { confirmingDelete = true })
+                        }
                     }
-                    Rule()
-                    Entry(stringResource(R.string.usage_delete), value = "", action = { confirmingDelete = true })
                 }
+                if (sharing) Label(stringResource(R.string.usage_share_working), muted = true, size = 14)
+                if (shareFailed) Label(stringResource(R.string.usage_share_error), muted = true, size = 14, lines = Int.MAX_VALUE)
                 if (r.examples.records > 0 || examples) {
                     Card {
                         Entry(stringResource(R.string.usage_view_examples), value = "", action = {
@@ -167,47 +215,6 @@ internal fun UsagePage(typing: TypingPreferences) {
                                         color = colorResource(R.color.ink)))
                             }
                         }
-                    }
-                }
-            }
-        }
-
-        if (shareFailed) Label(stringResource(R.string.usage_share_error), muted = true, size = 14, lines = Int.MAX_VALUE)
-        if (confirmingShare) {
-            Card {
-                Label(stringResource(R.string.usage_share_warning), size = 14, lines = Int.MAX_VALUE,
-                    mod = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    Action(stringResource(R.string.usage_cancel)) { confirmingShare = false }
-                    Action(stringResource(R.string.usage_share_confirm)) {
-                        confirmingShare = false
-                        UsageExport.share(context, days) { shareFailed = true }
-                    }
-                }
-            }
-        }
-        if (confirmingDelete) {
-            Card {
-                Label(stringResource(R.string.usage_delete_confirm), size = 14, lines = Int.MAX_VALUE,
-                    mod = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    Action(stringResource(R.string.usage_cancel)) { confirmingDelete = false }
-                    Action(stringResource(R.string.usage_delete_action)) {
-                        Usage.deleteAll(context)
-                        confirmingDelete = false; preview = null; refresh++
-                    }
-                }
-            }
-        }
-        if (confirmingExamples) {
-            Card {
-                Label(stringResource(R.string.usage_delete_examples_confirm), size = 14, lines = Int.MAX_VALUE,
-                    mod = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    Action(stringResource(R.string.usage_cancel)) { confirmingExamples = false }
-                    Action(stringResource(R.string.usage_delete_action)) {
-                        Usage.deleteExamples(context)
-                        confirmingExamples = false; preview = null; refresh++
                     }
                 }
             }

@@ -64,8 +64,10 @@
             android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/words_files" />
         </provider>
-        <!-- Shares the local usage export from Hex's cache (res/xml/usage_files.xml); not exported, per-share grants. -->
-        <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.usage"
+        <!-- Shares the local usage export from Hex's cache (res/xml/usage_files.xml); not exported, per-share grants.
+             Its own FileProvider subclass: Android keys providers by component, and two FileProviders sharing
+             androidx.core.content.FileProvider made the usage authority resolve to the words one. -->
+        <provider android:name=".usage.UsageFileProvider" android:authorities="${applicationId}.usage"
             android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/usage_files" />
         </provider>

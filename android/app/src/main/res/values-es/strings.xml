@@ -592,13 +592,14 @@
     <string name="usage_share">Compartir datos</string>
     <string name="usage_share_warning">El archivo incluye las palabras de los ejemplos. Revísalo antes de enviarlo.</string>
     <string name="usage_share_confirm">Compartir</string>
+    <string name="usage_share_working">Preparando archivo…</string>
     <string name="usage_delete">Borrar datos de uso</string>
     <string name="usage_delete_confirm">Se borrarán los recuentos, los ejemplos y los trazos de swipe. No se puede deshacer.</string>
     <string name="usage_delete_examples">Borrar solo ejemplos</string>
     <string name="usage_delete_examples_confirm">Se borrarán los ejemplos y los trazos, pero se conservarán los recuentos.</string>
     <string name="usage_delete_action">Borrar</string>
     <string name="usage_cancel">Cancelar</string>
-    <string name="usage_share_error">No se pudo crear el archivo.</string>
+    <string name="usage_share_error">No se pudo preparar el archivo para compartir.</string>
     <string name="usage_preview_title">Ejemplos recientes</string>
     <string name="usage_loading">Leyendo…</string>
     <string name="settings_privacy_lab_usage">Recuentos y, si lo activas, las palabras de correcciones y swipes, guardados en este teléfono hasta que los borres.</string>

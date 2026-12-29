@@ -1,6 +1,7 @@
 package ly.anoma.hex.usage
 
 import java.io.File
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -22,5 +23,17 @@ class UsagePrivacyTest {
     @Test fun thereIsNoBucketForPrivateFields() {
         assertTrue(UsageField.entries.none { it.name.contains("Secure", ignoreCase = true) })
         assertTrue(UsageField.entries.none { it.name.contains("Private", ignoreCase = true) })
+    }
+
+    /** Android keeps providers by component class, so two FileProvider declarations would make the usage
+     * authority resolve to the words provider and break every share target. */
+    @Test fun providersUseDistinctComponentClasses() {
+        val manifest = listOf(File("src/main/AndroidManifest.xml"), File("app/src/main/AndroidManifest.xml"))
+            .firstOrNull { it.isFile }
+        assertNotNull("AndroidManifest.xml", manifest)
+        val names = Regex("""<provider\b[^>]*>""").findAll(manifest!!.readText())
+            .mapNotNull { Regex("""android:name="([^"]+)"""").find(it.value)?.groupValues?.get(1) }
+            .toList()
+        assertEquals("provider component classes must be unique", names.size, names.toSet().size)
     }
 }

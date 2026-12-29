@@ -26,12 +26,14 @@ internal object UsageExport {
     private val main by lazy { Handler(Looper.getMainLooper()) }
     private val stamp = DateTimeFormatter.ofPattern("yyyyMMdd-HHmm", Locale.ROOT)
 
-    fun share(context: Context, days: Int, onError: (() -> Unit)? = null) {
+    /** Builds the ZIP in the background and opens the share sheet, reporting `true` once it was offered. */
+    fun share(context: Context, days: Int, result: (Boolean) -> Unit = {}) {
         thread(name = "hex-usage-export") {
             val file = runCatching { build(context, days) }.getOrNull()
             main.post {
-                if (file == null) { onError?.invoke(); return@post }
-                runCatching { send(context, file) }.onFailure { onError?.invoke() }
+                if (file == null) { result(false); return@post }
+                val ok = runCatching { send(context, file) }.isSuccess
+                result(ok)
             }
         }
     }
@@ -61,7 +63,8 @@ internal object UsageExport {
         val send = Intent(Intent.ACTION_SEND).setType("application/zip").putExtra(Intent.EXTRA_STREAM, uri)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         send.clipData = ClipData.newRawUri(null, uri)
-        val chooser = Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val chooser = Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+            Intent.FLAG_GRANT_READ_URI_PERMISSION)
         context.startActivity(chooser)
     }
 
