@@ -50,7 +50,7 @@ val prepareSpeechModel by tasks.registering {
 val nwpAssets = layout.buildDirectory.dir("generated/nwp/assets")
 // TinyASR (Labs › Fast Spanish dictation): Silero VAD bundled in assets; libtinyasr.a cross-compiled from pinned Rust source.
 val tinyAsrVadAssets = layout.buildDirectory.dir("generated/tinyasr-vad/assets")
-val tinyAsrHfRevision = "7a22af6ecb5b28aab96afb92be6b528b079a4d7d"
+val tinyAsrHfRevision = "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239"
 val tinyAsrVadSha256 = "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13"
 val prepareTinyAsrVad by tasks.registering {
     val vadUrl = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/$tinyAsrHfRevision/models/silero_vad.onnx.gz"
@@ -88,8 +88,8 @@ val prepareTinyAsrVad by tasks.registering {
     }
 }
 
-val tinyAsrCommit = "39021c5372df3d311c9968583c60331e03ab097b"
-val tinyAsrTarballSha256 = "ef943b445296d56b16545c699db7fbb29a9c77e039dbddf58ceacb2fc713c03f"
+val tinyAsrCommit = "c2e03f26442ab2e4b9e14c3919a85eede2f86d84"
+val tinyAsrTarballSha256 = "2bdb29aa6d2325dd407f75cdbd75cc18dc78578d71001242727ae28ddb5334b8"
 val tinyAsrRoot = layout.buildDirectory.dir("generated/tinyasr")
 val tinyAsrPrebuiltDir = tinyAsrRoot.map { it.dir("prebuilt") }
 val prepareTinyAsr by tasks.registering {

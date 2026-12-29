@@ -214,7 +214,7 @@ APK for Android 12 or later, ARM64.
 
 - Package: dev.em4go.erex. Installs beside the official Hex app.
 - Signature: Erex upload key (certificate SHA-256 ${signer:-unknown}).
-- License: GPL-3.0-or-later (upstream Hex is MIT; Erex builds link dkaraush/tinyasr).
+- License: MIT (upstream Hex is MIT; bundled dkaraush/tinyasr is Apache-2.0).
 - Source: https://github.com/$repo/tree/$tag
 - Faro NWP ES model included.
 

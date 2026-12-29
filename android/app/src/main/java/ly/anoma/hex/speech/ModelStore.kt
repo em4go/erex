@@ -59,7 +59,7 @@ internal class ModelStore internal constructor(private val name: String, private
             "gguf", wifiFirst = true)
         /** Labs › Fast Spanish dictation (TinyASR): Telegram's INT4 Zipformer en-es-it-pt pack, gzipped. */
         val tinyAsr = ModelStore("tinyasr-en-es-it-pt", 32201841L, "7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20",
-            "https://huggingface.co/TelegramMessenger/TinyASR/resolve/7a22af6ecb5b28aab96afb92be6b528b079a4d7d/models/en-es-it-pt.tzf.gz",
+            "https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/en-es-it-pt.tzf.gz",
             "tzf.gz", wifiFirst = true)
 
         /** The multilingual lab's previous download (Parakeet Ultra, 486 MB) that this build's Cohere Nano replaced:
