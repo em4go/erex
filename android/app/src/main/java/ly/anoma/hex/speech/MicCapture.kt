@@ -14,15 +14,18 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.sqrt
 import kotlinx.coroutines.flow.MutableStateFlow
+import ly.anoma.hex.BuildConfig
 import ly.anoma.hex.typing.TypingModel
 import ly.anoma.hex.usage.Usage
 
 internal enum class SpeechPhase { Idle, Opening, Listening, Transcribing }
 
 private const val LOG_TAG = "HexSpeech"
+private const val PROFILE_TAG = "HexDictationTiming"
 
 /** Audio Whisper hears before the first voiced 40 ms block and after the last. A word's soft edges (an
  * initial "h" or "f", a final "s" or "t", a quiet speaker's last syllable) can sit under the voiced test's
@@ -265,6 +268,9 @@ internal class Silenced(private val rate: Int = 16_000) {
 
 /** Names a dictation's decode to whisper.cpp, in this process (Home and the keyboard share the model). */
 private val jobs = AtomicLong()
+/** SpokenText's first format pays regex/JIT warm-up (~25–60 ms on device); do it during the first prepare while
+ * the person is still speaking instead of after ✓. */
+private val formatWarmed = AtomicBoolean(false)
 
 /** Where a dictation was made, for Labs › Diagnostics' last dictation. */
 internal enum class DictationPlace { Keyboard, Home, QuickSettings, SpeechRequest, Recognizer }
@@ -296,7 +302,9 @@ internal class DictationTimes(val place: DictationPlace, val recordedMs: Long, v
                               val ran: RanOn = RanOn.Standard, val threads: Int = 0, val choice: LanguageChoice? = null,
                               /** Time spent decoding, summed across live segments; unlike the start/end span it excludes
                                * the time between them spent recording. */
-                              val decodeWallMs: Long = decodeEndedMs - decodeStartedMs)
+                              val decodeWallMs: Long = decodeEndedMs - decodeStartedMs,
+                              /** Per-stage timings for Diagnostics and the debug timing log; null in older callers/tests. */
+                              val stages: DictationStages? = null)
 
 /** Held in memory only, so it goes when Hex's process ends; Home and the keyboard share the process. */
 internal val lastDictation = MutableStateFlow<DictationTimes?>(null)
@@ -382,6 +390,8 @@ internal class MicCapture(
         @Volatile var streamFailed = false
         /** Retained PCM for native-stream fallback, keeping chunks pushed before a mid-flight or finish failure. */
         val streamFallback = StreamFallbackBuffer(16_000L * SEGMENT_PENDING_MAX_MS / 1000)
+        /** Per-stage timings (numbers only) for Diagnostics and the debug timing log. */
+        val stages = DictationStages()
     }
     private val main = Handler(Looper.getMainLooper())
     // The recorder runs at urgent-audio priority: since Fase 2 segments decode while recording, its
@@ -420,7 +430,12 @@ internal class MicCapture(
         // The model loads while the person speaks, not after they let go.
         transcriber.execute {
             try {
-                if (!ticket.cancelled) { ticket.prepareLoaded = recognizer.prepare(ticket.options); ticket.preparedAt = System.nanoTime() }
+                if (!ticket.cancelled) {
+                    ticket.prepareLoaded = recognizer.prepare(ticket.options)
+                    ticket.preparedAt = System.nanoTime()
+                    if (formatWarmed.compareAndSet(false, true))
+                        try { SpokenText.format("Prueba de formato.", ticket.options, knownWordLookup(ticket.options)) } catch (_: Throwable) {}
+                }
             } catch (_: Throwable) {}
         }
         recorder.execute {
@@ -503,7 +518,7 @@ internal class MicCapture(
         }
     }
 
-    fun close() { cancel(); recorder.shutdownNow(); transcriber.shutdownNow() }
+    fun close() { cancel(); recorder.shutdown(); transcriber.shutdownNow() }
 
     private fun current() = when {
         active != null -> phase.takeIf { it == SpeechPhase.Opening || it == SpeechPhase.Listening } ?: SpeechPhase.Listening
@@ -518,30 +533,65 @@ internal class MicCapture(
 
     /** A dictation ends: recording stopped with nothing to transcribe, or its text is ready. */
     private fun complete(ticket: Ticket, note: String? = null, text: String? = null, heard: String? = null,
-                         written: SpeechOptions? = null, failed: Boolean = false) = main.post {
-        if (active === ticket) active = null
-        if (ticket.cancelled) { publish(current()); return@post }
-        ticket.done = true; ticket.note = note; ticket.text = text; ticket.heard = heard; ticket.written = written
-        ticket.failed = failed
-        if (ticket !in queue) queue.addLast(ticket)
-        var shown: String? = null
-        while (queue.firstOrNull()?.done == true) {
-            val next = queue.removeFirst()
-            if (!next.left) shown = next.note ?: shown
-            next.text?.let { insert(it, next.heard ?: it, next.written ?: next.options, next.field) }
-            sound(next)
-            next.spent?.let {
-                val times = durations(next, it, if (next.text != null) System.nanoTime() else 0L)
-                lastDictation.value = times
-                // The usage study's decode timing: durations only, only where the surface gates it in
-                // (the keyboard's field/incognito state) and only for the keyboard's own dictations.
-                if (place == DictationPlace.Keyboard && decodeGate())
-                    try { Usage.dictationDecode(times.decodeWallMs) } catch (_: Exception) {}
-                // Labs › Pick the English model for this phone: numbers only, and never at a dictation's cost.
-                try { recognizer.timed(times, next.options) } catch (_: Exception) {}
+                         written: SpeechOptions? = null, failed: Boolean = false) {
+        val stages = ticket.stages
+        val postedAt = System.nanoTime()
+        if (stages.formatEndAt != 0L && stages.postNs < 0)
+            stages.postNs = (postedAt - stages.formatEndAt).coerceAtLeast(0L)
+        main.post {
+            val mainAt = System.nanoTime()
+            if (stages.mainWaitNs < 0) stages.mainWaitNs = (mainAt - postedAt).coerceAtLeast(0L)
+            if (active === ticket) active = null
+            if (ticket.cancelled) { publish(current()); return@post }
+            ticket.done = true; ticket.note = note; ticket.text = text; ticket.heard = heard; ticket.written = written
+            ticket.failed = failed
+            if (ticket !in queue) queue.addLast(ticket)
+            var shown: String? = null
+            var logged: Pair<Ticket, DictationTimes>? = null
+            while (queue.firstOrNull()?.done == true) {
+                val next = queue.removeFirst()
+                if (!next.left) shown = next.note ?: shown
+                val nextText = next.text
+                var insertEnd = 0L
+                if (nextText != null) {
+                    val start = System.nanoTime()
+                    DictationTrace.begin(next.stages)
+                    try {
+                        insert(nextText, next.heard ?: nextText, next.written ?: next.options, next.field)
+                    } finally {
+                        DictationTrace.end()
+                        insertEnd = System.nanoTime()
+                        next.stages.insertNs = insertEnd - start
+                    }
+                }
+                sound(next)
+                var times: DictationTimes? = null
+                next.spent?.let {
+                    val timing = durations(next, it, insertEnd)
+                    times = timing
+                    lastDictation.value = timing
+                    // The usage study's decode timing: durations only, only where the surface gates it in
+                    // (the keyboard's field/incognito state) and only for the keyboard's own dictations.
+                    if (place == DictationPlace.Keyboard && decodeGate())
+                        try { Usage.dictationDecode(timing.decodeWallMs) } catch (_: Exception) {}
+                    // Labs › Pick the English model for this phone: numbers only, and never at a dictation's cost.
+                    try { recognizer.timed(timing, next.options) } catch (_: Exception) {}
+                }
+                if (nextText != null) {
+                    val postInsertEnd = System.nanoTime()
+                    next.stages.afterInsertNs = if (insertEnd != 0L) (postInsertEnd - insertEnd).coerceAtLeast(0L) else -1L
+                    times?.let { logged = next to it }
+                }
+            }
+            val publishStart = System.nanoTime()
+            publish(current(), shown)
+            val publishNs = System.nanoTime() - publishStart
+            logged?.let { (done, timing) ->
+                done.stages.publishNs = publishNs
+                if (BuildConfig.DEBUG && Log.isLoggable(PROFILE_TAG, Log.DEBUG))
+                    Log.d(PROFILE_TAG, done.stages.logLine(timing.insertedMs, timing.stoppedMs, timing.decodeWallMs, timing.ran.name))
             }
         }
-        publish(current(), shown)
     }
 
     /** Labs › Dictation sounds once [ticket]'s outcome is shown: the error sound for a failure, and done for text that
@@ -572,7 +622,7 @@ internal class MicCapture(
             if (ticket.preparedAt != 0L) ms(ticket.preparedAt) else 0,
             ticket.tickAt != 0L, ms(ticket.stoppedAt), ms(spent.startedAt), ms(spent.endedAt),
             if (inserted != 0L) ms(inserted) else null, spent.cpuMs, spent.timings, spent.ran, spent.threads, spent.choice,
-            spent.decodeMs)
+            spent.decodeMs, ticket.stages)
     }
 
     /** Re-decodes pause seams that are likely artifacts of decoding segments in isolation: a sealed chunk
@@ -652,6 +702,21 @@ internal class MicCapture(
         return { word -> model.index(word) >= 0 || model.known(word) }
     }
 
+    /** Resolves the formatting lexicon and runs [SpokenText.format] once, timing both stages on [ticket]. */
+    private fun formatTimed(ticket: Ticket, text: String, options: SpeechOptions): String {
+        val stages = ticket.stages
+        val lookupStart = System.nanoTime()
+        val lookup = knownWordLookup(options)
+        val lookupEnd = System.nanoTime()
+        stages.lookupNs = (lookupEnd - lookupStart).coerceAtLeast(0L)
+        val formatStart = lookupEnd
+        val out = SpokenText.format(text, options, lookup)
+        val formatEnd = System.nanoTime()
+        stages.formatNs = (formatEnd - formatStart).coerceAtLeast(0L)
+        stages.formatEndAt = formatEnd
+        return out
+    }
+
     /** The final decode failed: whatever segments already decoded still go in (with the failure as their
      * note) instead of taking the whole dictation down with the last segment. */
     private fun completeWithPriorOrFail(ticket: Ticket, failedNote: String) {
@@ -662,7 +727,7 @@ internal class MicCapture(
             complete(ticket, failedNote, failed = true)
             return
         }
-        val text = SpokenText.format(joined, options, knownWordLookup(options))
+        val text = formatTimed(ticket, joined, options)
         if (text.isEmpty()) complete(ticket, "No speech heard")
         else complete(ticket, dictationNote(SEGMENT_FAILED_NOTE, prior.firstNotNullOfOrNull { it.note }),
             text, joined, options)
@@ -781,6 +846,9 @@ internal class MicCapture(
         queue.addLast(ticket)
         publish(current())
         transcriber.execute {
+            val taskAt = System.nanoTime()
+            val stages = ticket.stages
+            if (ticket.stoppedAt != 0L) stages.transcriberWaitNs = (taskAt - ticket.stoppedAt).coerceAtLeast(0L)
             decoding = ticket
             try {
                 if (ticket.cancelled) return@execute
@@ -790,8 +858,12 @@ internal class MicCapture(
                 }
                 val activeStream = ticket.stream
                 if (activeStream != null && !ticket.streamFailed) {
+                    val pushAt = System.nanoTime()
                     val pushed = if (tail != null && tail.isNotEmpty()) activeStream.push(tail, tail.size) else true
+                    stages.tailPushNs = if (tail != null && tail.isNotEmpty()) (System.nanoTime() - pushAt).coerceAtLeast(0L) else 0L
+                    val finishStart = System.nanoTime()
                     val heard = if (pushed && !ticket.cancelled) activeStream.finish() else Heard(null)
+                    if (pushed && !ticket.cancelled) stages.finishNs = (System.nanoTime() - finishStart).coerceAtLeast(0L)
                     ticket.stream = null
                     if (ticket.cancelled) return@execute
                     if (heard.text != null) {
@@ -801,7 +873,7 @@ internal class MicCapture(
                             complete(ticket, "No speech heard")
                             return@execute
                         }
-                        val formatted = SpokenText.format(trimmed, ticket.options, knownWordLookup(ticket.options))
+                        val formatted = formatTimed(ticket, trimmed, ticket.options)
                         if (formatted.isEmpty()) complete(ticket, "No speech heard")
                         else complete(ticket, dictationNote(note, heard.note), formatted, trimmed, ticket.options)
                         return@execute
@@ -827,7 +899,7 @@ internal class MicCapture(
                     return@execute
                 }
                 val options = heard.spoken?.let(ticket.options::writtenIn) ?: ticket.options
-                val formatted = SpokenText.format(rawText, options, knownWordLookup(options))
+                val formatted = formatTimed(ticket, rawText, options)
                 if (formatted.isEmpty()) complete(ticket, "No speech heard")
                 else complete(ticket, dictationNote(note, heard.note), formatted, rawText, options)
             } catch (_: UnsatisfiedLinkError) {
@@ -853,6 +925,8 @@ internal class MicCapture(
         queue.addLast(ticket)
         publish(current())
         transcriber.execute {
+            val taskAt = System.nanoTime()
+            if (ticket.stoppedAt != 0L) ticket.stages.transcriberWaitNs = (taskAt - ticket.stoppedAt).coerceAtLeast(0L)
             // Set before the check: cancel() either sees it and stops the decode, or this sees the ticket cancelled.
             decoding = ticket
             try {
@@ -906,7 +980,7 @@ internal class MicCapture(
                     } else complete(ticket, "No speech heard")
                     return@execute
                 }
-                val text = SpokenText.format(joined, options, knownWordLookup(options))
+                val text = formatTimed(ticket, joined, options)
                 if (text.isEmpty()) complete(ticket, "No speech heard")
                 else complete(ticket, dictationNote(note, resolved.firstNotNullOfOrNull { it.note }),
                     text, joined, options)
@@ -1186,20 +1260,51 @@ internal class MicCapture(
                     if (end.reached(edges, totalCount)) { if (ticket.tickAt == 0L) ticket.tickAt = System.nanoTime(); break }
                 }
                 val now = SystemClock.elapsedRealtime()
-                if (now - lastUpdate >= 75) {
+                if (now - lastUpdate >= 100) {
                     lastUpdate = now
                     main.post { if (active === ticket && phase == SpeechPhase.Listening) meter(rms.toFloat()) }
                 }
             }
         } finally {
-            try {
-                if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) record.stop()
-            } finally {
-                try { record.release() } finally {
-                    if (routedBt) runCatching { audioManager?.clearCommunicationDevice() }
-                    if (hasFocus) runCatching { audioManager?.abandonAudioFocusRequest(focusRequest) }
+            val cleanupAt = System.nanoTime()
+            val stages = ticket.stages
+            if (ticket.tickAt != 0L) stages.stopLoopNs = (cleanupAt - ticket.tickAt).coerceAtLeast(0L)
+            // AudioRecord.stop()/release() can block ~100 ms on the audio HAL. Queue the teardown on this
+            // single-thread recorder executor (after this task returns) so the tail reaches transcription
+            // immediately; a new dictation's recorder task waits behind it in the queue.
+            val rec = record
+            val am = audioManager
+            val focus = focusRequest
+            val bt = routedBt
+            val heldFocus = hasFocus
+            val cleanup = Runnable {
+                val tid = android.os.Process.myTid()
+                val oldPriority = runCatching { android.os.Process.getThreadPriority(tid) }.getOrDefault(0)
+                // This thread normally runs at audio priority; lower it while the audio HAL tears down so the
+                // cleanup cannot pre-empt the speech model finishing on the big cores.
+                runCatching { android.os.Process.setThreadPriority(tid, android.os.Process.THREAD_PRIORITY_BACKGROUND) }
+                try {
+                    try {
+                        if (rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                            val started = System.nanoTime()
+                            rec.stop()
+                            stages.stopRecordNs = System.nanoTime() - started
+                        }
+                    } finally {
+                        val releaseAt = System.nanoTime()
+                        try { rec.release() } finally {
+                            stages.stopReleaseNs = System.nanoTime() - releaseAt
+                            val cleanupStarted = System.nanoTime()
+                            if (bt) runCatching { am?.clearCommunicationDevice() }
+                            if (heldFocus) runCatching { am?.abandonAudioFocusRequest(focus) }
+                            stages.stopCleanupNs = System.nanoTime() - cleanupStarted
+                        }
+                    }
+                } finally {
+                    runCatching { android.os.Process.setThreadPriority(tid, oldPriority) }
                 }
             }
+            try { recorder.execute(cleanup) } catch (_: java.util.concurrent.RejectedExecutionException) { cleanup.run() }
         }
         ticket.stoppedAt = System.nanoTime()
         // Labs › Dictation sounds: the stop sound once the microphone is closed, so the recording never holds it; a

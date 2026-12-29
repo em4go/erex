@@ -48,6 +48,7 @@ import ly.anoma.hex.speech.engineFor
 import ly.anoma.hex.speech.SpeechModel
 import ly.anoma.hex.speech.Whisper
 import ly.anoma.hex.speech.lastDictation
+import ly.anoma.hex.speech.stageLines
 import ly.anoma.hex.typing.TypingPreferences
 
 /** Labs › Diagnostics (Hex Preview and debug builds, [BuildConfig.DIAGNOSTICS]): a plain-text report a tester copies and
@@ -666,6 +667,7 @@ internal fun lastDictationLines(t: DictationTimes?): String = buildString {
         append(", decoded again without your words: ${timings[8] / 1000} ms of the decode\n")
     }
     t.choice?.let { append("  ").append(languageWords(it, t.keptMs)).append('\n') }
+    t.stages?.let { append(stageLines(it, t.insertedMs)) }
 }
 
 /** Labs › Automatic listens for the language in the last dictation: the language written, whether that kept the keyboard's

@@ -87,6 +87,10 @@ internal object SpeechModel {
     private const val KEEP_MS = 120_000L
     private val timer = Executors.newSingleThreadScheduledExecutor { Thread(it, "Hex speech model").apply { isDaemon = true } }
     private var pending: ScheduledFuture<*>? = null
+    /** Generation of the pending keep check; release() invalidates an already-queued expiry. */
+    private var keepGeneration = 0L
+    /** System.nanoTime of the last speech-model activity; the timer checks it instead of being rescheduled per chunk. */
+    private var lastActivityAt = 0L
     private var handle = 0L
     /** The loaded model: the downloaded file's path, "" for the bundled one, null for none. */
     private var loaded: String? = null
@@ -367,11 +371,29 @@ internal object SpeechModel {
     fun releaseSoon() { timer.execute(::release) }
 
     @Synchronized private fun release() {
+        keepGeneration++
         pending?.cancel(false); pending = null
+        releaseLocked()
+    }
+
+    private fun releaseLocked() {
         unload(); freeParakeet()
         if (activeTinyAsrStreams > 0) { releaseDeferred = true; return }
         releaseDeferred = false
         freeTinyAsr()
+    }
+
+    /** The keep check runs once per idle window, not once per audio chunk: chunks only update [lastActivityAt]. */
+    private fun expire(gen: Long) {
+        synchronized(SpeechModel) {
+            if (gen != keepGeneration) return
+            pending = null
+            val idleMs = (System.nanoTime() - lastActivityAt) / 1_000_000
+            if (idleMs < KEEP_MS) {
+                val next = ++keepGeneration
+                pending = timer.schedule({ expire(next) }, KEEP_MS - idleMs, TimeUnit.MILLISECONDS)
+            } else releaseLocked()
+        }
     }
 
     /** Returns whether the downloaded model is the one loaded. */
@@ -581,9 +603,12 @@ internal object SpeechModel {
         return info.lowMemory || info.availMem < threshold
     }
 
+    /** Called under the SpeechModel lock: record the activity and only arm the timer when none is pending. */
     private fun keep() {
-        pending?.cancel(false)
-        pending = timer.schedule(::release, KEEP_MS, TimeUnit.MILLISECONDS)
+        lastActivityAt = System.nanoTime()
+        if (pending != null) return
+        val gen = ++keepGeneration
+        pending = timer.schedule({ expire(gen) }, KEEP_MS, TimeUnit.MILLISECONDS)
     }
 }
 

@@ -9,12 +9,13 @@ Full licence: tinyasr-gpl-3.0.txt.
 
 Modification notice (GPL-3.0 section 5(a), dated 2026-12-29):
 Erex's build (android/app/build.gradle.kts) applies build-time modifications to the tinyasr source:
-- Patches src/par.rs to disable Rust's std::thread::Builder::spawn and supplies Erex's own C++ thread pool via tinyasr_set_parallel_for (to avoid importing prctl(PR_SET_NAME)).
+- Patches src/par.rs to drop the worker thread name so Rust's std::thread spawn does not import prctl (PR_SET_NAME); TinyASR keeps its built-in adaptive thread pool.
 - Appends [workspace] to Cargo.toml so Cargo builds tinyasr as an isolated workspace.
 - Patches src/model.rs to store shared/lang_size and encode non-English context-biasing phrases with shared + the language's own BPE block (avoiding EN/ES token-ID collisions).
 - Patches src/context.rs to allow up to 100 explicit hotword phrases and up to 16 BPE tokens per phrase.
+- Patches src/lib.rs and src/file.rs to cache the last explicit-phrase context graph per loaded model so repeated dictations with the same vocabulary skip the BPE graph build.
 - Patches src/ffi.rs and include/tinyasr.h to expose tinyasr_file_set_context_phrases for direct explicit-phrase context biasing.
-- Patches src/file.rs to stop splitting streamed dictation at short breathing pauses: the end-of-turn head no longer turns a comma into a full stop mid-sentence, pieces break only at 3 s of silence, a file-mode 30 s cap (instead of the live session's 20 s) or end of audio, and the head still chooses "." vs "..." for the final sentence.
+- Patches src/file.rs so streamed dictation splits at a clear end of turn (P > 0.85), 3 s of silence or a file-mode 30 s cap (instead of the live session's 20 s), keeping short breathing pauses inside the sentence (no comma-to-full-stop splits); a piece ended by the head reuses its encoder pass, and EOF closes with a full stop without the end-of-turn head's second encoder+greedy pass because Erex formats final punctuation and strips the synthetic "...".
 
 2. TinyASR speech model (downloaded on demand, not bundled in the APK)
 Source: https://huggingface.co/TelegramMessenger/TinyASR

@@ -4,18 +4,20 @@
 
 #include <algorithm>
 #include <atomic>
-#include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <vector>
 
 #include "tinyasr.h"
+
+// Rust's std::thread::Builder::spawn still references prctl(PR_SET_NAME) even without a thread name.
+// Wrap it locally so libhextinyasr never imports prctl (app/src/main/cpp/check-imports.cmake).
+extern "C" int __wrap_prctl(int, ...) { return 0; }
 
 // Labs › Fast Spanish dictation (TinyASR): Telegram's INT4 Zipformer model through libtinyasr.a,
 // on the CPU only, with runtime ARM64 SIMD dispatch (i8mm -> dotprod -> NEON). The library is loaded
@@ -78,110 +80,9 @@ struct AffinityGuard {
     }
 };
 
-// Reusable C++ thread pool supplied to tinyasr via tinyasr_set_parallel_for, avoiding Rust's
-// std::thread::Builder::name -> prctl(PR_SET_NAME) import forbidden by check-imports.cmake.
-struct TinyAsrPool {
-    std::mutex call_mu;
-    std::mutex mu;
-    std::condition_variable cv;
-    std::condition_variable cv_done;
-    std::vector<std::thread> workers;
-    tinyasr_task cur_task = nullptr;
-    void *cur_ctx = nullptr;
-    size_t cur_n = 0;
-    std::atomic<size_t> next_idx{0};
-    uint64_t epoch = 0;
-    size_t active_workers = 0;
-    bool stop = false;
-
-    TinyAsrPool(int threads, jlong mask) {
-        if (threads <= 1) return;
-        // Workers spawned inside AffinityGuard inherit the performance-core affinity mask.
-        AffinityGuard pin(mask);
-        workers.reserve(static_cast<size_t>(threads - 1));
-        for (int i = 1; i < threads; ++i) {
-            workers.emplace_back([this] { worker_loop(); });
-        }
-    }
-
-    ~TinyAsrPool() {
-        {
-            std::lock_guard<std::mutex> lock(mu);
-            stop = true;
-            ++epoch;
-        }
-        cv.notify_all();
-        for (auto &w : workers) {
-            if (w.joinable()) w.join();
-        }
-    }
-
-    void worker_loop() {
-        uint64_t seen = 0;
-        for (;;) {
-            tinyasr_task t = nullptr;
-            void *c = nullptr;
-            size_t count = 0;
-            {
-                std::unique_lock<std::mutex> lock(mu);
-                cv.wait(lock, [&] { return stop || epoch != seen; });
-                if (stop) return;
-                seen = epoch;
-                t = cur_task;
-                c = cur_ctx;
-                count = cur_n;
-            }
-            for (;;) {
-                const size_t i = next_idx.fetch_add(1, std::memory_order_relaxed);
-                if (i >= count) break;
-                t(c, i);
-            }
-            {
-                std::lock_guard<std::mutex> lock(mu);
-                if (--active_workers == 0) cv_done.notify_one();
-            }
-        }
-    }
-
-    void run(size_t n, tinyasr_task task, void *ctx) {
-        if (!task || n == 0) return;
-        if (n == 1 || workers.empty()) {
-            for (size_t i = 0; i < n; ++i) task(ctx, i);
-            return;
-        }
-        std::lock_guard<std::mutex> call_lock(call_mu);
-        {
-            std::lock_guard<std::mutex> lock(mu);
-            cur_task = task;
-            cur_ctx = ctx;
-            cur_n = n;
-            next_idx.store(0, std::memory_order_relaxed);
-            active_workers = workers.size();
-            ++epoch;
-        }
-        cv.notify_all();
-        for (;;) {
-            const size_t i = next_idx.fetch_add(1, std::memory_order_relaxed);
-            if (i >= n) break;
-            task(ctx, i);
-        }
-        std::unique_lock<std::mutex> lock(mu);
-        cv_done.wait(lock, [&] { return active_workers == 0; });
-    }
-};
-
-static void run_parallel_for(void *user, size_t n, tinyasr_task task, void *ctx) {
-    static_cast<TinyAsrPool *>(user)->run(n, task, ctx);
-}
-
-// Fast-core affinity masks and reusable pools kept per loaded model, matching hexspeech.cpp and hexenglish.cpp.
-struct ModelState {
-    jlong mask = 0;
-    std::unique_ptr<TinyAsrPool> pool;
-};
-
+// Fast-core affinity masks kept per loaded model, matching hexspeech.cpp and hexenglish.cpp.
 static std::mutex models_lock;
-static std::unordered_map<tinyasr_models *, ModelState> models_map;
+static std::unordered_map<tinyasr_models *, jlong> models_map;
 
 static bool hex_digit(char c, uint8_t &out) {
     if (c >= '0' && c <= '9') { out = static_cast<uint8_t>(c - '0'); return true; }
@@ -314,21 +215,17 @@ Java_ly_anoma_hex_speech_TinyAsr_load(JNIEnv *env, jobject, jstring modelFile, j
         if (mask == 0) n_threads = unpinned_threads(n_threads);
         char err[512] = {};
         tinyasr_models *m = nullptr;
-        std::unique_ptr<TinyAsrPool> pool;
         {
             AffinityGuard pin(mask);
             m = tinyasr_load_file(modelPath, vadPath, err, sizeof(err));
-            if (m && n_threads > 1) {
-                pool = std::make_unique<TinyAsrPool>(n_threads, mask);
-                tinyasr_set_parallel_for(m, run_parallel_for, pool.get(), static_cast<uint32_t>(n_threads));
-            }
+            if (m && n_threads > 1) tinyasr_set_threads(m, static_cast<uint32_t>(n_threads));
         }
         env->ReleaseStringUTFChars(vadFile, vadPath);
         env->ReleaseStringUTFChars(modelFile, modelPath);
         if (!m) return 0;
         {
             std::lock_guard<std::mutex> hold(models_lock);
-            models_map.emplace(m, ModelState{mask, std::move(pool)});
+            models_map.emplace(m, mask);
         }
         return reinterpret_cast<jlong>(m);
     } catch (...) {
@@ -341,17 +238,11 @@ Java_ly_anoma_hex_speech_TinyAsr_free(JNIEnv *, jobject, jlong handle) {
     try {
         auto m = reinterpret_cast<tinyasr_models *>(handle);
         if (!m) return;
-        ModelState state;
         {
             std::lock_guard<std::mutex> hold(models_lock);
-            auto found = models_map.find(m);
-            if (found != models_map.end()) {
-                state = std::move(found->second);
-                models_map.erase(found);
-            }
+            models_map.erase(m);
         }
         tinyasr_free(m);
-        // state.pool destructs here after tinyasr_free has released references to it.
     } catch (...) {}
 }
 
@@ -497,7 +388,7 @@ Java_ly_anoma_hex_speech_TinyAsr_decode(JNIEnv *env, jobject, jlong handle, jsho
         {
             std::lock_guard<std::mutex> hold(models_lock);
             auto found = models_map.find(m);
-            if (found != models_map.end()) mask = found->second.mask;
+            if (found != models_map.end()) mask = found->second;
         }
 
         std::vector<std::string> pieces;
@@ -535,7 +426,7 @@ Java_ly_anoma_hex_speech_TinyAsr_streamOpen(JNIEnv *env, jobject, jlong handle, 
         {
             std::lock_guard<std::mutex> hold(models_lock);
             auto found = models_map.find(m);
-            if (found != models_map.end()) mask = found->second.mask;
+            if (found != models_map.end()) mask = found->second;
         }
 
         tinyasr_file *f = nullptr;

@@ -20,7 +20,6 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.TextView
 import ly.anoma.hex.R
 import ly.anoma.hex.speech.SpeechPhase
@@ -122,7 +121,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     private val hexFace = View(context)
     private val mark = ImageView(context)
     private val check = ImageView(context)
-    private val spinner = ProgressBar(context, null, 0, android.R.style.Widget_Material_ProgressBar_Small)
+    private val spinner = DotSpinnerView(context)
 
     private var idle = true
     /** Labs › Keyboard › Hex key on the left, as [placeHexKey] last laid the strip out. */
@@ -301,7 +300,6 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             addView(mark, LayoutParams(px(KeyboardMetrics.MARK), px(KeyboardMetrics.MARK), Gravity.CENTER))
             check.setImageResource(R.drawable.ic_check); check.imageTintList = ColorStateList.valueOf(ink)
             addView(check, LayoutParams(dp(19), dp(19), Gravity.CENTER))
-            spinner.indeterminateTintList = ColorStateList.valueOf(ink)
             spinner.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             addView(spinner, LayoutParams(dp(18), dp(18), Gravity.CENTER))
             setOnClickListener { ime.toggleSpeech() }
@@ -659,6 +657,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         if (!menuVisible) { statusText.isClickable = false; menuKey.text = context.getString(R.string.keyboard_menu_open); statusText.text = hint }
         if (idle != wasIdle) showIdle(idle)
         spinner.visibility = if (processing) VISIBLE else GONE
+        if (processing) spinner.start() else spinner.stop()
         check.visibility = if (!idle && !processing) VISIBLE else GONE
         hexKey.contentDescription = context.getString(when {
             idle -> R.string.keyboard_hex

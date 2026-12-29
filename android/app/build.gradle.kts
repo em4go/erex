@@ -97,10 +97,11 @@ val prepareTinyAsr by tasks.registering {
     inputs.property("url", tarballUrl)
     inputs.property("sha256", tinyAsrTarballSha256)
     inputs.property("ndkVersion", "27.2.12479018")
-    inputs.property("hostThreadPool", true)
+    inputs.property("hostThreadPool", 2)
     inputs.property("contextPhrasesPatch", 1)
-    inputs.property("noShortPauseEouPatch", 1)
+    inputs.property("noShortPauseEouPatch", 2)
     inputs.property("fileCap30sPatch", 1)
+    inputs.property("contextCachePatch", 1)
     val outLib = tinyAsrPrebuiltDir.map { it.file("arm64-v8a/libtinyasr.a") }
     val outHeader = tinyAsrPrebuiltDir.map { it.file("include/tinyasr.h") }
     outputs.files(outLib, outHeader)
@@ -159,8 +160,8 @@ val prepareTinyAsr by tasks.registering {
         if (!cargoText.contains("[workspace]")) {
             cargoToml.writeText("$cargoText\n[workspace]\n")
         }
-        // Remove Rust thread spawning so libtinyasr.a does not pull in std::sys::thread::unix::set_name -> prctl@LIBC;
-        // hextinyasr.cpp supplies its own C++ thread pool via tinyasr_set_parallel_for.
+        // Drop the Rust thread name so std::thread spawn does not pull in std::sys::thread::unix::set_name -> prctl@LIBC;
+        // TinyASR keeps its built-in adaptive thread pool, which is faster than a C++ condition_variable pool.
         fun patchFile(relPath: String, needle: String, replacement: String, label: String) {
             val f = srcDir.resolve(relPath)
             val text = f.readText()
@@ -173,8 +174,109 @@ val prepareTinyAsr by tasks.registering {
         patchFile(
             "src/par.rs",
             """std::thread::Builder::new().name("tinyasr".into()).spawn(move || worker(&sh))""",
-            """Err::<std::thread::JoinHandle<()>, _>(std::io::Error::other("host pool only"))""",
-            "host pool only"
+            """std::thread::Builder::new().spawn(move || worker(&sh))""",
+            "rust pool without thread name"
+        )
+        // Cache the last explicit-phrase context graph on Models: repeated dictations with the same vocabulary
+        // skip the BPE graph build (~11 ms on a Dimensity 7200 for 80 terms).
+        patchFile(
+            "src/lib.rs",
+            """/// The loaded models; read-only, so one instance can serve several sessions.
+pub struct Models {""",
+            """/// Last context-biasing graph built for a stream, so repeated dictations with the same vocabulary reuse it.
+#[cfg(feature = "std")]
+struct ContextCache {
+    lang: usize,
+    score: f32,
+    phrases: Vec<String>,
+    graph: Option<crate::context::ContextGraph>,
+}
+
+/// The loaded models; read-only, so one instance can serve several sessions.
+pub struct Models {""",
+            "context cache struct"
+        )
+        patchFile(
+            "src/lib.rs",
+            """    #[cfg(feature = "std")]
+    exec: Option<alloc::sync::Arc<par::Exec>>,
+}""",
+            """    #[cfg(feature = "std")]
+    exec: Option<alloc::sync::Arc<par::Exec>>,
+    #[cfg(feature = "std")]
+    ctx_cache: std::sync::Mutex<Option<ContextCache>>,
+}""",
+            "context cache field"
+        )
+        patchFile(
+            "src/lib.rs",
+            """            para: None,
+            #[cfg(feature = "std")]
+            exec: None,
+        })
+    }
+
+    /// Load models directly from disk paths.""",
+            """            para: None,
+            #[cfg(feature = "std")]
+            exec: None,
+            #[cfg(feature = "std")]
+            ctx_cache: std::sync::Mutex::new(None),
+        })
+    }
+
+    /// Load models directly from disk paths.""",
+            "context cache load init"
+        )
+        patchFile(
+            "src/lib.rs",
+            """            asr: crate::model::Model::from_file(asr.as_ref())?,
+            vad: Vad::from_onnx(&vad_bytes)?,
+            para: None,
+            exec: None,
+        })""",
+            """            asr: crate::model::Model::from_file(asr.as_ref())?,
+            vad: Vad::from_onnx(&vad_bytes)?,
+            para: None,
+            exec: None,
+            ctx_cache: std::sync::Mutex::new(None),
+        })""",
+            "context cache load_file init"
+        )
+        patchFile(
+            "src/lib.rs",
+            """    /// Bind an optional `tinypar` paragraph / line-break model (`.tpar`, uncompressed). `None` disables paragraphing.
+    pub fn set_para(&mut self, para: Option<&[u8]>) -> Result<(), &'static str> {""",
+            """    /// Cached context biasing graph for explicit phrases; repeated dictations with the same vocabulary reuse it.
+    pub(crate) fn context_phrases(&self, lang: usize, phrases: &[&str], score: f32) -> Option<crate::context::ContextGraph> {
+        #[cfg(feature = "std")]
+        {
+            let key: Vec<String> = phrases.iter().map(|s| (*s).to_string()).collect();
+            let mut cache = self.ctx_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(c) = cache.as_ref() {
+                if c.lang == lang && c.score == score && c.phrases == key {
+                    return c.graph.clone();
+                }
+            }
+            let graph = self.asr.build_context_phrases(lang, phrases, score);
+            *cache = Some(ContextCache { lang, score, phrases: key, graph: graph.clone() });
+            graph
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            self.asr.build_context_phrases(lang, phrases, score)
+        }
+    }
+
+    /// Bind an optional `tinypar` paragraph / line-break model (`.tpar`, uncompressed). `None` disables paragraphing.
+    pub fn set_para(&mut self, para: Option<&[u8]>) -> Result<(), &'static str> {""",
+            "context cache method"
+        )
+        patchFile(
+            "src/file.rs",
+            """        self.ctx_graph = self.m.asr.build_context_phrases(self.lang, phrases, score);""",
+            """        self.ctx_graph = self.m.context_phrases(self.lang, phrases, score);""",
+            "file uses cached context graph"
         )
         // Store shared/lang_size on Model and encode non-English context biasing phrases with shared + the
         // language's own BPE block, avoiding EN/ES ID tie-break collisions (non-English decoders never emit EN IDs).
@@ -307,36 +409,47 @@ void tinyasr_file_set_context_phrases(tinyasr_file *f, const char *const *phrase
                                       size_t count, float score);""",
             "header tinyasr_file_set_context_phrases"
         )
-        // Erex streams live dictation audio into `Transcription`: a short breath pause (0.48–1 s) must not split the
-        // phrase, replace a comma with a full stop or capitalize the next word. Keep the end-of-turn head only for
-        // closing the final sentence ("." vs "..."); live pieces break at 3 s of silence or a 30 s file cap (the live
-        // session's 20 s CAP stays unchanged), matching the other Android speech models.
+        // Erex streams live dictation audio into `Transcription`: only a clear end of turn (P > 0.85) ends a piece,
+        // so short breathing pauses do not turn commas into full stops, while real sentence ends still cut and reuse
+        // the head's encoder pass. Pieces also end at 3 s of silence or a 30 s file cap (the live session's 20 s CAP
+        // stays unchanged). The final sentence skips the head's second encoder+greedy pass; Erex formats its final
+        // punctuation and strips the synthetic "...".
         patchFile(
             "src/file.rs",
             """/// Frames of silence that end a sentence.
 const LONG: usize = 75;""",
             """/// Frames of silence that end a sentence.
 const LONG: usize = 75;
-/// Erex gives `Transcription` live microphone audio, not a finished recording: splitting on the end-of-turn head
-/// at short breathing pauses turns commas into full stops. Close the final sentence with the head instead, and
-/// keep `LONG` silence and `FILE_CAP` as the live piece bounds.
-const END_ON_EOU_HEAD: bool = false;
+/// Erex streams live dictation audio into `Transcription`: only a clear end of turn ends a piece, so short breathing
+/// pauses do not turn commas into full stops. Real sentence ends still cut and reuse the head's encoder pass; the
+/// final sentence skips its second encoder pass because Erex formats the final punctuation.
+const EOU_SPLIT_PROBABILITY: f32 = 0.85;
 /// Longest piece decoded at once in file mode: 30 s, matching the other Android models' cap, since TinyASR is fast
 /// enough to decode a 30 s stop tail without the pauses a smaller cap would introduce.
 const FILE_CAP: i64 = 30 * SR;""",
-            "file no short-pause EOU split and 30s cap"
+            "file conservative EOU split and 30s cap"
         )
         patchFile(
             "src/file.rs",
-            """                if quiet == 6 && self.m.asr.has_head() {""",
-            """                if END_ON_EOU_HEAD && quiet == 6 && self.m.asr.has_head() {""",
-            "file EOU split condition"
+            """                            if p.is_some_and(|p| p > 0.5) {
+                                pre = e.map(|e| (map, e));""",
+            """                            if p.is_some_and(|p| p > EOU_SPLIT_PROBABILITY) {
+                                pre = e.map(|e| (map, e));""",
+            "file EOU pre threshold"
+        )
+        patchFile(
+            "src/file.rs",
+            """                        if p.is_some_and(|p| p > 0.5) {
+                            b = (b + 6).min(n);""",
+            """                        if p.is_some_and(|p| p > EOU_SPLIT_PROBABILITY) {
+                            b = (b + 6).min(n);""",
+            "file EOU split threshold"
         )
         patchFile(
             "src/file.rs",
             """use crate::session::{CAP, FR, PAD, SR, close, compress, longest_pause, open_end};""",
-            """use crate::session::{FR, PAD, SR, close, compress, longest_pause, open_end};""",
-            "file import without session CAP"
+            """use crate::session::{FR, SR, close, compress, longest_pause, open_end};""",
+            "file import without session CAP and PAD"
         )
         patchFile(
             "src/file.rs",
@@ -347,11 +460,11 @@ const FILE_CAP: i64 = 30 * SR;""",
 //! keeps its words up to the last . ? ! (else up to its longest pause) and the rest is decoded again with the next
 //! piece, as the live session does.""",
             """//! recordings (tens of minutes or hours) use constant RAM (~2–3 MiB). Each piece runs from the end of the last one to
-//! 3 s of silence or at most `FILE_CAP` (30 s); Erex keeps the end-of-turn head for closing the final sentence only,
-//! so breathing pauses stay inside the piece. It is decoded with the live session's pause compression and left
-//! context; a piece cut at `FILE_CAP` keeps its words up to the last . ? ! (else up to its longest pause) and the rest
-//! is decoded again with the next piece, as the live session does.""",
-            "file doc comments 30s"
+//! a clear end of turn (P > 0.85, reusing the head's encoder pass), 3 s of silence or at most `FILE_CAP` (30 s); short
+//! breathing pauses stay inside the piece. It is decoded with the live session's pause compression and left context;
+//! a piece cut at `FILE_CAP` keeps its words up to the last . ? ! (else up to its longest pause) and the rest is
+//! decoded again with the next piece, as the live session does. The final punctuation needs no EOU pass.""",
+            "file doc comments conservative EOU 30s"
         )
         patchFile(
             "src/file.rs",
@@ -368,8 +481,30 @@ const FILE_CAP: i64 = 30 * SR;""",
         patchFile(
             "src/file.rs",
             """                // Before EOF, wait until the piece reaches a boundary (EOU, 3 s silence, or 20 s cap)""",
-            """                // Before EOF, wait until the piece reaches a boundary (3 s silence or 30 s cap)""",
+            """                // Before EOF, wait until the piece reaches a boundary (clear EOU, 3 s silence or 30 s cap)""",
             "file boundary comment"
+        )
+        patchFile(
+            "src/file.rs",
+            """                } else if last && ws.last().is_some_and(|w| open_end(&w.w, &self.m.asr.langs[self.lang])) {
+                    // the audio ends inside the sentence, with no mark or a plain full stop: the end-of-turn head (as
+                    // live, on the turn with at least 0.24 s of silence after it) gives a full stop if the speaker had
+                    // finished, "..." if not
+                    let from = self.open0.max(b.saturating_sub(750));
+                    let mut turn = self.audio_slice(from, b).to_vec();
+                    turn.resize(turn.len() + (PAD as usize - quiet.min(PAD as usize)) * FR as usize, 0.0);
+                    if let (Some(p), Some(w)) = (self.m.eou(&turn, self.lang), ws.last_mut()) {
+                        w.w = close(&w.w, p > 0.5, &self.m.asr.langs[self.lang]);
+                    }
+                }""",
+            """                } else if last && ws.last().is_some_and(|w| open_end(&w.w, &self.m.asr.langs[self.lang])) {
+                    // Erex's formatter owns the final punctuation and strips the synthetic "...": close with a full stop
+                    // without the end-of-turn head's second encoder+greedy pass over the last turn.
+                    if let Some(w) = ws.last_mut() {
+                        w.w = close(&w.w, true, &self.m.asr.langs[self.lang]);
+                    }
+                }""",
+            "file EOF close without EOU second pass"
         )
 
         val ndkBin = android.ndkDirectory.resolve("toolchains/llvm/prebuilt")

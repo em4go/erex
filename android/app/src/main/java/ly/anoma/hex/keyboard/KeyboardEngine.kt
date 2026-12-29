@@ -10,6 +10,7 @@ import java.util.concurrent.Executor
 import ly.anoma.hex.speech.DictationEdit
 import ly.anoma.hex.speech.DictationEdits
 import ly.anoma.hex.speech.DictationText
+import ly.anoma.hex.speech.DictationTrace
 import ly.anoma.hex.speech.Spoken
 import ly.anoma.hex.speech.SpokenText
 import ly.anoma.hex.typing.AdaptiveTouch
@@ -2195,27 +2196,47 @@ internal class KeyboardEngine(
      * keep the dictation instead of losing it silently. */
     fun insertDictation(text: String, language: String?, signature: Boolean = false, heard: String? = null,
                         learn: Boolean = false): Boolean {
+        val trace = DictationTrace.current
+        val startedAt = System.nanoTime()
+        var mark = startedAt
         if (!target.connected) return false
         endComposing()
+        trace?.endComposingNs = System.nanoTime() - mark
+        mark = System.nanoTime()
         val before = if (secure) null else target.before(maxOf(64, continuation.reach))
-        // The lab's anchors; off, the single character spacing has always read.
-        val after = target.after(if (learn || usageAllowed) DictationTracker.anchorLength else 1)
+        trace?.readBeforeNs = System.nanoTime() - mark
+        mark = System.nanoTime()
+        // The lab's anchors, or the undo anchor's 16 characters, read in one call: reading them again after the
+        // commit blocked on the target app's main thread (3–22 ms on Chrome) and was the costliest insert step.
+        val afterLen = maxOf(if (learn || usageAllowed) DictationTracker.anchorLength else 1, if (secure) 1 else 16)
+        val after = target.after(afterLen)
+        trace?.readAfterNs = System.nanoTime() - mark
+        mark = System.nanoTime()
         val standalone = continuation.standalone(before)
         val result = shapeDictation(text, language, before, after, standalone, signature)
+        trace?.shapeNs = System.nanoTime() - mark
         val trackedText = result
         // The dictation before is judged against the field as it is now, never the one this call is about to add.
+        trace?.let { it.previousTracked = tracker.isTracking; it.observePending = dictationObservePending }
+        mark = System.nanoTime()
         flushDictationObserve()
+        trace?.flushObserveNs = System.nanoTime() - mark
+        mark = System.nanoTime()
         tracker.settle()
+        trace?.trackerSettleNs = System.nanoTime() - mark
+        mark = System.nanoTime()
         val committed = result.isNotEmpty() && commitToTarget(result)
+        trace?.commitNs = System.nanoTime() - mark
         if (committed) {
+            mark = System.nanoTime()
             if (usageAllowed) Usage.dictationInserted(language)
             adaptive?.forget()
             continuation.record(if (signature) trackedText else null)
-            if (!secure) {
-                if (!keyEventEditor) recordEdit("", result)
-                offerUndo(Dictated(trackedText, target.after(16).orEmpty()))
-            }
+            if (!secure && !keyEventEditor) recordEdit("", result)
+            trace?.insertPrepNs = System.nanoTime() - mark
+            if (!secure) offerUndo(Dictated(trackedText, after.orEmpty().take(16)))
             if (feedback.keyboardTools) surface?.toolsChanged()
+            mark = System.nanoTime()
             val words = DictationText.words(trackedText).size
             // A signed dictation carries a line Hex added, not just what was said: it is never tracked.
             // The study follows the same dictations (decoupled, see [tracker]); usageAllowed already implies
@@ -2225,7 +2246,9 @@ internal class KeyboardEngine(
                 !keyEventEditor && words in 1..DictationEdits.maxWords)
                 tracker.inserted(heard, trackedText, before, after, learn = learn && learnsTyping)
             scheduleDictationCheck()
+            trace?.trackerInsertNs = System.nanoTime() - mark
         }
+        trace?.engineInsertNs = System.nanoTime() - startedAt
         return committed
     }
 
