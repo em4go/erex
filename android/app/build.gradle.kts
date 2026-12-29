@@ -309,7 +309,8 @@ void tinyasr_file_set_context_phrases(tinyasr_file *f, const char *const *phrase
         )
         // Erex streams live dictation audio into `Transcription`: a short breath pause (0.48–1 s) must not split the
         // phrase, replace a comma with a full stop or capitalize the next word. Keep the end-of-turn head only for
-        // closing the final sentence ("." vs "..."); live pieces still break at 3 s of silence or the 20 s cap.
+        // closing the final sentence ("." vs "..."); live pieces break at 3 s of silence or a 30 s file cap (the live
+        // session's 20 s CAP stays unchanged), matching the other Android speech models.
         patchFile(
             "src/file.rs",
             """/// Frames of silence that end a sentence.
@@ -318,28 +319,18 @@ const LONG: usize = 75;""",
 const LONG: usize = 75;
 /// Erex gives `Transcription` live microphone audio, not a finished recording: splitting on the end-of-turn head
 /// at short breathing pauses turns commas into full stops. Close the final sentence with the head instead, and
-/// keep `LONG` silence and `CAP` as the live piece bounds.
-const END_ON_EOU_HEAD: bool = false;""",
-            "file no short-pause EOU split constant"
+/// keep `LONG` silence and `FILE_CAP` as the live piece bounds.
+const END_ON_EOU_HEAD: bool = false;
+/// Longest piece decoded at once in file mode: 30 s, matching the other Android models' cap, since TinyASR is fast
+/// enough to decode a 30 s stop tail without the pauses a smaller cap would introduce.
+const FILE_CAP: i64 = 30 * SR;""",
+            "file no short-pause EOU split and 30s cap"
         )
         patchFile(
             "src/file.rs",
             """                if quiet == 6 && self.m.asr.has_head() {""",
             """                if END_ON_EOU_HEAD && quiet == 6 && self.m.asr.has_head() {""",
             "file EOU split condition"
-        )
-        // TinyASR is fast enough to decode a 30 s piece, matching the cap of the other Android speech models;
-        // keep the live-session CAP at 20 s and use 30 s only for streamed dictation files.
-        patchFile(
-            "src/file.rs",
-            """/// keep `LONG` silence and `CAP` as the live piece bounds.
-const END_ON_EOU_HEAD: bool = false;""",
-            """/// keep `LONG` silence and `FILE_CAP` as the live piece bounds.
-const END_ON_EOU_HEAD: bool = false;
-/// Longest piece decoded at once in file mode: 30 s, matching the other Android models' cap, since TinyASR is fast
-/// enough to decode a 30 s stop tail without the pauses a smaller cap would introduce.
-const FILE_CAP: i64 = 30 * SR;""",
-            "file 30s cap constant"
         )
         patchFile(
             "src/file.rs",
