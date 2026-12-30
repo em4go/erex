@@ -202,4 +202,26 @@ class RetroactiveRepairTest {
         }
         assertEquals("mamá", repair.reviseSwipe(swipe, "cumple", policy(), esDecoder, neural, false)?.to)
     }
+
+    @Test fun aSwipeRepairUsesSpanishGrammarBeforeTheNextWord() {
+        val se = RetroactiveRepair.SwipeSnapshot(
+            word = "se", alternatives = listOf("sé", "de"), before = "no ", previous = "no",
+            after = "", at = 1_000, field = 0, language = "es",
+        )
+        assertEquals("sé", repair.reviseSwipe(se, "qué", policy(), esDecoder, null, false)?.to)
+        val start = RetroactiveRepair.SwipeSnapshot(
+            word = "que", alternatives = listOf("qué", "de"), before = "", previous = null,
+            after = "", at = 1_000, field = 0, language = "es",
+        )
+        assertEquals("qué", repair.reviseSwipe(start, "hora", policy(), esDecoder, null, false)?.to)
+    }
+
+    @Test fun aSwipeIsNotRepairedOnWeakPairEvidenceWithoutTheNeuralModel() {
+        val swipe = RetroactiveRepair.SwipeSnapshot(
+            word = "rabiosa", alternatives = listOf("esboza", "rabia", "realiza"), before = "está ",
+            previous = "está", after = "", at = 1_000, field = 0, language = "es",
+        )
+        assertNull(repair.reviseSwipe(swipe, "por", policy(), esDecoder, null, false))
+    }
+
 }

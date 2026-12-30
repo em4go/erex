@@ -277,12 +277,27 @@ internal class RetroactiveRepair {
         val previousIndex = previous?.let(model::index) ?: -1
         val litIndex = model.index(lit)
         val nextIndex = model.index(nextLower)
+        val (beforePrevious, _) = TypingWord.previousTwoWords(snapshot.before)
+        if (model.language == "es") {
+            val grammar = SpanishGrammar.revisePrevious(lit, previous, beforePrevious, nextLower,
+                TypingWord.startsSentence(snapshot.before), model)
+            if (grammar != null && !grammar.equals(lit, ignoreCase = true)) {
+                val reading = snapshot.alternatives.firstOrNull { it.equals(grammar, ignoreCase = true) }
+                if (reading != null) {
+                    val cased = matchCase(snapshot.word, reading)
+                    if (!cased.equals(snapshot.word, ignoreCase = true) &&
+                        !isSuppressed(snapshot.language, lit, cased) &&
+                        !policy.blocked(snapshot.language, snapshot.word, cased)) {
+                        return Revision(snapshot.word, cased)
+                    }
+                }
+            }
+        }
         val hasLeftLit = previous != null && model.hasPair(previous, lit)
         val hasRightLit = model.hasPair(lit, nextLower)
         val clLit = pairCost(model, lit, litIndex, previousIndex)
         val crLit = pairCost(model, nextLower, nextIndex, litIndex)
         val personal = decoder.personalLanguage
-        val (beforePrevious, _) = TypingWord.previousTwoWords(snapshot.before)
         val litBonus = personal?.personalBonus(snapshot.language, lit, previous, beforePrevious) ?: 0.0
 
         var best: String? = null
@@ -314,11 +329,23 @@ internal class RetroactiveRepair {
             val blended = blendScores(leftGain + rightGain, leftGain, rightGain, neuralScores, nWords, idx + 1)
             if (!hasRightPair && !blended.neural) continue
             if (previous != null && hasLeftLit && !model.hasPair(previous, word) && !blended.neural) continue
-            val strongRight = blended.right >= 1.5 || (!hasRightLit && blended.right >= 1.0 && blended.total >= 5.5)
-            if (!strongRight || blended.left < -0.25) continue
+            // The Spanish pair model alone over-corrected correct swipes on the held-out replay; require
+            // a much clearer win when no neural sentence model supports a Spanish replacement. With the
+            // neural model (and for the other layouts that passed their existing checks) keep the old
+            // calibrated thresholds.
+            val strictSpanish = model.language == "es" && !blended.neural
+            val strongRight = if (strictSpanish) {
+                blended.right >= 5.0
+            } else {
+                blended.right >= 1.5 || (!hasRightLit && blended.right >= 1.0 && blended.total >= 5.5)
+            }
+            val minLeft = if (strictSpanish) 0.0 else -0.25
+            if (!strongRight || blended.left < minLeft) continue
 
             val net = decoder.languageWeight * blended.total
-            if (blended.total >= 4.5 && net >= 5.5 && net > bestScore) {
+            val minTotal = if (strictSpanish) 8.0 else 4.5
+            val minNet = if (strictSpanish) 8.0 else 5.5
+            if (blended.total >= minTotal && net >= minNet && net > bestScore) {
                 best = reading
                 bestScore = net
             }

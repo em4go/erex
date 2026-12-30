@@ -65,7 +65,8 @@ public final class SwipeReplay {
                     }
                     long start = System.nanoTime();
                     SwipeDecoder.Reading reading = reader.decode(xs, ys, ts, n, grid, previous, 8);
-                    List<String> ranked = reader.ranked(reading.getCandidates());
+                    List<String> ranked = reader.ranked(reading.getCandidates(),
+                        previous == null ? Collections.emptyList() : Collections.singletonList(previous));
                     long spent = System.nanoTime() - start;
                     if (pass == 0) continue;
                     nanos.add(spent);
