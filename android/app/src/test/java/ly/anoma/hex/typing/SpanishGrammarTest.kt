@@ -178,4 +178,36 @@ class SpanishGrammarTest {
             "debito", "credito", "creditos", "merito", "triangulo", "angulo", "angulos",
             "frio", "ordenes") })
     }
+
+    @Test fun extendedPreviousWordRulesAndGuards() {
+        fun prev(text: String, previous: String?, next: String, starts: Boolean = false) =
+            SpanishGrammar.revisePrevious(text, previous, null, next, starts, esModel)
+        assertEquals("él", prev("el", null, "invitó"))
+        assertEquals("él", prev("el", null, "siempre"))
+        assertNull(prev("el", null, "recién"))
+        assertNull(prev("el", null, "dominó"))
+        assertEquals("sé", prev("se", null, "que", starts = true))
+        assertEquals("sé", prev("se", "no", "mucho"))
+        assertEquals("dé", prev("de", "te", "miedo"))
+        assertEquals("té", prev("te", "tomar", "algo"))
+        assertEquals("perro", prev("pero", "el", "ladra"))
+        assertEquals("tú", prev("tu", null, "has"))
+        assertEquals("sí", prev("si", null, "que", starts = true))
+        assertEquals("está", prev("esta", null, "bien"))
+        assertEquals("está", prev("esta", null, "en"))
+        // Guards: valid unaccented readings must stay.
+        assertNull(prev("aun", "y", "así"))
+        assertNull(prev("esta", null, "casa"))
+        assertNull(prev("el", null, "tren"))
+        assertNull(prev("tu", null, "casa"))
+    }
+
+    @Test fun explicitAccentedWordsStayAsTyped() {
+        assertEquals("de qué color", simulateSentence("de qué color").trim())
+        assertEquals("el césped esté cortado", simulateSentence("el césped esté cortado").trim())
+        assertEquals("por cuánto tiempo", simulateSentence("por cuánto tiempo").trim())
+    }
+
+
+
 }

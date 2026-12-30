@@ -59,10 +59,12 @@ internal class SwipeDecoder(val model: TypingModel, @Volatile var parameters: Pa
         /** Nats per mean squared pitch between the paths, and between their shapes (each in a unit box). */
         val locationWeight: Double = 30.0,
         val shapeWeight: Double = 60.0,
+        /** Nats per squared log of the ideal path's length ratio, in the rough prefilter. */
+        val lengthRatioWeight: Double = 1.0,
         /** Weight of the word model's cost, -ln P(word | word before). */
         val lmWeight: Double = 1.0,
         /** Words of the quick pass the aligned pass scores again. */
-        val shortlist: Int = 80,
+        val shortlist: Int = 160,
         /** Past this many words, only the likeliest by how near their keys lie to the path get the quick pass. */
         val prefilter: Int = 1500,
         /** How far (a share of the samples) the aligned pass may run ahead or behind. */
@@ -317,9 +319,11 @@ internal class SwipeDecoder(val model: TypingModel, @Volatile var parameters: Pa
             val evidence = if (aligned) evidenceCost(vx, vy, m, gesture, p, evidenceA, evidenceB) else 0.0
             return startCost[sequence[from]] + endCost[sequence[to - 1]] + p.locationWeight * location + p.shapeWeight * shape + evidence
         }
+        val previousWord = previous?.let { model.index(it.lowercase()) } ?: -1
         val pool: IntArray = if (words.size > p.prefilter) {
             val rough = DoubleArray(words.size) { c ->
                 startCost[sequence[offsets[c]]] + endCost[sequence[offsets[c + 1] - 1]] + p.locationWeight * nearness[c] +
+                    p.locationWeight * p.lengthRatioWeight * abs(ln(lengths[c] / gestureLength)) +
                     p.lmWeight * lmCost(words[c], -1, extras)
             }
             topKIndices(rough, p.prefilter)
@@ -327,11 +331,11 @@ internal class SwipeDecoder(val model: TypingModel, @Volatile var parameters: Pa
             IntArray(words.size) { it }
         }
         if (cancelled?.invoke() == true) return none
-        val quick = DoubleArray(pool.size) { spatial(pool[it], aligned = false) + p.lmWeight * lmCost(words[pool[it]], -1, extras) }
+        val quick = DoubleArray(pool.size) { spatial(pool[it], aligned = false) +
+            p.lmWeight * lmCost(words[pool[it]], previousWord, extras) }
         if (cancelled?.invoke() == true) return none
         val order = topKIndices(quick, max(limit, p.shortlist))
 
-        val previousWord = previous?.let { model.index(it.lowercase()) } ?: -1
         val prevAgreementLower = if (model.language == "es") previous?.lowercase(Locale.ROOT) else null
         val prevDet = prevAgreementLower?.let(SpanishAgreement::determinerFeatures)
         val scoredIds = IntArray(order.size)
@@ -894,6 +898,8 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
         fun rareName(text: String): Boolean {
             // German's capitals list marks its nouns, not names, and English's names are words at their own counts.
             if (model.language == "de" || model.language == "en") return false
+            // A sentence's first word is often a name ("Mary", "Tomás"); don't penalize names there.
+            if (model.language == "es" && sentenceContext.isEmpty()) return false
             if (text != text.lowercase() || text.length < 2 || (model.capitals?.percent(text) ?: -1) < 95) return false
             if (spatial.personal?.owns(text) == true) return false
             val i = model.index(text)
@@ -932,8 +938,8 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
                     val hextmLm = model.cost(lower, prev1)
                     if (hextmLm != null) {
                         // The neural model reads the whole sentence where the pair model sees one word;
-                        // a six-nat cap keeps one confident but odd reading from taking the word.
-                        delta += ((-lp.toDouble()) - hextmLm).coerceIn(-6.0, 6.0)
+                        // an eight-nat cap keeps one confident but odd reading from taking the word.
+                        delta += ((-lp.toDouble()) - hextmLm).coerceIn(-8.0, 8.0)
                     }
                 }
             }

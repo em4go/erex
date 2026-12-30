@@ -214,6 +214,29 @@ class RetroactiveRepairTest {
             after = "", at = 1_000, field = 0, language = "es",
         )
         assertEquals("qué", repair.reviseSwipe(start, "hora", policy(), esDecoder, null, false)?.to)
+        val el = RetroactiveRepair.SwipeSnapshot(
+            word = "el", alternatives = listOf("él", "del"), before = "ayer ", previous = "ayer",
+            after = "", at = 1_000, field = 0, language = "es",
+        )
+        assertEquals("él", repair.reviseSwipe(el, "invitó", policy(), esDecoder, null, false)?.to)
+        val aun = RetroactiveRepair.SwipeSnapshot(
+            word = "aun", alternatives = listOf("aún", "aun"), before = "y ", previous = "y",
+            after = "", at = 1_000, field = 0, language = "es",
+        )
+        assertNull(repair.reviseSwipe(aun, "así", policy(), esDecoder, null, false))
+    }
+
+    @Test fun allCapsAndStaleSwipeSnapshotsAreLeftAlone() {
+        val caps = RetroactiveRepair.SwipeSnapshot(
+            word = "SE", alternatives = listOf("sé", "de"), before = "no ", previous = "no",
+            after = "", at = 1_000, field = 0, language = "es",
+        )
+        assertNull(repair.reviseSwipe(caps, "que", policy(), esDecoder, null, false))
+        val stale = RetroactiveRepair.SwipeSnapshot(
+            word = "se", alternatives = listOf("sé", "de"), before = "no ", previous = "no",
+            after = "", at = 1_000, field = 0, language = "es",
+        )
+        assertNull(repair.reviseSwipe(stale, "que", policy(now = 7_000), esDecoder, null, false))
     }
 
     @Test fun aSwipeIsNotRepairedOnWeakPairEvidenceWithoutTheNeuralModel() {

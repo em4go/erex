@@ -95,6 +95,12 @@ internal class RetroactiveRepair {
 
     val fieldEpoch: Long get() = epoch
 
+    /** Whether [policy] is still the fresh, allowed context for [snapshot]. */
+    fun allows(snapshot: Snapshot, policy: Policy): Boolean =
+        policy.allowed && !policy.selection && policy.field == snapshot.field &&
+            (policy.after ?: "") == (snapshot.after ?: "") &&
+            (policy.now - snapshot.at) in 0..MAX_AGE_MS
+
     /** A new field: nothing from the old one may be repaired. Its suppressed pairs stay, as iOS's do. */
     fun resetForField() {
         epoch++
@@ -265,6 +271,7 @@ internal class RetroactiveRepair {
         val elapsed = policy.now - snapshot.at
         if (elapsed < 0 || elapsed > MAX_AGE_MS) return null
         if (snapshot.word.isEmpty() || ' ' in snapshot.word) return null
+        if (!plainWord(snapshot.word, TypingWord.startsSentence(snapshot.before))) return null
         if (!safeLeft(snapshot.before)) return null
 
         val nextLower = next.lowercase(Locale.ROOT).substringBefore(' ')
@@ -278,21 +285,6 @@ internal class RetroactiveRepair {
         val litIndex = model.index(lit)
         val nextIndex = model.index(nextLower)
         val (beforePrevious, _) = TypingWord.previousTwoWords(snapshot.before)
-        if (model.language == "es") {
-            val grammar = SpanishGrammar.revisePrevious(lit, previous, beforePrevious, nextLower,
-                TypingWord.startsSentence(snapshot.before), model)
-            if (grammar != null && !grammar.equals(lit, ignoreCase = true)) {
-                val reading = snapshot.alternatives.firstOrNull { it.equals(grammar, ignoreCase = true) }
-                if (reading != null) {
-                    val cased = matchCase(snapshot.word, reading)
-                    if (!cased.equals(snapshot.word, ignoreCase = true) &&
-                        !isSuppressed(snapshot.language, lit, cased) &&
-                        !policy.blocked(snapshot.language, snapshot.word, cased)) {
-                        return Revision(snapshot.word, cased)
-                    }
-                }
-            }
-        }
         val hasLeftLit = previous != null && model.hasPair(previous, lit)
         val hasRightLit = model.hasPair(lit, nextLower)
         val clLit = pairCost(model, lit, litIndex, previousIndex)
@@ -311,6 +303,21 @@ internal class RetroactiveRepair {
             if (model.neverSuggest.blocks(wordIndex, suggestSwearWords, model.neverSuggest.restrictedContext(previousIndex))) continue
             if (nextIndex >= 0 && model.neverSuggest.blocksFollowing(nextIndex, suggestSwearWords, wordIndex)) continue
             filtered.add(Triple(reading, word, wordIndex))
+        }
+        if (model.language == "es") {
+            val grammar = SpanishGrammar.revisePrevious(snapshot.word, previous, beforePrevious, nextLower,
+                TypingWord.startsSentence(snapshot.before), model)
+            if (grammar != null && !grammar.equals(snapshot.word, ignoreCase = true)) {
+                val reading = filtered.firstOrNull { it.first.equals(grammar, ignoreCase = true) }?.first
+                if (reading != null) {
+                    val cased = matchCase(snapshot.word, reading)
+                    if (!cased.equals(snapshot.word, ignoreCase = true) &&
+                        !isSuppressed(snapshot.language, lit, cased) &&
+                        !policy.blocked(snapshot.language, snapshot.word, cased)) {
+                        return Revision(snapshot.word, cased)
+                    }
+                }
+            }
         }
         val neuralScores = if (filtered.isNotEmpty() && neural != null && neural.language == snapshot.language) {
             val words = ArrayList<String>(filtered.size + 1)

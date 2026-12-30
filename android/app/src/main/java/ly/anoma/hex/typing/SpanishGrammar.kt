@@ -26,7 +26,7 @@ internal object SpanishGrammar {
         "sé", "se", "dime", "decime", "cuéntame", "cuentame", "pregúntale", "preguntale",
         "preguntó", "pregunto", "pregunté", "explícame", "explicame", "explica",
         "averigua", "averiguar", "entiendo", "entiende", "entender", "comprendo", "comprende",
-        "recuerdo", "saber", "ver", "idea",
+        "recuerdo", "saber", "sabes", "sabe", "sabemos", "saben", "sabía", "sabia", "ver", "idea",
     )
     private val INDIRECT_ACCENT_MAP = mapOf(
         "donde" to "dónde",
@@ -91,6 +91,14 @@ internal object SpanishGrammar {
         "eres", "estás", "estas", "tienes", "puedes", "quieres", "sabes", "dices", "haces",
         "vas", "vienes", "ves", "me", "te", "le", "nos", "no", "ya", "también", "tambien", "tampoco",
     )
+    private val TU_EXTRA_VERBS = setOf(
+        "has", "habías", "habias", "habrás", "habras", "harás", "haras", "eras", "fuiste", "serás", "seras",
+        "estabas", "estuviste", "estarás", "estaras", "tenías", "tenias", "tendrás", "tendras", "podrías", "podrias",
+        "deberías", "deberias", "querías", "querias", "sabías", "sabias", "decías", "decias", "dirás", "diras",
+        "hacías", "hacias", "ibas", "irás", "iras", "venías", "venias", "vendrás", "vendras", "veías", "veias",
+        "verás", "veras", "diste", "darás", "daras", "pusiste", "pondrás", "pondras", "saliste", "saldrás", "saldras",
+        "escribías", "escribias", "y", "o",
+    )
     private val EL_SUBJECT_VERBS = setOf(
         "es", "era", "fue", "está", "esta", "estaba", "tiene", "tenía", "tenia", "dijo", "hizo",
         "puede", "quiere", "sabe", "viene", "me", "te", "le", "se", "nos", "no", "ya", "también", "tambien", "tampoco",
@@ -100,15 +108,30 @@ internal object SpanishGrammar {
         "vuelve", "habla", "piensa", "cree", "espera", "mira", "escucha", "responde", "juega", "duerme",
         "trabaja", "estudia", "vive", "come", "trae", "sigue", "empieza", "abre", "cierra",
     )
+    private val EL_CLITICS = setOf("lo", "la", "los", "las")
+    // Adverbs that cannot be governed by the demonstrative article "el" (not "hoy"/"recién": "el recién nacido").
+    private val EL_ADVERBS = setOf("siempre", "nunca", "jamás", "jamas", "posiblemente", "probablemente", "seguramente")
+    private val EL_EXTRA_VERBS = setOf(
+        "va", "ha", "parece", "tendrá", "vendrá", "tendría", "solía", "tiende", "sepa", "esté", "vuelva", "vende",
+        "condujo", "había", "habia", "habían", "habian", "hubo", "habrá", "habra", "será", "sera", "estará", "estara",
+    )
+    // Nouns that legitimately end in -ó after the article: "el dominó", "el buró".
+    private val EL_O_NOUNS = setOf("dominó", "buró", "bongó", "rondó", "caló")
+    private val ESTA_ADVERBS = setOf(
+        "muy", "aquí", "aqui", "allí", "alli", "ahí", "ahi", "bien", "mal", "mejor", "peor", "solo", "sola",
+        "tan", "más", "mas", "menos", "casi", "siempre", "nunca", "jamás", "todavía", "todavia",
+    )
+    private val ESTA_PREPS = setOf("en", "de", "con", "por", "para", "sin", "entre", "sobre", "bajo", "hasta", "desde", "tras", "hacia")
+    private val REVISE_DE_CLITICS = setOf("me", "te", "le", "nos", "les")
     private val AUN_ADVERB_FOLLOWERS = setOf(
-        "no", "así", "asi", "está", "esta", "estoy", "están", "estan", "tengo", "queda", "quedan",
+        "no", "está", "esta", "estoy", "están", "estan", "tengo", "queda", "quedan",
         "falta", "faltan", "sigue", "siguen", "hay", "puedes", "podemos", "más", "mas", "mejor", "peor",
     )
     private val TE_MODIFIERS = setOf("verde", "negro", "rojo", "blanco", "frío", "frio", "caliente", "helado")
-    private val SI_REFLEXIVE_PREPS = setOf("a", "en", "por")
+    private val SI_REFLEXIVE_PREPS = setOf("a", "en", "por", "de", "para", "sobre", "hacia", "sin", "entre", "tras")
     private val SI_REFLEXIVE_NEXT = setOf("mismo", "misma", "mismos", "mismas", "solo", "sola", "solos", "solas")
     private val SI_AFFIRMATIVE_NEXT = setOf(
-        "claro", "gracias", "vale", "bueno", "exacto", "totalmente", "efectivamente",
+        "claro", "gracias", "vale", "bueno", "exacto", "totalmente", "efectivamente", "que",
     )
     // At revision time "vale" is a finite verb ("creo que si vale la pena..."), so the after-belief
     // rule excludes it; adverbs that can open a conditional verb phrase ("si mañana llueve") stay out.
@@ -124,7 +147,7 @@ internal object SpanishGrammar {
         setOf("se", "de", "porque", "echo", "ay", "esta", "estas", "estan", "te", "que", "mi", "el", "tu", "si", "aun") +
             INDIRECT_ACCENT_MAP.keys
     private val REVISE_PREVIOUS_TARGETS =
-        setOf("y", "o", "se", "que", "esta", "estas", "este", "estos", "como", "haber", "mi", "tu", "el", "aun", "te", "si")
+        setOf("y", "o", "se", "que", "esta", "estas", "este", "estos", "como", "haber", "mi", "tu", "el", "aun", "te", "si", "de", "pero")
 
     private fun currentClause(before: String): String {
         for (i in before.lastIndex downTo 0) {
@@ -144,11 +167,26 @@ internal object SpanishGrammar {
             (p1 == "idea" && p2 == "ni")
     }
 
-    private fun isSpanishInfinitive(word: String, model: TypingModel): Boolean =
-        word.length >= 4 &&
-            (word.endsWith("ar") || word.endsWith("er") || word.endsWith("ir")) &&
-            word !in NON_INFINITIVES &&
-            model.index(word) >= 0
+    private val INFINITIVE_CLITICS = listOf("me", "te", "se", "lo", "la", "le", "les", "nos", "los", "las")
+
+    private fun infinitiveRoot(word: String, model: TypingModel): Boolean =
+        word.length >= 2 && (word.endsWith("ar") || word.endsWith("er") || word.endsWith("ir")) &&
+            word !in NON_INFINITIVES && model.index(word) >= 0
+
+    private fun isSpanishInfinitive(word: String, model: TypingModel): Boolean {
+        if (word.length >= 4 && infinitiveRoot(word, model)) return true
+        if (word.length < 4) return false
+        // One or two enclitics ("darle", "decírmelo"): check the base after removing them.
+        for (a in INFINITIVE_CLITICS) {
+            if (!word.endsWith(a)) continue
+            val one = word.dropLast(a.length)
+            if (infinitiveRoot(one, model)) return true
+            for (b in INFINITIVE_CLITICS) {
+                if (one.endsWith(b) && infinitiveRoot(one.dropLast(b.length), model)) return true
+            }
+        }
+        return false
+    }
 
     private fun matchCase(source: String, target: String): String = when {
         source.length >= 2 && source.all { !it.isLetter() || it.isUpperCase() } -> target.uppercase(Locale.ROOT)
@@ -265,8 +303,9 @@ internal object SpanishGrammar {
             }
             // "no se" is "sé" before an interrogative/complement, and before an infinitive ("no sé nadar":
             // a reflexive "se" cannot precede an infinitive either).
-            lower == "se" && p in SE_LEFT_CUES &&
-                (nextLower in SE_VERB_FOLLOWERS || isSpanishInfinitive(nextLower, model)) -> "sé"
+            lower == "se" && (p in SE_LEFT_CUES || (p == null && startsSentence)) &&
+                (nextLower in SE_VERB_FOLLOWERS || nextLower in setOf("mucho", "poco", "bastante", "demasiado", "mejor", "peor", "verdad", "mentira") ||
+                    isSpanishInfinitive(nextLower, model)) -> "sé"
             // Sentence-initial "qué" only where the conjunction reading is ungrammatical: before a
             // bare interrogative noun or an infinitive. Before a finite verb it stays unaccented —
             // "Que tienes razón lo sabe..." and "¿Qué tienes?" cannot be told apart with one word
@@ -275,7 +314,8 @@ internal object SpanishGrammar {
                 (nextLower in DIRECT_QUE_NEXT || isSpanishInfinitive(nextLower, model)) -> "qué"
             // A demonstrative cannot be followed by a gerund without its auxiliary.
             lower in ESTA_SING_PLUR &&
-                ((nextLower.endsWith("ando") || nextLower.endsWith("iendo")) && model.index(nextLower) >= 0) ->
+                (((nextLower.endsWith("ando") || nextLower.endsWith("iendo")) && model.index(nextLower) >= 0) ||
+                    nextLower in ESTA_ADVERBS || nextLower in ESTA_PREPS) ->
                 if (lower == "esta") "está" else "estás"
             lower in ESTE_SING_PLUR && p == "que" && nextLower !in GERUND_SHAPED_NOUNS &&
                 ((nextLower.endsWith("ando") || nextLower.endsWith("iendo")) && model.index(nextLower) >= 0) ->
@@ -287,8 +327,13 @@ internal object SpanishGrammar {
                 nextLower == "si" || ((startsSentence || p in A_VER_STARTERS) && nextLower in INTERROGATIVE_ANY)
                 ) -> "a ver"
             lower == "mi" && ((p == "a" && nextLower == "me") || (p == "para" && nextLower in PARA_MI_NEXT)) -> "mí"
-            lower == "tu" && nextLower in TU_SUBJECT_VERBS -> "tú"
-            lower == "el" && nextLower in EL_SUBJECT_VERBS -> "él"
+            lower == "tu" && (nextLower in TU_SUBJECT_VERBS || nextLower in TU_EXTRA_VERBS) -> "tú"
+            lower == "el" && (nextLower in EL_SUBJECT_VERBS || nextLower in EL_EXTRA_VERBS || nextLower in EL_CLITICS ||
+                nextLower in EL_ADVERBS ||
+                (nextLower.length >= 4 && nextLower.endsWith('ó') && nextLower !in EL_O_NOUNS)) -> "él"
+            lower == "de" && p in REVISE_DE_CLITICS -> "dé"
+            lower == "te" && p in TE_DRINK_LEFT -> "té"
+            lower == "pero" && p in setOf("el", "al", "del", "de") -> "perro"
             lower == "aun" && nextLower in AUN_ADVERB_FOLLOWERS -> "aún"
             lower == "te" && nextLower in TE_MODIFIERS -> "té"
             lower == "si" && (

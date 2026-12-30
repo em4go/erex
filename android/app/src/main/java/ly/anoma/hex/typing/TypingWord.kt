@@ -726,7 +726,8 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
                 personal = personalLanguage, beforePrevious = beforePreviousText,
             )?.takeUnless(::blocked)?.let { return cased(it) }
         }
-        if (!allCaps && '\'' !in token && '\u2019' !in token && !engCtx) {
+        if (!allCaps && '\'' !in token && '\u2019' !in token && !engCtx &&
+            !ContextWords.keepsTypedAccent(model.language, token)) {
             val neuralForWord = neuralLanguage?.takeIf { it.language == model.language && ContextWords.hasGroup(model.language, lower) }
             val sentenceCtx = if (neuralForWord != null) NeuralContext.words(before) else emptyList()
             ContextWords.choice(
@@ -1029,7 +1030,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         }
         result = result?.let { Correction(it.original, commit(it.replacement), it.revised) }
             ?.takeUnless { blocked(it.original, it.replacement) }
-        if (ending == ' ' && !swipeRepairApplied) remember(result, space, grid, repair)
+        if (ending == ' ') remember(result, space, grid, repair)
         return result
     }
 
@@ -1052,6 +1053,9 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         val rest = before.dropLast(text.length + 1)
         val (prev2, prev) = previousTwoWords(rest)
         val nextWord = next.substringBefore(' ')
+        val contextAllowed = policy == null || (policy.allowed && !policy.selection &&
+            (snapshot == null || (snapshot.before == rest && repairMemory?.allows(snapshot, policy) == true)))
+        if (!contextAllowed) return null
         val grammarChoice = if (model.language == "es")
             SpanishGrammar.revisePrevious(text, prev, prev2, nextWord, startsSentence(rest), model)
         else null
