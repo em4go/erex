@@ -666,8 +666,8 @@ android {
         applicationId = "dev.em4go.erex"
         minSdk = 31
         targetSdk = 36
-        versionCode = 26
-        versionName = "0.6.4"
+        versionCode = 27
+        versionName = "0.6.5"
         buildConfigField("String", "FEEDBACK_KEY", "\"$feedbackKey\"")
         // Labs › Diagnostics: Hex Preview and debug builds (below), never the Play release.
         buildConfigField("boolean", "DIAGNOSTICS", "false")
