@@ -556,6 +556,8 @@ internal object SpokenPunctuation {
                 Family.Period to "medio muerto fuerte débil clave crítico cardinal cardinales culminante neutro álgido exacto",
                 Family.Comma to "inducido etílico profundo diabético",
                 Family.Colon to "más menos importantes clave principales",
+                Family.Slash to "lateral espaciadora superior inferior herramientas estado búsqueda navegación menú progreso desplazamiento pan chocolate bar",
+                Family.Hashtag to "en de del para con por que es son",
             ),
             starters = "yo tú ella nosotros nosotras ellos ellas usted ustedes y pero o entonces porque también gracias " +
                 "por nos te me se que qué como cómo cuando donde hola sí si no vale bueno oye saludos espero ya pues " +

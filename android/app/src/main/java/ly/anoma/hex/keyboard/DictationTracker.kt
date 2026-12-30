@@ -100,6 +100,10 @@ internal class DictationTracker(
         val current = tracked ?: return
         tracked = null
         val at = now()
+        if (current.emptiedAt == null && at - current.insertedAt >= editWindow) {
+            settle(current, at)
+            return
+        }
         if (update(current)) settle(current, at)
     }
 

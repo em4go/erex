@@ -87,4 +87,22 @@ class VocabularySpellingTest {
         assertEquals("Unexpected fuzzy rewrites on clean Spanish refs:\n${mismatches.joinToString("\n")}",
             emptyList<String>(), mismatches)
     }
+
+    @Test fun spanishPhoneticKeySeparatesChAndHardGuAndProtectsEnglishCodeSwitching() {
+        // "ch" before e/i must never collapse into 's' ("cache" != "case", "noche" != "nose").
+        assertTrue(VocabularySpelling.spanishPhoneticKey("cache") != VocabularySpelling.spanishPhoneticKey("case"))
+        assertTrue(VocabularySpelling.spanishPhoneticKey("noche") != VocabularySpelling.spanishPhoneticKey("nose"))
+        assertTrue(VocabularySpelling.spanishPhoneticKey("leche") != VocabularySpelling.spanishPhoneticKey("lese"))
+        // Hard "gu" before e/i must never collapse into 'j' ("guerra" != "jera").
+        assertTrue(VocabularySpelling.spanishPhoneticKey("guerra") != VocabularySpelling.spanishPhoneticKey("jera"))
+
+        // With English typing model also guarding isKnownWord, common English code-switched words are never rewritten.
+        val enModel = TypingModel.file(File("src/main/assets/typing/en.hextm"), "en")
+        val isKnownEsEn: (String) -> Boolean = { word ->
+            esModel.index(word) >= 0 || esModel.known(word) || enModel.index(word) >= 0 || enModel.known(word)
+        }
+        val trapVocab = listOf("Deplo", "Debuk", "Backen", "Serber", "Ropmap")
+        val codeSwitched = "Voy a hacer deploy tras el debug en el backend del server."
+        assertEquals(codeSwitched, VocabularySpelling.applySpanishPhoneticFuzzy(trapVocab, codeSwitched, isKnownEsEn))
+    }
 }

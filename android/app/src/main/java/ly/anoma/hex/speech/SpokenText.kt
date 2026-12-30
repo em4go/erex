@@ -24,7 +24,8 @@ internal object SpokenText {
      * the vocabulary's spellings again (a style can capitalize "iPhone"), then Lowercase, the same wherever Hex
      * dictates. Fixes go first, on the raw transcript, so a learned spelling reaches every later stage unchanged.
      * Translation already happened in Whisper, so a translated dictation is English. */
-    fun format(raw: String, options: SpeechOptions, isKnownWord: ((String) -> Boolean)? = null): String {
+    fun format(raw: String, options: SpeechOptions, isKnownWord: ((String) -> Boolean)? = null,
+               spellings: ((String) -> String?)? = null): String {
         val language = if (options.translate) "en" else options.spoken.code
         // A translated dictation is the model's English: none of this phone's Word replacements or learned fixes touch it.
         val fixed = if (options.translate) raw else DictationFixes.apply(
@@ -43,8 +44,37 @@ internal object SpokenText {
         val styled = style(cleaned, options.style, language, options.endWithPeriod, options.formatLists, options.spokenPunctuation)
         // A Spanish question the model punctuated but did not open gets its ¿/¡ and accent back.
         val marked = if (language == "es") SpanishQuestionMarks.applyToDictation(styled) else styled
+        val canonical = if (language == "es" && spellings != null && !options.lowercase) applyCanonicalSpellings(marked, spellings) else marked
         // French spacing goes last, since every style takes the spaces before marks out; Verbatim keeps the model's.
-        return FrenchSpacing.apply(finished(marked, options, language), language)
+        return FrenchSpacing.apply(finished(canonical, options, language), language)
+    }
+
+    /** Applies curated brand/acronym spellings (e.g. GitHub, WhatsApp, TypeScript, API) to whole standalone words
+     * outside URLs, emails, paths and underscore identifiers; custom vocabulary runs afterward and still wins. */
+    internal fun applyCanonicalSpellings(text: String, lookup: (String) -> String?): String {
+        if (text.isEmpty()) return text
+        val out = StringBuilder(text.length)
+        var copied = 0
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            if (!Character.isLetter(cp)) { i += Character.charCount(cp); continue }
+            val start = i
+            while (i < text.length && Character.isLetter(text.codePointAt(i))) i += Character.charCount(text.codePointAt(i))
+            val end = i
+            val prev = if (start > 0) text[start - 1] else '\u0000'
+            val next = if (end < text.length) text[end] else '\u0000'
+            if (prev == '@' || prev == '/' || prev == '_' || next == '@' || next == '/' || next == '_' ||
+                (prev == '.' && start >= 2 && text[start - 2].isLetterOrDigit()) ||
+                (next == '.' && end + 1 < text.length && text[end + 1].isLetterOrDigit())) continue
+            val word = text.substring(start, end)
+            val canonical = lookup(word.lowercase(Locale.ROOT)) ?: continue
+            if (canonical != word) {
+                out.append(text, copied, start).append(canonical)
+                copied = end
+            }
+        }
+        return if (copied == 0) text else out.append(text, copied, text.length).toString()
     }
 
     /** Lowercase follows the language's own case: Turkish İ is i and I is ı. */
@@ -88,7 +118,7 @@ internal object SpokenText {
     fun fillers(language: String?) = when (code(language)) {
         "en" -> "um+|uh+|er+m*|ah+"
         "nb", "nn", "no", "da", "sv" -> "e+h+m*|ø+h+m*|ö+h+m*|hm+"
-        "es" -> "e+h+m*|e+m+|m{2,}|hm+"
+        "es" -> "e+h+m*|e+m+|m{3,}|hm+"
         "de" -> "ä+h+m*|ö+h+m*|hm+"
         // Turkish "ııı", "eee", "ımm", "hımm" and "hmm", but never "e", "ee" or the numeral II: case-sensitive, since
         // ignoring case would read I as ı and i alike. A sentence's capital may lead.
@@ -446,18 +476,23 @@ internal object SpokenText {
         return continuingSentence(text, isWord, language)
     }
 
-    /** Lowercasing follows [language]'s case, so a Turkish "Işık" becomes "ışık" and "İçin" "için". */
+    /** Lowercasing follows [language]'s case, so a Turkish "Işık" becomes "ışık" and "İçin" "için".
+     * Skips leading opening marks/quotes ("¿Qué tal?", "¡Qué bien!", "“Hola”") just like sentence casing does. */
     fun continuingSentence(text: String, isWord: (String) -> Boolean, language: String? = null): String {
-        val first = text.firstOrNull() ?: return text
+        var idx = 0
+        while (idx < text.length && text[idx] in "¿¡\"“'‘(«") idx++
+        if (idx >= text.length) return text
+        val first = text[idx]
         if (!first.isUpperCase()) return text
-        val word = text.takeWhile { it.isLetter() || it == '\'' || it == '’' }
+        val rest = text.substring(idx)
+        val word = rest.takeWhile { it.isLetter() || it == '\'' || it == '’' }
         if (word == "I" || word.startsWith("I'") || word.startsWith("I’")) return text
         val letters = word.filter(Char::isLetter)
         if (letters.length >= 2 && letters == letters.uppercase(Locale.ROOT)) return text
         if (letters.drop(1).any(Char::isUpperCase)) return text
         val locale = LetterCase.locale(language)
         if (!isWord(word.lowercase(locale))) return text
-        return first.lowercase(locale) + text.substring(1)
+        return text.substring(0, idx) + first.lowercase(locale) + text.substring(idx + 1)
     }
 
     /** Words that are never names, so a capital on them only came from Whisper starting a segment.

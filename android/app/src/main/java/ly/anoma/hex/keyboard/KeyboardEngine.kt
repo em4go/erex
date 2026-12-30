@@ -343,6 +343,11 @@ internal class KeyboardEngine(
         dictationObservePending = false
         tracker.observe()
     }
+    private fun cancelPendingDictationObserve() {
+        if (!dictationObservePending) return
+        dictationObservePending = false
+        main?.removeCallbacks(pendingDictationObserve)
+    }
     private fun flushDictationObserve() {
         if (!dictationObservePending) return
         dictationObservePending = false
@@ -2136,7 +2141,7 @@ internal class KeyboardEngine(
      * one stand alone, so its continuation is kept. The dictation before is judged now, before this one's text
      * reaches the field. */
     fun clearForDictation() {
-        flushDictationObserve()
+        cancelPendingDictationObserve()
         tracker.settle(); scheduleDictationCheck()
         offerUndo(null); adaptive?.forget(); resetTyping(); clearSpaces(); showStrip(emptyList())
     }
@@ -2178,7 +2183,7 @@ internal class KeyboardEngine(
             val model = models[if (language == "no") "nb" else language]?.model
             if (model == null) SpokenText.continuing(text, before, language)
             else SpokenText.continuing(text, before, language) {
-                model.index(it) >= 0 && (model.capitals?.percent(it) ?: -1) < 50 && model.spellings?.of(it) == null
+                (model.index(it) >= 0 || model.known(it)) && (model.capitals?.percent(it) ?: -1) < 50 && model.spellings?.of(it) == null
             }
         }
         // Spacing is decided on the straight quotes, as it always was, so a dictation's spacing is
@@ -2218,9 +2223,10 @@ internal class KeyboardEngine(
         trace?.shapeNs = System.nanoTime() - mark
         val trackedText = result
         // The dictation before is judged against the field as it is now, never the one this call is about to add.
+        // tracker.settle() reads the field once, so only cancel any pending delayed observe instead of reading twice.
         trace?.let { it.previousTracked = tracker.isTracking; it.observePending = dictationObservePending }
         mark = System.nanoTime()
-        flushDictationObserve()
+        cancelPendingDictationObserve()
         trace?.flushObserveNs = System.nanoTime() - mark
         mark = System.nanoTime()
         tracker.settle()

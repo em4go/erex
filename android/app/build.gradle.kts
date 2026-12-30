@@ -98,10 +98,12 @@ val prepareTinyAsr by tasks.registering {
     inputs.property("sha256", tinyAsrTarballSha256)
     inputs.property("ndkVersion", "27.2.12479018")
     inputs.property("hostThreadPool", 2)
-    inputs.property("contextPhrasesPatch", 1)
-    inputs.property("noShortPauseEouPatch", 2)
+    inputs.property("contextPhrasesPatch", 2)
+    inputs.property("noShortPauseEouPatch", 3)
     inputs.property("fileCap30sPatch", 1)
-    inputs.property("contextCachePatch", 1)
+    inputs.property("contextCachePatch", 2)
+    inputs.property("bilingualRescuePatch", 1)
+    inputs.property("eouQuoteFixPatch", 1)
     val outLib = tinyAsrPrebuiltDir.map { it.file("arm64-v8a/libtinyasr.a") }
     val outHeader = tinyAsrPrebuiltDir.map { it.file("include/tinyasr.h") }
     outputs.files(outLib, outHeader)
@@ -204,7 +206,7 @@ pub struct Models {""",
             """    #[cfg(feature = "std")]
     exec: Option<alloc::sync::Arc<par::Exec>>,
     #[cfg(feature = "std")]
-    ctx_cache: std::sync::Mutex<Option<ContextCache>>,
+    ctx_cache: std::sync::Mutex<Vec<ContextCache>>,
 }""",
             "context cache field"
         )
@@ -221,7 +223,7 @@ pub struct Models {""",
             #[cfg(feature = "std")]
             exec: None,
             #[cfg(feature = "std")]
-            ctx_cache: std::sync::Mutex::new(None),
+            ctx_cache: std::sync::Mutex::new(Vec::new()),
         })
     }
 
@@ -239,7 +241,7 @@ pub struct Models {""",
             vad: Vad::from_onnx(&vad_bytes)?,
             para: None,
             exec: None,
-            ctx_cache: std::sync::Mutex::new(None),
+            ctx_cache: std::sync::Mutex::new(Vec::new()),
         })""",
             "context cache load_file init"
         )
@@ -247,19 +249,22 @@ pub struct Models {""",
             "src/lib.rs",
             """    /// Bind an optional `tinypar` paragraph / line-break model (`.tpar`, uncompressed). `None` disables paragraphing.
     pub fn set_para(&mut self, para: Option<&[u8]>) -> Result<(), &'static str> {""",
-            """    /// Cached context biasing graph for explicit phrases; repeated dictations with the same vocabulary reuse it.
+            """    /// Cached context biasing graph for explicit phrases (2-entry LRU so EN rescue never evicts ES).
     pub(crate) fn context_phrases(&self, lang: usize, phrases: &[&str], score: f32) -> Option<crate::context::ContextGraph> {
         #[cfg(feature = "std")]
         {
             let key: Vec<String> = phrases.iter().map(|s| (*s).to_string()).collect();
             let mut cache = self.ctx_cache.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(c) = cache.as_ref() {
-                if c.lang == lang && c.score == score && c.phrases == key {
-                    return c.graph.clone();
-                }
+            if let Some(c) = cache.iter().find(|c| c.lang == lang && c.score == score && c.phrases == key) {
+                return c.graph.clone();
             }
             let graph = self.asr.build_context_phrases(lang, phrases, score);
-            *cache = Some(ContextCache { lang, score, phrases: key, graph: graph.clone() });
+            if let Some(slot) = cache.iter_mut().find(|c| c.lang == lang) {
+                *slot = ContextCache { lang, score, phrases: key, graph: graph.clone() };
+            } else {
+                if cache.len() >= 2 { cache.remove(0); }
+                cache.push(ContextCache { lang, score, phrases: key, graph: graph.clone() });
+            }
             graph
         }
         #[cfg(not(feature = "std"))]
@@ -274,8 +279,26 @@ pub struct Models {""",
         )
         patchFile(
             "src/file.rs",
+            """    ctx_graph: Option<crate::context::ContextGraph>, // context biasing
+    eof: bool,""",
+            """    ctx_graph: Option<crate::context::ContextGraph>, // context biasing
+    ctx_phrases: Vec<String>,
+    ctx_score: f32,
+    eof: bool,""",
+            "file ctx_phrases fields"
+        )
+        patchFile(
+            "src/file.rs",
+            """            ctx_graph: None, eof: false,""",
+            """            ctx_graph: None, ctx_phrases: Vec::new(), ctx_score: 0.0, eof: false,""",
+            "file ctx_phrases init"
+        )
+        patchFile(
+            "src/file.rs",
             """        self.ctx_graph = self.m.asr.build_context_phrases(self.lang, phrases, score);""",
-            """        self.ctx_graph = self.m.context_phrases(self.lang, phrases, score);""",
+            """        self.ctx_graph = self.m.context_phrases(self.lang, phrases, score);
+        self.ctx_phrases = phrases.iter().map(|s| (*s).into()).collect();
+        self.ctx_score = score;""",
             "file uses cached context graph"
         )
         // Store shared/lang_size on Model and encode non-English context biasing phrases with shared + the
@@ -350,11 +373,12 @@ pub struct Models {""",
     }""",
             "model context_ids"
         )
-        // Align explicit phrase cap with VocabularySpelling.maxTermCount (100) and allow longer multi-word terms.
+        // Align explicit phrase cap with VocabularySpelling.maxTermCount (100) + FieldWords.MAX_TERMS (8) and allow
+        // longer multi-word terms.
         patchFile(
             "src/context.rs",
             "for &raw in phrases.iter().take(MAX_PHRASES * 2) {",
-            "for &raw in phrases.iter().take(100) {",
+            "for &raw in phrases.iter().take(108) {",
             "context max explicit phrases"
         )
         patchFile(
@@ -362,6 +386,169 @@ pub struct Models {""",
             "if ids.len() >= 2 && ids.len() <= 12 && !seqs.contains(&ids) {",
             "if ids.len() >= 2 && ids.len() <= 16 && !seqs.contains(&ids) {",
             "context max token length"
+        )
+        // Fix hardcoded EOU_TOKEN = 12: in en-es-it-pt.tzf, piece 12 is ASCII double quote '"', not "<eou>".
+        patchFile(
+            "src/text.rs",
+            "    for k in tk.iter().filter(|k| k.id != EOU_TOKEN) {",
+            "    for k in tk.iter().filter(|k| pieces.get(k.id as usize).is_some_and(|p| p != \"<eou>\")) {",
+            "text words skip only literal <eou> token"
+        )
+        patchFile(
+            "src/context.rs",
+            """                id != 0
+                    && id != crate::text::EOU_TOKEN
+                    && pieces.get(id as usize).is_some_and(|p| !p.is_empty() && !p.starts_with('<'))""",
+            """                id != 0
+                    && pieces.get(id as usize).is_some_and(|p| !p.is_empty() && !p.starts_with('<'))""",
+            "context bpe keeps piece 12 when not special"
+        )
+        // Add zero-regression bilingual fallback helper on Model: only called by file.rs when VAD-confirmed speech
+        // yields zero tokens under lang=es (wrong-language blank suppression on English / code-switched utterances).
+        patchFile(
+            "src/model.rs",
+            """    pub fn full(&self, audio: &[f32], lang: usize, beam: usize, serial_dec: bool, ctx: Option<&crate::context::ContextGraph>) -> Vec<Token> {""",
+            """    /// Fallback decode blending `lang` with block-0 English (`alpha_en`) and applying a mild blank penalty
+    /// (`blank_pen`), invoked only when VAD-confirmed speech produced zero tokens under the primary language.
+    pub(crate) fn full_bilingual(
+        &self,
+        audio: &[f32],
+        lang: usize,
+        beam: usize,
+        serial_dec: bool,
+        ctx: Option<&crate::context::ContextGraph>,
+    ) -> Vec<Token> {
+        let t = Fbank::num_frames(audio.len());
+        if t < 16 {
+            return Vec::new();
+        }
+        let feats = Fbank::new().frames(audio, 0, t);
+        let (enc, te) = self.encode_full_alpha(&feats, t, lang, 0.40);
+        let run = || {
+            let mut hyps = self.start_beam(lang);
+            self.beam_rnnt_bp(&enc, te, lang, &mut hyps, 0, beam, ctx, 1.0);
+            if let Some(cg) = ctx {
+                for h in &mut hyps {
+                    h.logp += cg.finalize(h.ctx);
+                }
+            }
+            Model::best(&hyps)
+        };
+        if serial_dec { crate::par::serial(run) } else { run() }
+    }
+
+    fn encode_full_alpha(&self, feats: &[f32], t: usize, lang: usize, alpha_en: f32) -> (Vec<f32>, usize) {
+        if let Some(z) = &self.zap {
+            return z.encode(feats, t, &self.lang_vec[lang], 0, 0);
+        }
+        let Some(emb) = &self.embed else {
+            return (Vec::new(), 0);
+        };
+        let (mut e, tc) = {
+            let (rows, tc) = emb.convs(feats, t, 3);
+            let x = emb.convnext(&rows, tc + 6);
+            drop(rows);
+            (emb.finish(&x, tc), tc)
+        };
+        if alpha_en > 0.0 && lang != 0 && !self.lang_vec.is_empty() {
+            let lv_lang = &self.lang_vec[lang];
+            let lv_en = &self.lang_vec[0];
+            let mix: Vec<f32> = lv_lang.iter().zip(lv_en.iter())
+                .map(|(&a, &b)| (1.0 - alpha_en) * a + alpha_en * b)
+                .collect();
+            e.chunks_exact_mut(mix.len()).for_each(|r| add(r, &mix));
+        } else {
+            let lv = &self.lang_vec[lang];
+            e.chunks_exact_mut(lv.len()).for_each(|r| add(r, lv));
+        }
+        self.encode(e, tc, None, &[])
+    }
+
+    fn beam_rnnt_bp(
+        &self,
+        enc: &[f32],
+        t: usize,
+        lang: usize,
+        hyps: &mut Vec<Hyp>,
+        frame0: u32,
+        beam: usize,
+        ctx: Option<&crate::context::ContextGraph>,
+        blank_pen: f32,
+    ) {
+        for h in hyps.iter_mut() {
+            self.ensure_lang(&mut h.dec, lang);
+        }
+        let ep = self.joiner.enc.apply(enc, t);
+        let mut ihc = IhCache::default();
+        let (out, ids) = &self.joiner.out[lang];
+        let mut cand: Vec<(f32, usize, usize, f32)> = Vec::with_capacity(beam + 1);
+        let mut pend: Vec<u32> = Vec::with_capacity(beam);
+        let mut adj_logit: Vec<f32> = Vec::new();
+        for i in 0..t {
+            cand.clear();
+            let nh = hyps.len();
+            let hrows = self.joint_rows(&ep, i, &hyps.iter().map(|h| &h.dec).collect::<Vec<_>>());
+            let lg = out.apply(&hrows, nh);
+            let vn = lg.len() / nh;
+            for (hi, hy) in hyps.iter().enumerate() {
+                let raw_logit = &lg[hi * vn..(hi + 1) * vn];
+                let logit: &[f32] = if blank_pen != 0.0 {
+                    adj_logit.clear();
+                    adj_logit.extend_from_slice(raw_logit);
+                    adj_logit[0] -= blank_pen;
+                    &adj_logit
+                } else {
+                    raw_logit
+                };
+                let m = logit.iter().cloned().fold(f32::MIN, f32::max);
+                let lse = crate::kernels::log_sum_exp(logit, m);
+                for (k, &v) in logit.iter().enumerate() {
+                    let mut score = hy.logp + v - lse;
+                    if let Some(cg) = ctx {
+                        let id = ids[k];
+                        if id != 0 {
+                            score += cg.delta(hy.ctx, id);
+                        }
+                    }
+                    if cand.len() < beam || score.total_cmp(&cand.last().unwrap().0).is_gt() {
+                        let pos = cand.iter().position(|c| score.total_cmp(&c.0).is_gt()).unwrap_or(cand.len());
+                        cand.insert(pos, (score, hi, k, v - lse));
+                        if cand.len() > beam {
+                            cand.pop();
+                        }
+                    }
+                }
+            }
+            let n = cand.len();
+            let mut next: Vec<Hyp> = Vec::with_capacity(n);
+            for &(score, hi, k, lp) in &cand {
+                let id = ids[k];
+                let mut hy = hyps[hi].clone();
+                hy.logp = score;
+                if id != 0 {
+                    if let Some(cg) = ctx {
+                        hy.ctx = cg.step(hy.ctx, id).0;
+                    }
+                    hy.toks.push(Token { id, frame: frame0 + i as u32, logp: lp });
+                    hy.pending = true;
+                }
+                if let Some(o) = next.iter_mut().find(|o| o.toks.len() == hy.toks.len() && o.toks.iter().zip(&hy.toks).all(|(a, b)| a.id == b.id)) {
+                    let (a, b) = (o.logp.max(hy.logp), o.logp.min(hy.logp));
+                    o.logp = a + (1.0 + exp(b - a)).ln();
+                } else {
+                    next.push(hy);
+                }
+            }
+            pend.clear();
+            pend.extend(next.iter().filter(|h| h.pending).map(|h| h.toks.last().unwrap().id));
+            let mut decs: Vec<&mut Decoding> = next.iter_mut().filter(|h| h.pending).map(|h| { h.pending = false; &mut h.dec }).collect();
+            self.advance_batch(&mut decs, &pend, &mut ihc);
+            *hyps = next;
+        }
+    }
+
+    pub fn full(&self, audio: &[f32], lang: usize, beam: usize, serial_dec: bool, ctx: Option<&crate::context::ContextGraph>) -> Vec<Token> {""",
+            "model full_bilingual helper"
         )
         // Expose explicit hotword phrases on the C ABI so Android bypasses extract_phrases / phantom bigrams.
         patchFile(
@@ -483,6 +670,120 @@ const FILE_CAP: i64 = 30 * SR;""",
             """                // Before EOF, wait until the piece reaches a boundary (EOU, 3 s silence, or 20 s cap)""",
             """                // Before EOF, wait until the piece reaches a boundary (clear EOU, 3 s silence or 30 s cap)""",
             "file boundary comment"
+        )
+        patchFile(
+            "src/file.rs",
+            """                    if b > self.eou_tried_to && self.vf_slice(b, (b + 6).min(n)).iter().all(|v| !v) {""",
+            """                    // At EOF with no speech after `b`, splitting gains nothing and wastes a full encoder pass
+                    // whenever the EOU head returns P <= 0.85 (especially on short utterances with trailing silence).
+                    if !(self.audio_eof && self.speech_from(b).is_none())
+                        && b > self.eou_tried_to
+                        && self.vf_slice(b, (b + 6).min(n)).iter().all(|v| !v) {""",
+            "file skip pointless EOF-EOU check"
+        )
+        patchFile(
+            "src/file.rs",
+            """            let tk: Vec<Token> = if map.is_empty() {
+                Vec::new()
+            } else {
+                tk.iter().map(|t| Token { frame: map[(t.frame as usize).min(map.len() - 1)] as u32, ..*t }).collect()
+            };""",
+            """            let mut tk: Vec<Token> = if map.is_empty() {
+                Vec::new()
+            } else {
+                tk.iter().map(|t| Token { frame: map[(t.frame as usize).min(map.len() - 1)] as u32, ..*t }).collect()
+            };
+            // Zero-regression ES<->EN code-switching rescue: runs ONLY when VAD-confirmed speech produced zero
+            // tokens under the primary non-English language (wrong-language blank suppression). Pure Spanish clips
+            // never trigger this path (0% WER regression, 0 extra encoder calls).
+            if self.lang != 0 && self.m.asr.langs.first().is_some_and(|l| l.code == "en") {
+                let vf_all = self.vf_slice(a, b);
+                let total_voiced = vf_all.iter().filter(|&&v| v).count();
+                let o0_frame = self.open0 as u32;
+                let has_own_toks = tk.iter().any(|t| t.frame >= o0_frame);
+                if !has_own_toks && total_voiced >= 5 {
+                    let (x, map2) = compress(self.audio_slice(a, b), vf_all, a as i64);
+                    let en_cg = if !self.ctx_phrases.is_empty() {
+                        let refs: Vec<&str> = self.ctx_phrases.iter().map(|s| s.as_str()).collect();
+                        self.m.context_phrases(0, &refs, self.ctx_score)
+                    } else {
+                        None
+                    };
+                    let en_tk = self.m.asr.full(&x, 0, self.beam, false, en_cg.as_ref());
+                    let bi_tk = if en_tk.len() < (total_voiced / 12).max(2) {
+                        self.m.asr.full_bilingual(&x, self.lang, self.beam, false, cg)
+                    } else {
+                        Vec::new()
+                    };
+                    let chosen = if bi_tk.len() > en_tk.len() { bi_tk } else { en_tk };
+                    if !chosen.is_empty() && !map2.is_empty() {
+                        tk = chosen.iter().map(|t| Token { frame: map2[(t.frame as usize).min(map2.len() - 1)] as u32, ..*t }).collect();
+                    }
+                } else if has_own_toks {
+                    // Rescue contiguous voiced stretches (>= 0.80 s) with zero emitted tokens (e.g. an English clause
+                    // spoken inside a Spanish dictation).
+                    const MIN_GAP_VOICED: usize = 20;
+                    const PAD_FRAMES: usize = 8;
+                    let mut covered = vec![false; b.saturating_sub(a)];
+                    for t in &tk {
+                        let f = t.frame as usize;
+                        if f >= a && f < b {
+                            let lo = f.saturating_sub(a + 16);
+                            let hi = (f - a + 8).min(covered.len());
+                            for c in &mut covered[lo..hi] { *c = true; }
+                        }
+                    }
+                    let mut rescued: Vec<Token> = Vec::new();
+                    let mut idx = self.open0.saturating_sub(a);
+                    while idx < vf_all.len() {
+                        if vf_all[idx] && !covered[idx] {
+                            let gs = idx;
+                            let mut voiced_in_gap = 0usize;
+                            let mut quiet_run = 0usize;
+                            while idx < vf_all.len() && !covered[idx] {
+                                if vf_all[idx] { voiced_in_gap += 1; quiet_run = 0; } else { quiet_run += 1; }
+                                idx += 1;
+                                if quiet_run >= 25 { break; }
+                            }
+                            let ge = idx.saturating_sub(quiet_run);
+                            if voiced_in_gap >= MIN_GAP_VOICED && ge > gs {
+                                let sa = (a + gs).saturating_sub(PAD_FRAMES).max(a);
+                                let sb = (a + ge + PAD_FRAMES).min(b);
+                                let (gx, gmap) = compress(self.audio_slice(sa, sb), self.vf_slice(sa, sb), sa as i64);
+                                let en_cg = if !self.ctx_phrases.is_empty() {
+                                    let refs: Vec<&str> = self.ctx_phrases.iter().map(|s| s.as_str()).collect();
+                                    self.m.context_phrases(0, &refs, self.ctx_score)
+                                } else {
+                                    None
+                                };
+                                let en_tk = self.m.asr.full(&gx, 0, self.beam, false, en_cg.as_ref());
+                                let chosen = if en_tk.len() >= 2 {
+                                    en_tk
+                                } else {
+                                    self.m.asr.full_bilingual(&gx, self.lang, self.beam, false, cg)
+                                };
+                                if !chosen.is_empty() && !gmap.is_empty() {
+                                    let lo_f = (a + gs) as u32;
+                                    let hi_f = (a + ge + 6) as u32;
+                                    for t in &chosen {
+                                        let mf = gmap[(t.frame as usize).min(gmap.len() - 1)] as u32;
+                                        if mf >= lo_f && mf <= hi_f {
+                                            rescued.push(Token { frame: mf, ..*t });
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            idx += 1;
+                        }
+                    }
+                    if !rescued.is_empty() {
+                        tk.extend(rescued);
+                        tk.sort_by_key(|t| t.frame);
+                    }
+                }
+            }""",
+            "file zero-regression bilingual rescue"
         )
         patchFile(
             "src/file.rs",

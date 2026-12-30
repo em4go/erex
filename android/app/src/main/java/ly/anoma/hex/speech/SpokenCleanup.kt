@@ -14,7 +14,7 @@ internal object SpokenCleanup {
 
     private val supportedLanguages = setOf("en", "es", "de", "no", "nb", "nn", "id")
 
-    val sounds = mapOf("en" to "um+|uh+|er+|ah+", "es" to "e+h+m*|e+m+|m{2,}|hm+",
+    val sounds = mapOf("en" to "um+|uh+|er+|ah+", "es" to "e+h+m*|e+m+|m{3,}|hm+",
         "de" to "ä+h+m*|ö+h+m*|hm+", "no" to "e+h+m*|ø+h+m*|ö+h+m*|hm+",
         "id" to SpokenText.indonesianSounds)
     private const val open = "¿¡\"“«(„"

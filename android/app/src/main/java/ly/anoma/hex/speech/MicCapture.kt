@@ -214,7 +214,7 @@ private fun concatShorts(chunks: List<ShortArray>, tail: ShortArray? = null): Sh
 internal fun joinedSegments(heards: List<Heard>, options: SpeechOptions? = null): String {
     val texts = heards.mapNotNull { it.text }.filter { it.isNotBlank() }
     if (texts.isEmpty()) return ""
-    val terms = options?.let { it.vocabulary + it.hints } ?: emptyList()
+    val terms = options?.recognitionHints ?: emptyList()
     val language = options?.let { if (it.translate) "en" else it.spoken.code }
     return SegmentJoiner.joinAll(texts, terms, language)
 }
@@ -433,8 +433,12 @@ internal class MicCapture(
                 if (!ticket.cancelled) {
                     ticket.prepareLoaded = recognizer.prepare(ticket.options)
                     ticket.preparedAt = System.nanoTime()
-                    if (formatWarmed.compareAndSet(false, true))
-                        try { SpokenText.format("Prueba de formato.", ticket.options, knownWordLookup(ticket.options)) } catch (_: Throwable) {}
+                    if (formatWarmed.compareAndSet(false, true)) {
+                        try {
+                            val lex = spanishLexicon(ticket.options)
+                            SpokenText.format("Prueba de formato.", ticket.options, lex.isKnownWord, lex.spellings)
+                        } catch (_: Throwable) {}
+                    }
                 }
             } catch (_: Throwable) {}
         }
@@ -694,23 +698,35 @@ internal class MicCapture(
         return resolved
     }
 
-    /** Lexicon lookup guarding Spanish phonetic fuzzy rescue so real words in es.hextm/es.valid/es.capitals
-     * are never rewritten. Resolved on demand without holding a reference outside the format call. */
-    private fun knownWordLookup(options: SpeechOptions): ((String) -> Boolean)? {
-        if (options.translate || options.spoken.code != "es" || options.vocabulary.isEmpty()) return null
-        val model = runCatching { TypingModel.sharedAsset(context.assets, "es") }.getOrNull() ?: return null
-        return { word -> model.index(word) >= 0 || model.known(word) }
+    /** Lexicon lookup guarding Spanish phonetic fuzzy rescue so real Spanish and English code-switched words
+     * (es.hextm/es.valid/es.capitals and en.hextm/en.valid/en.capitals) are never falsely rewritten, plus curated
+     * es.spellings canonical casing (GitHub, WhatsApp, TypeScript, API, etc.). */
+    private data class SpanishLexicon(val isKnownWord: ((String) -> Boolean)?, val spellings: ((String) -> String?)?)
+
+    private fun spanishLexicon(options: SpeechOptions): SpanishLexicon {
+        if (options.translate || options.spoken.code != "es") return SpanishLexicon(null, null)
+        val esModel = runCatching { TypingModel.sharedAsset(context.assets, "es") }.getOrNull()
+        val spellings: ((String) -> String?)? = esModel?.spellings?.let { table -> { word -> table.of(word) } }
+        val isKnown: ((String) -> Boolean)? = if (options.vocabulary.isEmpty() || esModel == null) null else {
+            val enModel = runCatching { TypingModel.sharedAsset(context.assets, "en") }.getOrNull()
+            val lookup: (String) -> Boolean = { word ->
+                esModel.index(word) >= 0 || esModel.known(word) ||
+                    (enModel != null && (enModel.index(word) >= 0 || enModel.known(word)))
+            }
+            lookup
+        }
+        return SpanishLexicon(isKnown, spellings)
     }
 
     /** Resolves the formatting lexicon and runs [SpokenText.format] once, timing both stages on [ticket]. */
     private fun formatTimed(ticket: Ticket, text: String, options: SpeechOptions): String {
         val stages = ticket.stages
         val lookupStart = System.nanoTime()
-        val lookup = knownWordLookup(options)
+        val lexicon = spanishLexicon(options)
         val lookupEnd = System.nanoTime()
         stages.lookupNs = (lookupEnd - lookupStart).coerceAtLeast(0L)
         val formatStart = lookupEnd
-        val out = SpokenText.format(text, options, lookup)
+        val out = SpokenText.format(text, options, lexicon.isKnownWord, lexicon.spellings)
         val formatEnd = System.nanoTime()
         stages.formatNs = (formatEnd - formatStart).coerceAtLeast(0L)
         stages.formatEndAt = formatEnd
@@ -838,13 +854,17 @@ internal class MicCapture(
         }
     }
 
-    /** Recording stopped with an incremental native stream (TinyASR): push remaining samples, finish, and
-     * format once. If the stream could not be opened, fall back cleanly to Whisper via [recognizer.decode]. */
-    private fun transcribeStream(ticket: Ticket, tail: ShortArray?, note: String?) = main.post {
-        if (active === ticket) active = null
-        if (ticket.cancelled) { closeStreamSoon(ticket); publish(current()); return@post }
-        queue.addLast(ticket)
-        publish(current())
+    /** Recording stopped with an incremental native stream (TinyASR): launch the final push/finish directly on
+     * [transcriber] without waiting for the main thread's Looper queue, while updating UI state on [main].
+     * [complete] adds [ticket] to [queue] if needed and posts FIFO after this [main.post], keeping ordering intact. */
+    private fun transcribeStream(ticket: Ticket, tail: ShortArray?, note: String?) {
+        main.post {
+            if (active === ticket) active = null
+            if (ticket.cancelled) { closeStreamSoon(ticket); publish(current()); return@post }
+            if (ticket !in queue && !ticket.done) queue.addLast(ticket)
+            publish(current())
+        }
+        if (ticket.cancelled) { closeStreamSoon(ticket); return }
         transcriber.execute {
             val taskAt = System.nanoTime()
             val stages = ticket.stages
@@ -1001,10 +1021,12 @@ internal class MicCapture(
     private fun record(ticket: Ticket) {
         if (ticket.cancelled) return
         val rate = 16_000
-        val block = rate / 25
+        // 20 ms blocks match SpeechFrames' native frame size and halve worst-case stop-tap wait (0..20 ms).
+        val block = rate / 50
         val minBuffer = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         check(minBuffer > 0)
-        val pcm = ShortArray(rate * 60)
+        val nativeStream = engineFor(ticket.options) == Engine.TinyAsr
+        val pcm = ShortArray(if (nativeStream) block else rate * 60)
         val audioManager = context.getSystemService(AudioManager::class.java)
         val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
             .setAudioAttributes(AudioAttributes.Builder()
@@ -1023,16 +1045,16 @@ internal class MicCapture(
             // Four seconds, so the reader can fall behind while an earlier dictation (or a sealed
             // segment) transcribes on the fast cores.
             .setBufferSizeInBytes(maxOf(minBuffer, rate * 4 * 2)).build()
-        val nativeStream = engineFor(ticket.options) == Engine.TinyAsr
         val speechFrames = SpeechFrames()
         val streamBuf = if (nativeStream) ShortArray(rate / 2) else ShortArray(0)
         var streamFill = 0
         var streamQueuedSamples = 0L
         // Per-block voiced flags for the current segment so carried tail samples after a seal reuse their
         // original classification instead of being fed through SpeechFrames a second time.
-        val blockStarts = IntArray(pcm.size / block + 2)
-        val blockLens = IntArray(pcm.size / block + 2)
-        val blockVoiced = BooleanArray(pcm.size / block + 2)
+        val blockSlots = if (nativeStream) 0 else pcm.size / block + 2
+        val blockStarts = IntArray(blockSlots)
+        val blockLens = IntArray(blockSlots)
+        val blockVoiced = BooleanArray(blockSlots)
         var blockCount = 0
         // Buffer holds one segment at a time (sealed at a pause, below), so its 60 s is a per-segment bound,
         // not a dictation cap. [edges]/totalCount stay over the whole dictation; segEdges/segCount reset per segment.
@@ -1122,7 +1144,8 @@ internal class MicCapture(
                             val chunk = streamBuf.copyOf(streamFill)
                             streamFill = 0
                             streamQueuedSamples += chunk.size
-                            if (streamQueuedSamples > rate.toLong() * SEGMENT_PENDING_MAX_MS / 1000 && ticket.streamAttempted && ticket.stream == null) {
+                            if (streamQueuedSamples > rate.toLong() * SEGMENT_PENDING_MAX_MS / 1000 &&
+                                ticket.streamAttempted && (ticket.stream == null || ticket.streamFailed)) {
                                 interrupted = true
                                 ticket.finish = true
                                 if (ticket.tickAt == 0L) ticket.tickAt = System.nanoTime()

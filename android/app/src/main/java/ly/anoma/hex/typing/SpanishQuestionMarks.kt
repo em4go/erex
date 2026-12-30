@@ -183,8 +183,15 @@ internal object SpanishQuestionMarks {
                 if (result[i] == '?' || result[i] == '!') { idx = i; break }
             }
             if (idx < 0) return result
+            val idxChar = result[idx]
+            // A '?' immediately followed by a letter/digit/underscore is a query string ("?page=2"), not a question.
+            if (idxChar == '?' && idx + 1 < result.length &&
+                (result[idx + 1].isLetterOrDigit() || result[idx + 1] == '_')) {
+                searchFrom = idx + 1
+                continue
+            }
             val before = result.substring(0, idx)
-            val rewrite = rewrite(before, result[idx])
+            val rewrite = rewrite(before, idxChar)
             if (rewrite == null) {
                 searchFrom = idx + 1
                 continue
@@ -422,6 +429,8 @@ internal object SpanishQuestionMarks {
         """(?i)(?:^|[\s"«“(])(?:[a-z0-9-]+\.)+(?:com|es|org|net|io|dev|app|ly|co|edu|gov|info|biz|me|tv|ai|cloud|site|online|store)(?=$|[\s.,;:!?"»”)?])"""
     )
 
+    private val QUERY_PATH = Regex("""(?i)(?:localhost:\d+[^\s?]*|(?:^|[\s"«“(])/[^\s?]+|\b[a-z0-9_-]+\.[a-z0-9]{1,5})\s*$""")
+
     private fun looksLikeUrlOrEmail(s: String): Boolean =
-        "://" in s || "www." in s.lowercase(Locale.ROOT) || '@' in s || DOMAIN.containsMatchIn(s)
+        "://" in s || "www." in s.lowercase(Locale.ROOT) || '@' in s || DOMAIN.containsMatchIn(s) || QUERY_PATH.containsMatchIn(s)
 }

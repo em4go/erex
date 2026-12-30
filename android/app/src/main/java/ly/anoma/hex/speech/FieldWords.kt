@@ -23,6 +23,10 @@ internal object FieldWords {
         "the", "and", "but", "for", "you", "not", "yes", "hey", "thanks", "sure", "this", "that", "what", "when",
         "where", "why", "how", "who", "then", "also", "just", "well", "here", "there", "our", "your", "his", "her",
         "they", "she", "its", "was", "are", "has", "had", "can", "will", "did", "does",
+        // Spanish labels, greetings, common abbreviations and everyday words capitalized in headers/chats.
+        "hola", "buenas", "buenos", "gracias", "saludos", "nota", "aviso", "hoy", "ayer", "mañana",
+        "para", "pero", "como", "esta", "este", "esto", "todo", "aquí", "ahora", "vale", "claro", "bueno",
+        "sr", "sra", "srta", "dr", "dra", "av", "ud", "uds", "pd", "rrhh", "eeuu",
     )
 
     /** Whether a field may be read: a word field (never a password, PIN, email or number field), whose text Hex can

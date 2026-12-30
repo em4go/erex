@@ -147,10 +147,15 @@ internal object SpokenNumbersSpanish {
         val tok = tokens.getOrNull(i) ?: return null
         val hundred = hundreds[tok.word]
         if (hundred != null) {
-            val y = tokens.getOrNull(i + 1)
-            if (y != null && y.word == "y" && joinOk(text, tokens, i + 1)) {
-                parseUnder100(tokens, i + 2, text)?.let { (rest, next) ->
-                    if (joinOk(text, tokens, i + 2)) return (hundred + rest) to next
+            val nextTok = tokens.getOrNull(i + 1)
+            if (nextTok != null && joinOk(text, tokens, i + 1)) {
+                // Standard Spanish omits "y" after hundreds ("ciento cinco", "doscientos treinta"), while
+                // tolerating colloquial "y" when spoken.
+                val restIdx = if (nextTok.word == "y") i + 2 else i + 1
+                if (restIdx == i + 1 || joinOk(text, tokens, restIdx)) {
+                    parseUnder100(tokens, restIdx, text)?.let { (rest, next) ->
+                        return (hundred + rest) to next
+                    }
                 }
             }
             return hundred to i + 1
@@ -188,12 +193,15 @@ internal object SpokenNumbersSpanish {
 
     private fun matchAt(text: String, tokens: List<Tok>, i: Int, protectedWords: Set<String>): Pair<Int, String>? {
         val tok = tokens[i]
-        // Times after las/los: "las tres y media", "las tres menos cuarto", "las tres dos puntos treinta".
+        // Times after la/las/los: "la una y media", "las tres y media", "las tres menos cuarto/diez", "las tres dos puntos treinta".
         val prevWord = tokens.getOrNull(i - 1)?.word
         val hourParsed = parseUnder100(tokens, i, text)
-        if ((prevWord == "las" || prevWord == "los") && hourParsed != null && hourParsed.first in 1..12 &&
-            !nameLike(text, tokens, i, hourParsed.second)) {
-            val hour = hourParsed.first
+        val hourMatch = hourParsed != null && !nameLike(text, tokens, i, hourParsed.second) && (
+            ((prevWord == "las" || prevWord == "los") && hourParsed.first in 1..12) ||
+                (prevWord == "la" && hourParsed.first == 1)
+            )
+        if (hourMatch) {
+            val hour = hourParsed!!.first
             val next = tokens.getOrNull(hourParsed.second)
             val after = tokens.getOrNull(hourParsed.second + 1)
             if (next != null && joinOk(text, tokens, hourParsed.second)) {
@@ -204,6 +212,14 @@ internal object SpokenNumbersSpanish {
                 if (next.word == "menos" && after?.word == "cuarto" && joinOk(text, tokens, hourParsed.second + 1)) {
                     val h = if (hour == 1) 12 else hour - 1
                     return (hourParsed.second + 2) to "$h:45"
+                }
+                if (next.word == "menos") {
+                    parseUnder100(tokens, hourParsed.second + 1, text)?.let { (mins, nextIdx) ->
+                        if (mins in setOf(5, 10, 20, 25) && joinOk(text, tokens, hourParsed.second + 1)) {
+                            val h = if (hour == 1) 12 else hour - 1
+                            return nextIdx to "$h:${(60 - mins).toString().padStart(2, '0')}"
+                        }
+                    }
                 }
                 if (next.word == "y") {
                     parseUnder100(tokens, hourParsed.second + 1, text)?.let { (mins, nextIdx) ->
@@ -250,17 +266,25 @@ internal object SpokenNumbersSpanish {
         val parsed = parseNumber(tokens, i, text) ?: return null
         val (value, next) = parsed
         if (nameLike(text, tokens, i, next)) return null
-        // Decimal comma: "<int> coma <digit words>".
+        // Decimal comma: "<int> coma <digit words or under-100 decimal>" ("tres coma cinco", "tres coma veinticinco").
         val coma = tokens.getOrNull(next)
         if (coma?.word == "coma" && joinOk(text, tokens, next)) {
             var j = next + 1
             val dec = StringBuilder()
             while (j < tokens.size) {
                 val d = tokens[j]
-                val digit = units[d.word] ?: if (d.digitsOnly) null else null
+                if (!joinOk(text, tokens, j)) break
                 if (d.digitsOnly) { dec.append(d.raw); j++; continue }
-                if (digit == null || !joinOk(text, tokens, j)) break
-                dec.append(digit); j++
+                val digit = units[d.word]
+                if (digit != null) { dec.append(digit); j++; continue }
+                if (dec.isEmpty()) {
+                    val multi = parseUnder100(tokens, j, text)
+                    if (multi != null && multi.first >= 10) {
+                        dec.append(multi.first)
+                        j = multi.second
+                    }
+                }
+                break
             }
             if (dec.isNotEmpty()) return j to "${formatEs(value)},$dec"
         }
@@ -295,12 +319,18 @@ internal object SpokenNumbersSpanish {
         if (tok.word == "dos" && following?.word == "puntos" && joinOk(text, tokens, next)) {
             val after = tokens.getOrNull(next + 1)
             if (after != null && joinOk(text, tokens, next + 1) &&
-                after.word !in setOf("de", "del", "es", "era", "fue", "son", "está", "estaba", "para", "en", "que"))
+                after.word !in setOf("de", "del", "es", "era", "fue", "son", "esta", "estaba", "para", "en", "que"))
                 return null
         }
         if (!converts(text, tokens, i, value to next, protectedWords)) return null
         return next to formatEs(value)
     }
+
+    /** Common Spanish function/adverb words ending in 's' that are not plural nouns ("dos más", "los dos nos fuimos"). */
+    private val nonPluralFollowers = setOf(
+        "mas", "menos", "ademas", "despues", "antes", "nos", "los", "las", "sus", "mis", "tus",
+        "pues", "es", "gris", "atras", "detras", "jamas", "quizas", "apenas", "mientras", "entonces",
+    )
 
     /** Whether a parsed cardinal may go to digits: protected terms and names never, `uno` never alone,
      * ten-plus always, small numbers only before a plural-looking word. */
@@ -311,7 +341,8 @@ internal object SpokenNumbersSpanish {
         if (value == 1) return false
         if (value >= 10) return true
         val following = tokens.getOrNull(next) ?: return false
-        return !following.digitsOnly && following.word.length > 2 && following.word.endsWith("s")
+        return !following.digitsOnly && following.word.length > 2 &&
+            following.word.endsWith("s") && following.word !in nonPluralFollowers
     }
 
     private fun formatEs(value: Int): String {

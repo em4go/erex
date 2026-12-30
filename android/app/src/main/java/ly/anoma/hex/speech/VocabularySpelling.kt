@@ -84,17 +84,23 @@ internal object VocabularySpelling {
     private data class FuzzyCandidate(val text: String, val norm: String, val fold: String, val phon: String)
     private data class FuzzyMatch(val dPhon: Int, val dPlain: Int, val ratio: Double, val text: String)
 
-    /** Spanish-oriented phonetic key collapsing common ASR confusions (b/v, c/z/s, g/j, ll/y, qu/k, h). */
+    /** Spanish-oriented phonetic key collapsing common ASR confusions (b/v, c/z/s, g/j, ll/y, qu/k, h).
+     * Uses distinct sentinels for "ch" ('C') and hard "gu"+e/i ('G') so they never get corrupted by the
+     * palatalization loop (c+e/i -> s, g+e/i -> j). */
     internal fun spanishPhoneticKey(word: String): String {
         var t = foldKey(word)
-        t = t.replace("qu", "k").replace("ph", "f").replace("th", "t").replace("sh", "ch")
-            .replace("ll", "y").replace("gu", "g").replace("ck", "k").replace("tz", "ts")
-            .replace("x", "j").replace("ch", "c").replace("zz", "z").replace("ss", "s")
+        t = t.replace("qu", "k").replace("ph", "f").replace("th", "t").replace("sh", "C")
+            .replace("ch", "C").replace("ll", "y")
+            .replace("gue", "Ge").replace("gui", "Gi")
+            .replace("ck", "k").replace("tz", "ts")
+            .replace("x", "j").replace("zz", "z").replace("ss", "s")
         val out = StringBuilder(t.length)
         for (i in t.indices) {
             var ch = t[i]
             if (!ch.isLetterOrDigit() || ch == 'h') continue
             ch = when {
+                ch == 'C' -> 'C'
+                ch == 'G' -> 'g'
                 ch == 'v' -> 'b'
                 ch == 'c' && i + 1 < t.length && (t[i + 1] == 'e' || t[i + 1] == 'i') -> 's'
                 ch == 'c' -> 'k'
@@ -153,9 +159,12 @@ internal object VocabularySpelling {
             val wpk = spanishPhoneticKey(wl)
             val phonHits = byPhon[wpk]
             if (phonHits != null && phonHits.size == 1) {
-                val target = phonHits[0].text
-                if (target.lowercase(Locale.ROOT) != wl) {
-                    out.append(text, copied, start).append(target)
+                val cand = phonHits[0]
+                val denom = maxOf(wfold.length, cand.fold.length)
+                if (kotlin.math.abs(wfold.length - cand.fold.length) <= 2 &&
+                    levenshtein(wfold, cand.fold) <= maxOf(2, denom / 3) &&
+                    cand.norm != wl) {
+                    out.append(text, copied, start).append(cand.text)
                     copied = end
                     continue
                 }

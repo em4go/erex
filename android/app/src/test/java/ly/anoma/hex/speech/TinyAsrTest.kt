@@ -268,4 +268,76 @@ class TinyAsrTest {
         assertEquals("Term99", capped[98])
         assertEquals("Primero", capped.last())
     }
+
+    @Test fun spanishNumbersPunctuationQuestionMarksAndContinuationFixes() {
+        val esOpts = options()
+        // Hundreds without "y", "la una", "menos diez", multi-digit decimals, folded "esta" in "dos puntos".
+        assertEquals("El presupuesto es de 125 € y $230.",
+            SpokenText.format("El presupuesto es de ciento veinticinco euros y doscientos treinta dólares.", esOpts))
+        assertEquals("1250", SpokenNumbersSpanish.digits("mil doscientos cincuenta"))
+        assertEquals("105", SpokenNumbersSpanish.digits("ciento cinco"))
+        assertEquals("230", SpokenNumbersSpanish.digits("doscientos treinta"))
+        assertEquals("Quedamos a la 1:30 o a las 2:50.",
+            SpokenNumbersSpanish.digits("Quedamos a la una y media o a las tres menos diez."))
+        assertEquals("Mide 3,25 metros.", SpokenNumbersSpanish.digits("Mide tres coma veinticinco metros."))
+        assertEquals("Tengo 2 puntos está bien.", SpokenNumbersSpanish.digits("Tengo dos puntos está bien."))
+
+        // Non-plural Spanish words ending in 's' must not convert small numbers 2..9.
+        assertEquals("Quiero dos más y tres menos.", SpokenNumbersSpanish.digits("Quiero dos más y tres menos."))
+        assertEquals("Los dos nos fuimos después.", SpokenNumbersSpanish.digits("Los dos nos fuimos después."))
+        assertEquals("Dos después y tres antes.", SpokenNumbersSpanish.digits("Dos después y tres antes."))
+
+        // "mm" (millimeters) is preserved while "mmm" hesitation is stripped.
+        assertEquals("El tornillo mide 10 mm.", SpokenText.format("El tornillo mide diez mm.", esOpts))
+        assertEquals("Creo que sí.", SpokenText.format("Mmm creo que sí.", esOpts))
+
+        // Spoken punctuation guards for "barra" and "hashtag" in Spanish.
+        val punctOpts = esOpts.copy(spokenPunctuation = true)
+        assertEquals("Mostrar barra lateral y poner hashtag en el título.",
+            SpokenText.format("mostrar barra lateral y poner hashtag en el título", punctOpts))
+
+        // URL/API query paths never receive a Spanish opening question mark.
+        assertEquals("Abre localhost:8080/items?page=2.",
+            SpokenText.format("Abre localhost:8080/items?page=2", esOpts))
+        assertEquals("Llama a /api/users?id=5.",
+            SpokenText.format("Llama a /api/users?id=5", esOpts))
+
+        // Mid-sentence continuation lowercases through leading ¿/¡/“.
+        assertEquals("¿qué tal?", SpokenText.continuing("¿Qué tal?", "Hola, ", "es"))
+        assertEquals("¡qué bien!", SpokenText.continuing("¡Qué bien!", "Hola, ", "es"))
+
+        // Multi-word vocabulary terms do not protect bare articles at piece seams.
+        val articleSeam = arrayOf("Vamos a.".encodeToByteArray(), "El parque mañana".encodeToByteArray())
+        val optsWithTerm = esOpts.copy(vocabulary = listOf("El Corte Inglés"))
+        assertEquals("Vamos a el parque mañana", joinTinyAsrPieces(articleSeam, optsWithTerm))
+        val fullTermSeam = arrayOf("Vamos a.".encodeToByteArray(), "El Corte Inglés mañana".encodeToByteArray())
+        assertEquals("Vamos a El Corte Inglés mañana", joinTinyAsrPieces(fullTermSeam, optsWithTerm))
+
+        // FieldWords Spanish stoplist excludes common greetings and abbreviations.
+        val extracted = FieldWords.extract("Hola, mira el aviso de SR y DR sobre Kubernetes y FastAPI hoy.")
+        assertTrue("Kubernetes" in extracted)
+        assertTrue("FastAPI" in extracted)
+        assertFalse("SR" in extracted)
+        assertFalse("DR" in extracted)
+        assertFalse("Hola" in extracted)
+    }
+
+    @Test fun canonicalSpanishSpellingsApplySafelyAndYieldToCustomVocabulary() {
+        val esModel = ly.anoma.hex.typing.TypingModel.file(File("src/main/assets/typing/es.hextm"), "es")
+        val spellings: (String) -> String? = { word -> esModel.spellings?.of(word) }
+        val esOpts = options()
+
+        assertEquals("Abre un pull request en GitHub con TypeScript y Docker.",
+            SpokenText.format("abre un pull request en github con typescript y docker", esOpts, spellings = spellings))
+        assertEquals("Mándame el PDF por WhatsApp con el API.",
+            SpokenText.format("mándame el pdf por whatsapp con el api", esOpts, spellings = spellings))
+        // URLs, emails and paths are never altered.
+        assertEquals("Abre https://github.com/api/pdf o escribe a api@github.com.",
+            SpokenText.format("Abre https://github.com/api/pdf o escribe a api@github.com.", esOpts, spellings = spellings))
+        // Custom vocabulary and lowercase option still take precedence.
+        assertEquals("Uso github en minúsculas.",
+            SpokenText.format("uso github en minúsculas", esOpts.copy(vocabulary = listOf("github")), spellings = spellings))
+        assertEquals("uso github con api.",
+            SpokenText.format("uso github con api", esOpts.copy(lowercase = true), spellings = spellings))
+    }
 }

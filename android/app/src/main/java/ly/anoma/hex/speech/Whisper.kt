@@ -487,7 +487,12 @@ internal object SpeechModel {
         decodeStarts()
         val vocab = options.recognitionHints.takeIf { it.isNotEmpty() }?.toTypedArray()
         return TinyAsr.decode(tinyAsr, pcm, count, vocab, options.spoken.code, job)
-            ?.let { joinTinyAsrPieces(it, options).let(::stripTrailingTinyAsrEllipsis) }
+            ?.let {
+                PromptEcho.drop(
+                    joinTinyAsrPieces(it, options).let(::stripTrailingTinyAsrEllipsis),
+                    options.recognitionHints,
+                )
+            }
             ?.let(EnglishResult::Text) ?: EnglishResult.Failed
     }
 
@@ -521,6 +526,7 @@ internal object SpeechModel {
                 val startNs = System.nanoTime()
                 if (firstStartedAt == 0L) firstStartedAt = startNs
                 val ok = TinyAsr.streamPush(stream, pcm, count, job)
+                if (!ok && abandoned != job) quickFailedJob = job
                 val endNs = System.nanoTime()
                 val endCpu = cpuMs()
                 totalDecodeMs += (endNs - startNs) / 1_000_000
@@ -543,7 +549,13 @@ internal object SpeechModel {
                     spent = Spent(job, firstStartedAt, endNs, if (cpuValid) totalCpuMs else -1L,
                         null, loadedOnOpen, RanOn.TinyAsr, threads, choice, totalDecodeMs)
                     keep()
-                    val text = bytes?.let { joinTinyAsrPieces(it, options).let(::stripTrailingTinyAsrEllipsis) }
+                    val text = bytes?.let {
+                        PromptEcho.drop(
+                            joinTinyAsrPieces(it, options).let(::stripTrailingTinyAsrEllipsis),
+                            options.recognitionHints,
+                        )
+                    }
+                    if (text == null && abandoned != job) quickFailedJob = job
                     Heard(text)
                 } finally {
                     close()

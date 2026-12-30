@@ -73,7 +73,7 @@ internal object SegmentJoiner {
         val first = next[index]
         if (!first.isUpperCase()) return next
         val word = leadingWord(next.substring(index))
-        if (keepsCapital(word, terms, lang)) return next
+        if (keepsCapital(word, next.substring(index), terms, lang)) return next
         val locale = LetterCase.locale(lang)
         return next.substring(0, index) + first.lowercase(locale) + next.substring(index + 1)
     }
@@ -112,16 +112,33 @@ internal object SegmentJoiner {
         return last in SPECIAL_ENDINGS
     }
 
-    private fun keepsCapital(word: String, terms: List<String>, lang: String): Boolean {
+    private fun keepsCapital(word: String, nextText: String, terms: List<String>, lang: String): Boolean {
         if (lang == "en" && (word == "I" || word.startsWith("I'") || word.startsWith("I\u2019"))) return true
         if (word.count { it.isUpperCase() } >= 2) return true
         val key = fold(word)
-        if (namesTerm(key, terms)) return true
+        if (namesTerm(key, nextText, terms)) return true
         return key in (if (lang == "es") PROPER_ES else PROPER_EN)
     }
 
-    private fun namesTerm(word: String, terms: List<String>): Boolean = terms.any { term ->
-        term.split(TERM_SPLIT).firstOrNull { it.isNotEmpty() }?.let(::fold) == word
+    /** Matches single-word terms directly; multi-word terms ("El Corte Inglés") only protect the seam when
+     * the full term begins [nextText], preventing common articles ("el", "la") from staying capitalized alone. */
+    private fun namesTerm(word: String, nextText: String, terms: List<String>): Boolean {
+        var nextWords: List<String>? = null
+        return terms.any { term ->
+            val parts = term.split(TERM_SPLIT).filter { it.isNotEmpty() }.map(::fold)
+            when (parts.size) {
+                0 -> false
+                1 -> parts[0] == word
+                else -> {
+                    if (parts[0] != word) false
+                    else {
+                        val nw = nextWords ?: nextText.split(TERM_SPLIT).filter { it.isNotEmpty() }.take(parts.size).map(::fold)
+                            .also { nextWords = it }
+                        nw.size >= parts.size && parts.indices.all { nw[it] == parts[it] }
+                    }
+                }
+            }
+        }
     }
 
     private val SPECIAL_ENDINGS = charArrayOf('.', '?', '!', '\u3002', '\uFF1F', '\uFF01', '\u2026', ':', ';',
@@ -180,8 +197,11 @@ internal object SegmentJoiner {
         "madrid barcelona valencia sevilla malaga bilbao zaragoza murcia espana mexico argentina colombia " +
             "peru chile bolivia ecuador uruguay paraguay venezuela cuba guatemala honduras panama nicaragua " +
             "salvador dominicana brasil portugal francia alemania italia europa asia africa america navidad " +
-            "whatsapp google apple microsoft amazon openai github iphone android internet windows linux macos " +
-            "ipad juan juana maria carlos ana luis luisa laura pablo marta diego javier carmen pedro sofia " +
+            "whatsapp google apple microsoft amazon openai github gitlab iphone android windows linux macos ipad " +
+            "docker kubernetes typescript javascript python kotlin rust swift figma slack discord notion chatgpt " +
+            "claude gemini youtube instagram telegram tiktok spotify netflix chrome gmail outlook vercel cloudflare " +
+            "firebase supabase react gradle xcode ios " +
+            "juan juana maria carlos ana luis luisa laura pablo marta diego javier carmen pedro sofia " +
             "miguel lucia andres raul fernando cristina elena alberto beatriz alvaro sergio patricia roberto " +
             "isabel francisco antonio manuel jose")
 }

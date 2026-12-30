@@ -179,8 +179,8 @@ internal data class SpeechOptions(val style: Style, val spoken: DictationLanguag
                 else -> VocabularySpelling.sanitize(vocabulary + replacementHints(replacements))
             }
             if (translate || fieldHints.isEmpty()) return base
-            val seen = base.mapTo(HashSet()) { it.lowercase() }
-            return base + fieldHints.filter { seen.add(it.lowercase()) }
+            val seen = base.mapTo(HashSet()) { VocabularySpelling.normalizedKey(it).ifEmpty { it.lowercase() } }
+            return base + fieldHints.filter { seen.add(VocabularySpelling.normalizedKey(it).ifEmpty { it.lowercase() }) }
         }
     /** These options with the terms Words in the field read; a translated dictation hints none of them. */
     fun withFieldHints(terms: List<String>) = if (translate) this else copy(fieldHints = terms)
