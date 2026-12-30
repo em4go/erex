@@ -19,7 +19,6 @@ internal class UsageReport(
     val keys: Long,
     val picks: Long,
     val fixes: Long,
-    val fixesUndone: Long,
     val swipes: Long,
     val swipesStarted: Long,
     val nextShown: Long,
@@ -33,6 +32,8 @@ internal class UsageReport(
     val decodeP50: Long,
     val decodeP95: Long,
     val fixKept: Long,
+    val fixUndoneDelete: Long,
+    val fixUndoneTool: Long,
     val fixAbandoned: Long,
     val swipeKept: Long,
     val swipeAlternative: Long,
@@ -58,6 +59,10 @@ internal class UsageReport(
     val dropped: Long,
     val pathsDropped: Long,
 ) {
+    /** Typed words, picked words and swiped words: the denominator for overall rates. */
+    val wordsWritten: Long get() = words + swipes + picks
+    val fixesUndone: Long get() = fixUndoneDelete + fixUndoneTool
+
     /** Typed words, picks and swipes by language: one count per word, not one per correction. */
     val languages: Map<String, Long>
         get() = buildMap {
@@ -66,62 +71,76 @@ internal class UsageReport(
             }
         }
 
-    private val wordsAndPicks get() = words + picks
-    private val fixSettled get() = fixKept + fixesUndone + fixAbandoned
-    private val committed get() = swipeKept + swipeAlternative + swipeDeleted + swipeAbandoned
+    private val fixSettled get() = fixKept + fixUndoneDelete + fixUndoneTool + fixAbandoned
+    private val swipeSettled get() = swipeKept + swipeAlternative + swipeDeleted + swipeAbandoned
+    private val swipeOpen get() = maxOf(0L, swipes - swipeSettled)
 
-    val pickRate get() = percent(picks, wordsAndPicks)
-    val fixPer100 get() = if (words == 0L) 0.0 else fixes * 100.0 / words
+    val pickRate get() = percent(picks, wordsWritten)
+    val fixPer100 get() = if (wordsWritten == 0L) 0.0 else fixes * 100.0 / wordsWritten
+    val fixPer100Typed get() = if (words == 0L) 0.0 else fixes * 100.0 / words
     val fixUndoRate get() = percent(fixesUndone, fixSettled)
     val fixKeptRate get() = percent(fixKept, fixSettled)
     val nextPickRate get() = percent(nextPicked, nextShown)
-    val swipeKeptRate get() = percent(swipeKept, committed)
-    val swipeAlternativeRate get() = percent(swipeAlternative, committed)
-    val swipeDeletedRate get() = percent(swipeDeleted, committed)
+    val swipeKeptRate get() = percent(swipeKept, swipeSettled)
+    val swipeAlternativeRate get() = percent(swipeAlternative, swipeSettled)
+    val swipeDeletedRate get() = percent(swipeDeleted, swipeSettled)
+    val swipeAbandonedRate get() = percent(swipeAbandoned, swipeSettled)
     val swipeNoReadingRate get() = percent(swipeNoReading, swipesStarted)
-    val dictationUndoRate get() = percent(dictationUndos, dictations)
+    val dictationUndoRate get() = percent(dictationUndos, dictationSettled)
+
     /** Dictations the tracker settled (some were never followed: switched fields, opt-out fields, resets). */
     val dictationSettled get() = dictationOutcomes.values.sum()
-    private val dictationEdited get() = (dictationOutcomes[DictationOutcome.Edited] ?: 0L) +
-        (dictationOutcomes[DictationOutcome.Rewritten] ?: 0L) +
-        (dictationOutcomes[DictationOutcome.Redictated] ?: 0L)
+    val dictationUnsettled get() = maxOf(0L, dictations - dictationSettled)
+    private val dictationEditedOnly get() = dictationOutcomes[DictationOutcome.Edited] ?: 0L
+    private val dictationRewritten get() = dictationOutcomes[DictationOutcome.Rewritten] ?: 0L
+    private val dictationRedictated get() = dictationOutcomes[DictationOutcome.Redictated] ?: 0L
+    private val dictationModified get() = dictationEditedOnly + dictationRewritten + dictationRedictated
     /** Settled dictations the person then changed, rewrote or redid: the closest thing here to "it came out wrong". */
-    val dictationEditedRate get() = percent(dictationEdited, dictationSettled)
+    val dictationEditedRate get() = percent(dictationModified, dictationSettled)
+    val dictationEditedOnlyRate get() = percent(dictationEditedOnly, dictationSettled)
     val dictationChangedWordsPerSettled get() = if (dictationSettled == 0L) 0.0 else dictationChangedWords * 1.0 / dictationSettled
 
     fun json(): JSONObject = JSONObject()
-        .put("v", 1)
+        .put("v", 2)
         .put("days", days)
         .put("from", LocalDate.ofEpochDay(fromDay).toString())
         .put("to", LocalDate.ofEpochDay(toDay).toString())
         .put("activeDays", activeDays)
         .put("totals", JSONObject()
-            .put("sessions", sessions).put("words", words).put("keys", keys).put("picks", picks)
-            .put("fixes", fixes).put("fixesUndone", fixesUndone).put("swipesStarted", swipesStarted)
-            .put("swipesCommitted", swipes).put("nextShown", nextShown).put("nextPicked", nextPicked)
-            .put("dictations", dictations).put("dictationUndos", dictationUndos)
+            .put("sessions", sessions).put("words", words).put("wordsWritten", wordsWritten).put("keys", keys)
+            .put("picks", picks).put("fixes", fixes).put("fixesUndone", fixesUndone)
+            .put("swipesStarted", swipesStarted).put("swipesCommitted", swipes).put("swipesSettled", swipeSettled)
+            .put("swipesOpen", swipeOpen)
+            .put("nextShown", nextShown).put("nextPicked", nextPicked)
+            .put("dictations", dictations).put("dictationSettled", dictationSettled)
+            .put("dictationUnsettled", dictationUnsettled).put("dictationUndos", dictationUndos)
             .put("dictationChangedWords", dictationChangedWords))
         .put("rates", JSONObject()
             .put("pickRate", round(pickRate)).put("fixPer100Words", round(fixPer100))
+            .put("fixPer100TypedWords", round(fixPer100Typed))
             .put("fixUndoRate", round(fixUndoRate)).put("nextPickRate", round(nextPickRate))
             .put("swipeKeptRate", round(swipeKeptRate)).put("swipeAlternativeRate", round(swipeAlternativeRate))
-            .put("swipeDeletedRate", round(swipeDeletedRate)).put("swipeNoReadingRate", round(swipeNoReadingRate))
-            .put("dictationUndoRate", round(dictationUndoRate)).put("dictationEditedRate", round(dictationEditedRate))
+            .put("swipeDeletedRate", round(swipeDeletedRate)).put("swipeAbandonedRate", round(swipeAbandonedRate))
+            .put("swipeNoReadingRate", round(swipeNoReadingRate))
+            .put("dictationUndoRate", round(dictationUndoRate))
+            .put("dictationEditedRate", round(dictationEditedRate))
+            .put("dictationEditedOnlyRate", round(dictationEditedOnlyRate))
             .put("dictationChangedWordsPerSettled", round(dictationChangedWordsPerSettled)))
         .put("outcomes", JSONObject()
-            .put("fix", counts(FixOutcome.entries.map { it.name to when (it) {
-                FixOutcome.Kept -> fixKept
-                FixOutcome.UndoneDelete, FixOutcome.UndoneTool -> fixesUndone
-                FixOutcome.Abandoned -> fixAbandoned
-            } }))
-            .put("swipe", counts(SwipeOutcome.entries.map { it.name to when (it) {
-                SwipeOutcome.Kept -> swipeKept
-                SwipeOutcome.Alternative -> swipeAlternative
-                SwipeOutcome.Deleted -> swipeDeleted
-                SwipeOutcome.Abandoned -> swipeAbandoned
-                SwipeOutcome.NoReading -> swipeNoReading
-                SwipeOutcome.Cancelled -> swipeCancelled
-            } }))
+            .put("fix", counts(listOf(
+                FixOutcome.Kept.name to fixKept,
+                FixOutcome.UndoneDelete.name to fixUndoneDelete,
+                FixOutcome.UndoneTool.name to fixUndoneTool,
+                FixOutcome.Abandoned.name to fixAbandoned,
+            )))
+            .put("swipe", counts(listOf(
+                SwipeOutcome.Kept.name to swipeKept,
+                SwipeOutcome.Alternative.name to swipeAlternative,
+                SwipeOutcome.Deleted.name to swipeDeleted,
+                SwipeOutcome.Abandoned.name to swipeAbandoned,
+                SwipeOutcome.NoReading.name to swipeNoReading,
+                SwipeOutcome.Cancelled.name to swipeCancelled,
+            )))
             .put("dictation", counts(dictationOutcomes.entries.map { it.key.name to it.value })))
         .put("languages", counts(languages.entries.map { it.key to it.value }))
         .put("dictationsByLanguage", counts(dictationsByLanguage.entries.map { it.key to it.value }))
@@ -137,6 +156,7 @@ internal class UsageReport(
             .put("stripP50", stripP50).put("stripP95", stripP95)
             .put("swipeP50", swipeP50).put("swipeP95", swipeP95)
             .put("decodeP50", decodeP50).put("decodeP95", decodeP95))
+        .put("settingsScope", "anyEnabledInPeriod")
         .put("settings", JSONArray(settings))
         .put("examples", JSONObject()
             .put("bytes", examples.bytes).put("files", examples.files).put("records", examples.records)
@@ -144,26 +164,33 @@ internal class UsageReport(
 
     /** A stable English text for the exported bundle, the same in every language like Diagnostics' report. */
     fun text(): String = buildString {
-        append("Erex local usage\n")
+        append("Erex local usage (schema 2)\n")
         append(LocalDate.ofEpochDay(fromDay)).append(" to ").append(LocalDate.ofEpochDay(toDay))
         append(" (").append(days).append(" days, ").append(activeDays).append(" with use)\n")
-        append("Words ").append(words).append(", keys ").append(keys).append(", sessions ").append(sessions).append('\n')
-        append("Picks ").append(picks).append(", ").append(n(pickRate)).append("% of words plus picks")
+        append("Words ").append(words).append(" typed, ").append(swipes).append(" swiped, ").append(picks)
+        append(" picked (").append(wordsWritten).append(" written), keys ").append(keys)
+        append(", sessions ").append(sessions).append('\n')
+        append("Picks ").append(picks).append(", ").append(n(pickRate)).append("% of written words")
         append("; next words ").append(n(nextPickRate)).append("% of ").append(nextShown).append(" shown\n")
-        append("Autocorrect ").append(fixes).append(" fixes, ").append(n(fixPer100)).append(" per 100 words, ")
+        append("Autocorrect ").append(fixes).append(" fixes, ").append(n(fixPer100)).append(" per 100 written words")
+        append(" (").append(n(fixPer100Typed)).append(" per 100 typed words), ")
         append(n(fixUndoRate)).append("% undone of ").append(fixSettled).append(" settled\n")
         if (fixCategories.isNotEmpty()) {
             append("  ").append(fixCategories.entries.sortedByDescending { it.value }.take(5)
-                .joinToString(", ") { it.key.name + " " + n(percent(it.value, fixSettled)) + "%" }).append('\n')
+                .joinToString(", ") { it.key.name + " " + n(percent(it.value, fixes)) + "%" }).append('\n')
         }
-        append("Swipes ").append(swipes).append(" committed of ").append(swipesStarted).append(" started, kept ")
+        append("Swipes ").append(swipes).append(" committed, ").append(swipeSettled).append(" settled: kept ")
         append(n(swipeKeptRate)).append("%, alternative ").append(n(swipeAlternativeRate)).append("%, deleted ")
-        append(n(swipeDeletedRate)).append("%, no reading ").append(n(swipeNoReadingRate)).append("%\n")
-        append("  decode p50 ").append(swipeP50).append(" ms, p95 ").append(swipeP95)
+        append(n(swipeDeletedRate)).append("%, abandoned ").append(n(swipeAbandonedRate))
+        append("%; open ").append(swipeOpen).append("; ").append(swipesStarted).append(" started, no reading ")
+        append(n(swipeNoReadingRate)).append("% of started\n")
+        append("  swipe decode p50 ").append(swipeP50).append(" ms, p95 ").append(swipeP95)
         append(" ms; commit p50 ").append(commitP50).append(" ms, p95 ").append(commitP95).append(" ms\n")
         if (dictations > 0L) {
             append("Dictation ").append(dictations).append(" inserted, ").append(dictationSettled)
-                .append(" settled, ").append(n(dictationEditedRate)).append("% edited, ")
+                .append(" settled (").append(dictationUnsettled).append(" unsettled), ")
+                .append(n(dictationEditedRate)).append("% modified (")
+                .append(n(dictationEditedOnlyRate)).append("% edited), ")
                 .append(dictationChangedWords).append(" words changed; speech decode p50 ")
                 .append(decodeP50).append(" ms, p95 ").append(decodeP95).append(" ms\n")
         }
@@ -171,15 +198,19 @@ internal class UsageReport(
             append("Languages ").append(languages.entries.sortedByDescending { it.value }
                 .joinToString(", ") { it.key + " " + n(percent(it.value, languages.values.sum())) + "%" }).append('\n')
         }
-        if (settings.isNotEmpty()) append("Settings ").append(settings.joinToString(", ")).append('\n')
+        if (settings.isNotEmpty()) {
+            append("Settings ever enabled in period: ").append(settings.joinToString(", ")).append('\n')
+        }
         append("Examples ").append(examples.records).append(" records, ").append(examples.files).append(" files, ")
-        append(String.format(Locale.ROOT, "%.1f", examples.bytes / 1_000_000.0)).append(" MB").append(if (dropped + pathsDropped > 0)
-            "; dropped " + (dropped + pathsDropped) else "").append('\n')
+        append(String.format(Locale.ROOT, "%.1f", examples.bytes / 1_000_000.0)).append(" MB")
+        if (dropped + pathsDropped > 0) append("; ").append(dropped).append(" examples dropped, ")
+            .append(pathsDropped).append(" paths dropped")
+        append('\n')
     }
 
     companion object {
         fun build(snapshot: UsageSnapshot, today: Long, days: Int, examples: UsageExamplesStats,
-                  dropped: Long = 0L): UsageReport {
+                  droppedExamples: Long = 0L, droppedPaths: Long = 0L): UsageReport {
             val span = days.coerceIn(1, USAGE_RETENTION_DAYS)
             val from = today - span + 1
             val counters = LongArray(Counter.entries.size)
@@ -216,7 +247,7 @@ internal class UsageReport(
             return UsageReport(
                 days = span, fromDay = from, toDay = today, activeDays = active,
                 sessions = counter(Counter.Sessions), words = counter(Counter.Words), keys = counter(Counter.Keys),
-                picks = counter(Counter.Picks), fixes = counter(Counter.Fixes), fixesUndone = counter(Counter.FixesUndone),
+                picks = counter(Counter.Picks), fixes = counter(Counter.Fixes),
                 swipes = counter(Counter.Swipes), swipesStarted = counter(Counter.SwipesStarted),
                 nextShown = counter(Counter.NextShown), nextPicked = counter(Counter.NextPicked),
                 nextDismissed = counter(Counter.NextDismissed), dictations = counter(Counter.Dictations),
@@ -229,6 +260,8 @@ internal class UsageReport(
                 decodeP50 = percentile(histogram(Histogram.DecodeMs), 0.50, DECODE_MS),
                 decodeP95 = percentile(histogram(Histogram.DecodeMs), 0.95, DECODE_MS),
                 fixKept = outcome(Histogram.FixOutcomes, FixOutcome.Kept.ordinal),
+                fixUndoneDelete = outcome(Histogram.FixOutcomes, FixOutcome.UndoneDelete.ordinal),
+                fixUndoneTool = outcome(Histogram.FixOutcomes, FixOutcome.UndoneTool.ordinal),
                 fixAbandoned = outcome(Histogram.FixOutcomes, FixOutcome.Abandoned.ordinal),
                 swipeKept = outcome(Histogram.SwipesByOutcome, SwipeOutcome.Kept.ordinal),
                 swipeAlternative = outcome(Histogram.SwipesByOutcome, SwipeOutcome.Alternative.ordinal),
@@ -246,8 +279,8 @@ internal class UsageReport(
                 fixesByLanguage = fixesByLanguage, swipesByLanguage = swipesByLanguage,
                 pickKinds = pickKinds, pickRanks = histogram(Histogram.PickRanks),
                 fixCategories = fixCategories, settings = UsageSettings.names(settings), examples = examples,
-                dropped = maxOf(counter(Counter.ExamplesDropped), dropped),
-                pathsDropped = counter(Counter.PathsDropped),
+                dropped = maxOf(counter(Counter.ExamplesDropped), droppedExamples),
+                pathsDropped = maxOf(counter(Counter.PathsDropped), droppedPaths),
             )
         }
 

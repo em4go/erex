@@ -290,7 +290,7 @@ internal class KeyboardEngine(
      * the editor shows as its composing text until space, a mark, Enter or a cursor move finishes them. */
     private fun composeHangul(jamo: Char?): Boolean {
         if (jamo == null && (!composing || hangul.isEmpty || hasSelection())) return false
-        keyIn(); edited(); kept.drop(); undo = null; clearSpaces()
+        keyIn(); edited(); kept.drop(); settleFix(); clearSpaces()
         if (hangul.isEmpty) { endComposing(); composing = true; composingStart = minOf(selStart, selEnd) }
         val shown = if (jamo != null) hangul.type(jamo) else hangul.backspace().orEmpty()
         val at = composingStart
@@ -1263,7 +1263,7 @@ internal class KeyboardEngine(
         } else if (!wordBeforeCursorMatches(w)) {
             resetTyping(); return false
         }
-        edited(); kept.drop(); undo = null
+        edited(); kept.drop(); settleFix()
         if (w.token.isEmpty()) {
             b = takeHeldSpace(b)
             prefix = b.takeLast(40); w.reset(b)
@@ -1692,7 +1692,7 @@ internal class KeyboardEngine(
         val w = word
         if (value == '\'' && w != null && w.token.isNotEmpty() && wordBeforeCursorMatches(w, b) &&
             canEndWord() && !w.startsWord(b + placed)) {
-            keyIn(); edited(); kept.drop(); undo = null; clearSpaces()
+            keyIn(); edited(); kept.drop(); settleFix(); clearSpaces()
             val str = placed.toString()
             val start = if (expectedCaret >= 0) expectedCaret else minOf(selStart, selEnd)
             recordExpectedCaret(if (start >= 0) start + str.length else -1)
@@ -1969,6 +1969,7 @@ internal class KeyboardEngine(
             if (feedback.keyboardTools) surface?.toolsChanged()
             showStrip(listOf(Suggestion(last.original.substringAfterLast(' '), Suggestion.Kind.Typed))); return
         }
+        if (last != null && last.usageId > 0) Usage.fixAbandoned(last.usageId)
         val w = word
         val hadSelection = hasSelection()
         val track = w != null && w.token.isNotEmpty() && !hadSelection && wordBeforeCursorMatches(w, b)
@@ -2291,7 +2292,10 @@ internal class KeyboardEngine(
         edited(); clearSpaces()
         val last = undo ?: return
         undo = null; openingMarkUndo = null; wrapUndo = null
-        if (!revert(last, byDelete = false)) { surface?.toolsChanged(); return }
+        if (!revert(last, byDelete = false)) {
+            if (last.usageId > 0) Usage.fixAbandoned(last.usageId)
+            surface?.toolsChanged(); return
+        }
         editHistory.popUndo()
         surface?.toolsChanged()
         showStrip(listOf(Suggestion(last.original.substringAfterLast(' '), Suggestion.Kind.Typed)))
@@ -2480,7 +2484,7 @@ internal class KeyboardEngine(
         if (!target.connected || w == null || readings.isEmpty()) {
             if (usageAllowed && readings.isEmpty()) {
                 val b = before()
-                Usage.swipeNoReading(readings, TypingWord.previousWord(b).takeIf { it.isNotEmpty() }, ms,
+                Usage.swipeNoReading(swipeUsageId, readings, TypingWord.previousWord(b).takeIf { it.isNotEmpty() }, ms,
                     w?.decoder?.model?.language ?: typingLanguage() ?: "es", usageField, path, points)
             }
             swipeUsageId = 0

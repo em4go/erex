@@ -119,11 +119,17 @@ internal fun UsagePage(typing: TypingPreferences) {
                 val summary = listOfNotNull(
                     stringResource(R.string.usage_coverage, LocalDate.ofEpochDay(r.fromDay).toString(),
                         LocalDate.ofEpochDay(r.toDay).toString(), r.activeDays),
-                    stringResource(R.string.usage_words, r.words, r.keys, r.sessions),
+                    stringResource(R.string.usage_words, r.words, r.wordsWritten, r.keys, r.sessions),
                     stringResource(R.string.usage_suggestions, r.picks, percent(r.pickRate), percent(r.nextPickRate)),
-                    stringResource(R.string.usage_fixes, r.fixes, percent(r.fixPer100), percent(r.fixUndoRate)),
-                    stringResource(R.string.usage_swipes, r.swipes, percent(r.swipeKeptRate),
-                        percent(r.swipeAlternativeRate), percent(r.swipeDeletedRate)),
+                    stringResource(R.string.usage_fixes, r.fixes, percent(r.fixPer100), percent(r.fixPer100Typed),
+                        percent(r.fixUndoRate)),
+                    stringResource(R.string.usage_swipes, r.swipeKept + r.swipeAlternative + r.swipeDeleted +
+                        r.swipeAbandoned, percent(r.swipeKeptRate), percent(r.swipeAlternativeRate),
+                        percent(r.swipeDeletedRate), percent(r.swipeAbandonedRate)),
+                    r.dictations.takeIf { it > 0L }?.let {
+                        stringResource(R.string.usage_dictations, r.dictations, r.dictationSettled,
+                            percent(r.dictationEditedRate), r.dictationChangedWords)
+                    },
                     stringResource(R.string.usage_latency, ms(r.commitP50), ms(r.swipeP50)),
                     stringResource(R.string.usage_examples_stats,
                         Formatter.formatFileSize(context, r.examples.bytes), r.examples.records, r.examples.files),
@@ -224,21 +230,27 @@ internal fun UsagePage(typing: TypingPreferences) {
 
 private fun ms(value: Long) = if (value < 0) "-" else "$value ms"
 
-/** One example line, compact and readable: the words are the point, the enum names stay as codes. */
+/** One example line, compact and readable: the words are the point; the enum names stay as codes.
+ * Accepts schema 2 records and legacy schema 1 lines still on disk after an update. */
 private fun previewLine(line: String): String? {
     val obj = runCatching { JSONObject(line) }.getOrNull() ?: return null
-    fun list(key: String) = obj.optJSONArray(key)?.let { array ->
+    val v2 = obj.optInt("schema", 1) >= USAGE_EXAMPLES_SCHEMA
+    fun text(key: String, legacy: String) = obj.optString(if (v2) key else legacy)
+    fun long(key: String, legacy: String) = obj.optLong(if (v2) key else legacy)
+    fun int(key: String, legacy: String) = obj.optInt(if (v2) key else legacy)
+    fun list(key: String, legacy: String) = obj.optJSONArray(if (v2) key else legacy)?.let { array ->
         (0 until array.length()).joinToString(" / ") { array.optString(it) }
     }.orEmpty()
-    return when (obj.optString("e")) {
-        "session" -> "· " + obj.optString("l") + " " + obj.optString("f") + " " + obj.optString("y")
-        "fix" -> "fix " + obj.optString("t") + " → " + obj.optString("c") + " (" + obj.optString("g") + ")"
-        "fix_end" -> "  → " + obj.optString("o")
-        "pick" -> "pick " + obj.optString("t") + " → " + obj.optString("p") + " [" + obj.optString("k") + " " +
-            obj.optInt("r") + "]"
-        "swipe" -> "swipe " + obj.optString("c") + " (" + list("o") + ") " + obj.optLong("m") + " ms"
-        "swipe_end" -> "  → " + obj.optString("o")
-        "path" -> "  path " + obj.optInt("n") + " points"
+    return when (val event = text("event", "e")) {
+        "session" -> "· " + text("language", "l") + " " + text("field", "f") + " " + text("layout", "y")
+        "fix" -> "fix " + text("typed", "t") + " → " + text("corrected", "c") + " (" + text("category", "g") + ")"
+        "fix_end" -> "  → " + text("outcome", "o")
+        "pick" -> "pick " + text("typed", "t") + " → " + text("picked", "p") + " [" + text("kind", "k") + " " +
+            int("rank", "r") + "]"
+        "swipe" -> "swipe " + text("chosen", "c") + " (" + list("readings", "o") + ") " +
+            long("decodeMs", "m") + " ms"
+        "swipe_end" -> "  → " + text("outcome", "o")
+        "path" -> "  path " + int("points", "n") + " points"
         else -> null
     }
 }

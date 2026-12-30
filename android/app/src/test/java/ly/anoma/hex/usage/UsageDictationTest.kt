@@ -31,7 +31,7 @@ class UsageDictationTest {
         assertEquals(2L, report.dictationsByLanguage["en"])
         assertEquals(1_000L, report.decodeP50)
         assertEquals(8_000L, report.decodeP95)
-        assertTrue(report.text().contains("Dictation 10 inserted, 10 settled, 30.0% edited, 7 words changed"))
+        assertTrue(report.text().contains("Dictation 10 inserted, 10 settled (0 unsettled), 30.0% modified (20.0% edited), 7 words changed"))
     }
 
     @Test fun emptyDictationHistoryReportsNoDecodeLatency() {

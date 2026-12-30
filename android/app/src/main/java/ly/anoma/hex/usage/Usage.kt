@@ -17,6 +17,7 @@ import ly.anoma.hex.typing.TypingPreferences
  * except the words a decision already holds, in [pick], [fixApplied] and [swipeCompleted]. */
 internal object Usage {
     private const val FLUSH_MS = 15 * 60 * 1_000L
+    private const val MAX_PENDING_FIXES = 128
     private var dayCache = Long.MIN_VALUE
     private var dayAt = 0L
     private val counters = UsageCounters { today() }
@@ -44,11 +45,10 @@ internal object Usage {
     private var session = ""
     private var sessionField = UsageField.Text
     private var sessionLanguage = "es"
-    private var lastMask = Long.MIN_VALUE
-    private var lastSessionDay = Long.MIN_VALUE
+    private val pendingLock = Any()
+    private val pendingFixes = LinkedHashMap<Long, PendingFix>()
     private var pendingSwipe: PendingSwipe? = null
-    // Whether the current swipe wrote its example: only a plain text field may keep words.
-    private var swipeExample = false
+    private var swipeStart: SwipeStart? = null
     private val flushExecutor = Executors.newSingleThreadExecutor {
         Thread(it, "hex-usage-store").apply { isDaemon = true }
     }
@@ -70,7 +70,11 @@ internal object Usage {
     @Volatile var started = false
         private set
 
+    // The origin day/session of an example, kept until its outcome so the pair lands in the same file and joins on
+    // (session, id) even after the field, session or day changes.
+    private class PendingFix(val day: Long, val session: String)
     private class PendingSwipe(val id: Long, val day: Long, val session: String, val path: String?, val points: Int)
+    private class SwipeStart(val id: Long, val day: Long, val session: String)
 
     fun start(context: Context, preferences: TypingPreferences) {
         if (app == null) {
@@ -102,11 +106,9 @@ internal object Usage {
         val mask = UsageSettings.mask(preferences)
         counters.settings(mask)
         val day = today()
-        if (examplesEnabled && (mask != lastMask || day != lastSessionDay)) {
+        if (examplesEnabled) {
             examples()?.offer(UsageRecord.Session(day, session, seq.incrementAndGet(), field, language, layout, mask,
                 BuildConfig.VERSION_NAME))
-            lastMask = mask
-            lastSessionDay = day
         }
         ensureLoadedAsync()
         main.removeCallbacks(flushTask)
@@ -211,17 +213,27 @@ internal object Usage {
         counters.hist(Histogram.FixesByField, field.ordinal)
         counters.hist(Histogram.FixesByCategory, category.ordinal)
         if (examplesEnabled && field == UsageField.Text) {
-            examples()?.offer(UsageRecord.Fix(today(), session, seq.incrementAndGet(), id, typed,
-                corrected, previous, category, language, field))
+            val day = today()
+            val recorded = examples()?.offer(UsageRecord.Fix(day, session, seq.incrementAndGet(), id, typed,
+                corrected, previous, category, language, field)) == true
+            if (recorded) synchronized(pendingLock) {
+                pendingFixes[id] = PendingFix(day, session)
+                while (pendingFixes.size > MAX_PENDING_FIXES) pendingFixes.remove(pendingFixes.keys.first())
+            }
         }
         return id
+    }
+
+    private fun finishFix(id: Long, outcome: FixOutcome) {
+        val pending = synchronized(pendingLock) { pendingFixes.remove(id) } ?: return
+        if (!examplesEnabled) return
+        examples()?.offer(UsageRecord.FixEnd(pending.day, pending.session, seq.incrementAndGet(), id, outcome))
     }
 
     fun fixKept(id: Long) {
         if (!enabled || id <= 0) return
         counters.hist(Histogram.FixOutcomes, FixOutcome.Kept.ordinal)
-        if (examplesEnabled) examples()?.offer(UsageRecord.FixEnd(today(), session,
-            seq.incrementAndGet(), id, FixOutcome.Kept))
+        finishFix(id, FixOutcome.Kept)
     }
 
     fun fixUndone(id: Long, byDelete: Boolean) {
@@ -229,17 +241,24 @@ internal object Usage {
         counters.inc(Counter.FixesUndone)
         val outcome = if (byDelete) FixOutcome.UndoneDelete else FixOutcome.UndoneTool
         counters.hist(Histogram.FixOutcomes, outcome.ordinal)
-        if (examplesEnabled) examples()?.offer(UsageRecord.FixEnd(today(), session,
-            seq.incrementAndGet(), id, outcome))
+        finishFix(id, outcome)
+    }
+
+    /** A pending correction lost its undo without being kept or undone (cursor moved, revert failed). */
+    fun fixAbandoned(id: Long) {
+        if (!enabled || id <= 0) return
+        counters.hist(Histogram.FixOutcomes, FixOutcome.Abandoned.ordinal)
+        finishFix(id, FixOutcome.Abandoned)
     }
 
     /** A swipe began; its id links the readings, the path and the outcome. */
     fun swipeStarted(): Long {
         if (!enabled) return 0
         counters.inc(Counter.SwipesStarted)
-        swipeExample = false
         pendingSwipe = null
-        return ids.incrementAndGet()
+        val id = ids.incrementAndGet()
+        swipeStart = SwipeStart(id, today(), session)
+        return id
     }
 
     fun swipeCompleted(id: Long, readings: List<String>, chosen: String, previous: String?, ms: Long,
@@ -251,57 +270,64 @@ internal object Usage {
         if (lang >= 0) counters.hist(Histogram.SwipesByLanguage, lang)
         counters.hist(Histogram.SwipesByField, field.ordinal)
         counters.hist(Histogram.SwipeMs, latencyBucket(ms * 1_000_000))
+        val start = swipeStart?.takeIf { it.id == id }
+        swipeStart = null
         if (id <= 0) return
-        swipeExample = examplesEnabled && field == UsageField.Text
-        if (swipeExample) {
-            examples()?.offer(UsageRecord.Swipe(today(), session, seq.incrementAndGet(), id,
-                readings.take(8), chosen, previous, ms, language, field))
-            if (pathsEnabled && path != null) {
-                pendingSwipe = PendingSwipe(id, today(), session, path, points)
-            }
+        val day = start?.day ?: today()
+        val session = start?.session ?: this.session
+        if (examplesEnabled && field == UsageField.Text) {
+            val recorded = examples()?.offer(UsageRecord.Swipe(day, session, seq.incrementAndGet(), id,
+                readings.take(8), chosen, previous, ms, language, field)) == true
+            pendingSwipe = if (recorded) {
+                PendingSwipe(id, day, session, if (pathsEnabled) path else null, points)
+            } else null
         } else {
             pendingSwipe = null
         }
     }
 
     /** The swipe typed nothing: the decoder's failure, recorded with its path when paths are on. */
-    fun swipeNoReading(readings: List<String>, previous: String?, ms: Long, language: String, field: UsageField,
+    fun swipeNoReading(id: Long, readings: List<String>, previous: String?, ms: Long, language: String, field: UsageField,
                        path: String?, points: Int) {
         if (!enabled) return
         counters.hist(Histogram.SwipeMs, latencyBucket(ms * 1_000_000))
         counters.hist(Histogram.SwipesByOutcome, SwipeOutcome.NoReading.ordinal)
+        val start = swipeStart?.takeIf { it.id == id }
+        swipeStart = null
         if (!examplesEnabled || field != UsageField.Text) return
-        val id = ids.incrementAndGet()
-        examples()?.offer(UsageRecord.Swipe(today(), session, seq.incrementAndGet(), id,
-            readings.take(8), "", previous, ms, language, field))
-        examples()?.offer(UsageRecord.SwipeEnd(today(), session, seq.incrementAndGet(), id,
+        val day = start?.day ?: today()
+        val session = start?.session ?: this.session
+        val usageId = if (id > 0) id else ids.incrementAndGet()
+        val ex = examples() ?: return
+        if (!ex.offer(UsageRecord.Swipe(day, session, seq.incrementAndGet(), usageId,
+                readings.take(8), "", previous, ms, language, field))) return
+        ex.offer(UsageRecord.SwipeEnd(day, session, seq.incrementAndGet(), usageId,
             SwipeOutcome.NoReading, 0))
         if (pathsEnabled && path != null) {
-            examples()?.offer(UsageRecord.SwipePath(today(), session, seq.incrementAndGet(), id,
-                points, path))
+            ex.offer(UsageRecord.SwipePath(day, session, seq.incrementAndGet(), usageId, points, path))
         }
     }
 
     fun swipeOutcome(id: Long, outcome: SwipeOutcome, rank: Int = 0) {
         if (!enabled || id <= 0) return
         counters.hist(Histogram.SwipesByOutcome, outcome.ordinal)
-        if (!examplesEnabled || !swipeExample) { swipeExample = false; pendingSwipe = null; return }
-        val today = today()
-        examples()?.offer(UsageRecord.SwipeEnd(today, session, seq.incrementAndGet(), id, outcome, rank))
-        val pending = pendingSwipe ?: return
-        if (pending.id != id) return
+        val pending = pendingSwipe?.takeIf { it.id == id } ?: return
+        pendingSwipe = null
+        val ex = examples() ?: return
+        if (!examplesEnabled) return
+        ex.offer(UsageRecord.SwipeEnd(pending.day, pending.session, seq.incrementAndGet(), id, outcome, rank))
         if (outcome == SwipeOutcome.Alternative || outcome == SwipeOutcome.Deleted) {
             pending.path?.let {
-                examples()?.offer(UsageRecord.SwipePath(pending.day, pending.session, seq.incrementAndGet(), id,
+                ex.offer(UsageRecord.SwipePath(pending.day, pending.session, seq.incrementAndGet(), id,
                     pending.points, it))
             }
         }
-        pendingSwipe = null
     }
 
     fun swipeCancelled() {
         if (enabled) counters.hist(Histogram.SwipesByOutcome, SwipeOutcome.Cancelled.ordinal)
-        swipeExample = false
+        swipeStart = null
+        pendingSwipe = null
     }
 
     fun blockSuggestion() = count(Counter.Blocks)
@@ -355,7 +381,8 @@ internal object Usage {
     fun report(context: Context, days: Int): UsageReport {
         val today = today()
         val snapshot = snapshot(context)
-        return UsageReport.build(snapshot, today, days, examplesStats(context, days), examples?.dropped ?: 0L)
+        return UsageReport.build(snapshot, today, days, examplesStats(context, days),
+            examples?.droppedExamples ?: 0L, examples?.droppedPaths ?: 0L)
     }
 
     fun examplesStats(context: Context, days: Int): UsageExamplesStats {
@@ -366,6 +393,13 @@ internal object Usage {
 
     fun recentExamples(context: Context, days: Int, limit: Int): List<String> =
         UsageExamples.recent(File(context.filesDir, "usage/examples"), days, limit, today())
+
+    /** The selected days' example files, flushed and listed under the writer's lock when it is open. */
+    fun examplesFiles(context: Context, days: Int): List<File> {
+        val today = today()
+        return examples?.files(days, today)
+            ?: UsageExamples.files(File(context.filesDir, "usage/examples"), days, today)
+    }
 
     fun hasData(context: Context): Boolean =
         counters.hasData() || UsageStore.file(context).isFile ||
@@ -378,6 +412,8 @@ internal object Usage {
             savedVersion = counters.version
             loaded = true
             pendingSwipe = null
+            swipeStart = null
+            synchronized(pendingLock) { pendingFixes.clear() }
             examples?.deleteAll()
             UsageExamples.delete(File(context.filesDir, "usage/examples"))
             UsageStore.delete(store ?: UsageStore.file(context))
@@ -386,7 +422,8 @@ internal object Usage {
 
     fun deleteExamples(context: Context) {
         pendingSwipe = null
-        swipeExample = false
+        swipeStart = null
+        synchronized(pendingLock) { pendingFixes.clear() }
         examples?.deleteAll()
         UsageExamples.delete(File(context.filesDir, "usage/examples"))
     }

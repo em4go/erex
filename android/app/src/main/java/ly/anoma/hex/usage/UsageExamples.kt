@@ -6,11 +6,14 @@ import java.io.FileWriter
 import java.time.LocalDate
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** One decision the keyboard made, with the words it needs to be understood. These are the examples the person
  * opts into: they are written to the phone and never sent anywhere until the person shares the export. */
+internal const val USAGE_EXAMPLES_SCHEMA = 2
+
 internal sealed interface UsageRecord {
     val day: Long
     val session: String
@@ -22,7 +25,8 @@ internal sealed interface UsageRecord {
         val field: UsageField, val language: String, val layout: String, val settings: Long, val version: String,
     ) : UsageRecord {
         override fun json() = usageBase(this, "session")
-            .put("f", field.name).put("l", language).put("y", layout).put("g", settings).put("v", version)
+            .put("field", field.name).put("language", language).put("layout", layout)
+            .put("settingsMask", settings).put("appVersion", version)
     }
 
     class Pick(
@@ -31,9 +35,9 @@ internal sealed interface UsageRecord {
         val previous: String?, val language: String, val field: UsageField,
     ) : UsageRecord {
         override fun json() = usageBase(this, "pick")
-            .put("k", kind.name).put("r", rank).put("o", JSONArray(shown))
-            .put("t", typed).put("p", picked).put("l", language).put("f", field.name)
-            .also { if (!previous.isNullOrEmpty()) it.put("b", previous) }
+            .put("kind", kind.name).put("rank", rank).put("shown", JSONArray(shown))
+            .put("typed", typed).put("picked", picked).put("language", language).put("field", field.name)
+            .also { if (!previous.isNullOrEmpty()) it.put("previous", previous) }
     }
 
     class Fix(
@@ -42,16 +46,16 @@ internal sealed interface UsageRecord {
         val category: FixCategory, val language: String, val field: UsageField,
     ) : UsageRecord {
         override fun json() = usageBase(this, "fix")
-            .put("i", id).put("t", typed).put("c", corrected).put("g", category.name)
-            .put("l", language).put("f", field.name)
-            .also { if (!previous.isNullOrEmpty()) it.put("b", previous) }
+            .put("id", id).put("typed", typed).put("corrected", corrected).put("category", category.name)
+            .put("language", language).put("field", field.name)
+            .also { if (!previous.isNullOrEmpty()) it.put("previous", previous) }
     }
 
     class FixEnd(
         override val day: Long, override val session: String, override val seq: Long,
         val id: Long, val outcome: FixOutcome,
     ) : UsageRecord {
-        override fun json() = usageBase(this, "fix_end").put("i", id).put("o", outcome.name)
+        override fun json() = usageBase(this, "fix_end").put("id", id).put("outcome", outcome.name)
     }
 
     class Swipe(
@@ -60,29 +64,31 @@ internal sealed interface UsageRecord {
         val ms: Long, val language: String, val field: UsageField,
     ) : UsageRecord {
         override fun json() = usageBase(this, "swipe")
-            .put("i", id).put("o", JSONArray(readings)).put("c", chosen).put("m", ms)
-            .put("l", language).put("f", field.name)
-            .also { if (!previous.isNullOrEmpty()) it.put("b", previous) }
+            .put("id", id).put("readings", JSONArray(readings)).put("chosen", chosen).put("decodeMs", ms)
+            .put("language", language).put("field", field.name)
+            .also { if (!previous.isNullOrEmpty()) it.put("previous", previous) }
     }
 
     class SwipeEnd(
         override val day: Long, override val session: String, override val seq: Long,
         val id: Long, val outcome: SwipeOutcome, val rank: Int,
     ) : UsageRecord {
-        override fun json() = usageBase(this, "swipe_end").put("i", id).put("o", outcome.name).put("r", rank)
+        override fun json() = usageBase(this, "swipe_end").put("id", id).put("outcome", outcome.name).put("rank", rank)
     }
 
     class SwipePath(
         override val day: Long, override val session: String, override val seq: Long,
         val id: Long, val points: Int, val path: String,
     ) : UsageRecord {
-        override fun json() = usageBase(this, "path").put("i", id).put("p", path).put("n", points)
+        override fun json() = usageBase(this, "path").put("id", id).put("points", points).put("path", path)
     }
 
 }
 
 private fun usageBase(record: UsageRecord, event: String) =
-    JSONObject().put("e", event).put("d", record.day).put("s", record.session).put("n", record.seq)
+    JSONObject().put("schema", USAGE_EXAMPLES_SCHEMA).put("event", event)
+        .put("day", LocalDate.ofEpochDay(record.day).toString())
+        .put("session", record.session).put("seq", record.seq)
 
 /** What the examples and their files weigh, for the page and the report. */
 internal class UsageExamplesStats(val bytes: Long, val files: Int, val records: Long)
@@ -103,18 +109,33 @@ internal class UsageExamples(
     private val queue = ArrayBlockingQueue<Item>(512)
     private val lock = Any()
     @Volatile private var running = true
-    @Volatile var dropped = 0L
-        private set
+    private val droppedExampleCount = AtomicLong()
+    private val droppedPathCount = AtomicLong()
+    val droppedExamples: Long get() = droppedExampleCount.get()
+    val droppedPaths: Long get() = droppedPathCount.get()
+    val dropped: Long get() = droppedExamples + droppedPaths
     private var writer: BufferedWriter? = null
     private var writerFile: File? = null
     private var openDay = Long.MIN_VALUE
     @Volatile private var generation = 0L
     private val worker = Thread(::drain, "hex-usage-examples").apply { isDaemon = true; start() }
 
-    fun offer(record: UsageRecord) {
-        if (!running) return
+    /** Queues [record]; false when the writer is closed or the queue is full, so outcomes can skip orphans. */
+    fun offer(record: UsageRecord): Boolean {
+        if (!running) return false
         if (!queue.offer(Item.Record(record, generation))) {
-            dropped++
+            drop(record is UsageRecord.SwipePath)
+            return false
+        }
+        return true
+    }
+
+    private fun drop(path: Boolean) {
+        if (path) {
+            droppedPathCount.incrementAndGet()
+            onDrop(Counter.PathsDropped)
+        } else {
+            droppedExampleCount.incrementAndGet()
             onDrop(Counter.ExamplesDropped)
         }
     }
@@ -138,7 +159,8 @@ internal class UsageExamples(
             closeWriter()
             folder.listFiles()?.forEach { it.delete() }
             folder.mkdirs()
-            dropped = 0
+            droppedExampleCount.set(0)
+            droppedPathCount.set(0)
         }
     }
 
@@ -202,15 +224,14 @@ internal class UsageExamples(
             if (file != writerFile) open(file, record.day)
             val line = record.json().toString()
             if (file.length() + line.length > maxDayBytes) {
-                dropped++
-                onDrop(if (record is UsageRecord.SwipePath) Counter.PathsDropped else Counter.ExamplesDropped)
+                drop(record is UsageRecord.SwipePath)
                 return
             }
             val out = writer ?: return
             runCatching {
                 out.write(line)
                 out.newLine()
-            }.onFailure { dropped++; onDrop(Counter.ExamplesDropped) }
+            }.onFailure { drop(record is UsageRecord.SwipePath) }
         }
     }
 
