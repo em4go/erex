@@ -483,24 +483,21 @@ internal object SpeechModel {
         tinyAsr = 0L
     }
 
-    /** Lock-free ES+EN lexicon predicate used for TinyASR N-best OOV rescoring (< 0.3 ms per piece). */
-    private fun tinyAsrKnownWord(app: Context): ((String) -> Boolean)? {
+    /** Lock-free ES+EN bigram LM wrapper over mmap'd TypingModels for TinyASR ILME+ELM+MBR N-best rescoring (< 0.4 ms). */
+    private fun tinyAsrLm(app: Context): TinyAsrLm? {
         val es = runCatching { TypingModel.sharedAsset(app.assets, "es") }.getOrNull() ?: return null
         val en = runCatching { TypingModel.sharedAsset(app.assets, "en") }.getOrNull()
-        return { word ->
-            es.index(word) >= 0 || es.known(word) || es.spellings?.of(word) != null ||
-                (en != null && (en.index(word) >= 0 || en.known(word) || en.spellings?.of(word) != null))
-        }
+        return typingModelTinyAsrLm(es, en)
     }
 
     private fun decodeTinyAsr(app: Context, pcm: ShortArray, count: Int, options: SpeechOptions, job: Long): EnglishResult {
         decodeStarts()
         val vocab = options.recognitionHints.takeIf { it.isNotEmpty() }?.toTypedArray()
-        val isKnown = tinyAsrKnownWord(app)
+        val lm = tinyAsrLm(app)
         return TinyAsr.decode(tinyAsr, pcm, count, vocab, options.spoken.code, job)
             ?.let {
                 PromptEcho.drop(
-                    joinTinyAsrPieces(it, options, isKnown).let(::stripTrailingTinyAsrEllipsis),
+                    joinTinyAsrPieces(it, options, lm).let(::stripTrailingTinyAsrEllipsis),
                     options.recognitionHints,
                 )
             }
@@ -560,10 +557,10 @@ internal object SpeechModel {
                     spent = Spent(job, firstStartedAt, endNs, if (cpuValid) totalCpuMs else -1L,
                         null, loadedOnOpen, RanOn.TinyAsr, threads, choice, totalDecodeMs)
                     keep()
-                    val isKnown = tinyAsrKnownWord(app)
+                    val lm = tinyAsrLm(app)
                     val text = bytes?.let {
                         PromptEcho.drop(
-                            joinTinyAsrPieces(it, options, isKnown).let(::stripTrailingTinyAsrEllipsis),
+                            joinTinyAsrPieces(it, options, lm).let(::stripTrailingTinyAsrEllipsis),
                             options.recognitionHints,
                         )
                     }

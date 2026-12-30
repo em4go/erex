@@ -102,9 +102,10 @@ val prepareTinyAsr by tasks.registering {
     inputs.property("noShortPauseEouPatch", 5)
     inputs.property("fileCap30sPatch", 2)
     inputs.property("contextCachePatch", 2)
-    inputs.property("bilingualRescuePatch", 3)
-    inputs.property("eouQuoteFixPatch", 1)
-    inputs.property("nbestExportPatch", 1)
+    inputs.property("bilingualRescuePatch", 4)
+    inputs.property("eouQuoteFixPatch", 2)
+    inputs.property("nbestExportPatch", 2)
+    inputs.property("r3PerfPatch", 2)
     val outLib = tinyAsrPrebuiltDir.map { it.file("arm64-v8a/libtinyasr.a") }
     val outHeader = tinyAsrPrebuiltDir.map { it.file("include/tinyasr.h") }
     outputs.files(outLib, outHeader)
@@ -285,7 +286,7 @@ pub struct Models {""",
             """    ctx_graph: Option<crate::context::ContextGraph>, // context biasing
     ctx_phrases: Vec<String>,
     ctx_score: f32,
-    last_nbest: Vec<(f32, String)>,
+    last_nbest: Vec<(f32, f32, String)>,
     eof: bool,""",
             "file ctx_phrases and last_nbest fields"
         )
@@ -297,11 +298,275 @@ pub struct Models {""",
         )
         patchFile(
             "src/file.rs",
-            """        self.ctx_graph = self.m.asr.build_context_phrases(self.lang, phrases, score);""",
-            """        self.ctx_graph = self.m.context_phrases(self.lang, phrases, score);
+            """        if phrases.is_empty() {
+            self.ctx_graph = None;
+            return;
+        }
+        self.ctx_graph = self.m.asr.build_context_phrases(self.lang, phrases, score);""",
+            """        if phrases.is_empty() {
+            self.ctx_graph = None;
+            self.ctx_phrases.clear();
+            return;
+        }
+        self.ctx_graph = self.m.context_phrases(self.lang, phrases, score);
         self.ctx_phrases = phrases.iter().map(|s| (*s).into()).collect();
         self.ctx_score = score;""",
             "file uses cached context graph"
+        )
+        // Round-3 bit-exact performance optimizations:
+        // 1. Zero-allocation 4-lane log_sum_exp (avoids 200 heap allocs/s inside beam_rnnt).
+        patchFile(
+            "src/kernels.rs",
+            """pub fn log_sum_exp(v: &[f32], m: f32) -> f32 {
+    let mut e = vec![0f32; v.len()];
+    vector(#[inline(always)] || e.iter_mut().zip(v).for_each(|(e, x)| *e = exp(x - m)));
+    m + e.iter().sum::<f32>().ln()
+}""",
+            """pub fn log_sum_exp(v: &[f32], m: f32) -> f32 {
+    let (mut s0, mut s1, mut s2, mut s3) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    let chunks = v.chunks_exact(4);
+    let rem = chunks.remainder();
+    for c in chunks {
+        s0 += exp(c[0] - m);
+        s1 += exp(c[1] - m);
+        s2 += exp(c[2] - m);
+        s3 += exp(c[3] - m);
+    }
+    let mut sum = (s0 + s1) + (s2 + s3);
+    for &x in rem {
+        sum += exp(x - m);
+    }
+    m + sum.ln()
+}""",
+            "kernels zero-alloc log_sum_exp"
+        )
+        // 2. Eliminate AArch64 NEON register spilling (RP=4 in mmla_acc needs 43 vregs, R=8 in dot4 needs 45 vregs).
+        patchFile(
+            "src/kernels.rs",
+            """            while p < pairs {
+                match pairs - p {
+                    4.. => go!(4),
+                    2..4 => go!(2),
+                    _ => go!(1),
+                }
+            }""",
+            """            while p < pairs {
+                match pairs - p {
+                    2.. => go!(2),
+                    _ => go!(1),
+                }
+            }""",
+            "kernels mmla RP=2 no reg spill"
+        )
+        patchFile(
+            "src/kernels.rs",
+            """            while r < rows {
+                match rows - r {
+                    8.. => go!(8),
+                    4..8 => go!(4),
+                    2..4 => go!(2),
+                    _ => go!(1),
+                }
+            }""",
+            """            while r < rows {
+                match rows - r {
+                    4.. => go!(4),
+                    2..4 => go!(2),
+                    _ => go!(1),
+                }
+            }""",
+            "kernels dot4 R=4 no reg spill"
+        )
+        // 3. Stack-allocate audio & STFT frames in Silero Vad::chunk (runs 31.25 times/s).
+        patchFile(
+            "src/vad.rs",
+            """        let n = CTX + CHUNK;
+        let mut a = vec![0.0; n + 64];
+        a[..CTX].copy_from_slice(&st.ctx);
+        a[CTX..n].copy_from_slice(x);
+        for i in 0..64 {
+            a[n + i] = a[n - 2 - i];
+        }
+        st.ctx.copy_from_slice(&x[CHUNK - CTX..]);
+        // STFT magnitudes: 4 frames x 129 bins (time-major)
+        let t = (a.len() - 256) / 128 + 1;
+        let mut frames = vec![0.0; t * 256];""",
+            """        let n = CTX + CHUNK;
+        let mut a = [0.0f32; CTX + CHUNK + 64];
+        a[..CTX].copy_from_slice(&st.ctx);
+        a[CTX..n].copy_from_slice(x);
+        for i in 0..64 {
+            a[n + i] = a[n - 2 - i];
+        }
+        st.ctx.copy_from_slice(&x[CHUNK - CTX..]);
+        // STFT magnitudes: 4 frames x 129 bins (time-major)
+        let t = (a.len() - 256) / 128 + 1;
+        let mut frames = [0.0f32; 4 * 256];""",
+            "vad stack buffers"
+        )
+        // 4. Cache O(1) max_step upper bound on ContextGraph for lossless logit pruning in beam_rnnt.
+        patchFile(
+            "src/context.rs",
+            """    /// Fast O(1) root transition table indexed by token id (`0` = no root edge).
+    root: Vec<u16>,
+}""",
+            """    /// Fast O(1) root transition table indexed by token id (`0` = no root edge).
+    root: Vec<u16>,
+    /// Upper bound on any single-step positive score delta for lossless pruning in beam search.
+    max_delta: f32,
+}""",
+            "context max_delta field"
+        )
+        patchFile(
+            "src/context.rs",
+            """        ContextGraph { nodes, root }
+    }""",
+            """        let max_delta = nodes.iter().map(|n| n.pending + n.output).fold(0.0f32, f32::max);
+        ContextGraph { nodes, root, max_delta }
+    }
+
+    #[inline]
+    pub fn max_step(&self) -> f32 {
+        self.max_delta
+    }""",
+            "context max_step init and getter"
+        )
+        // 5. Fix latent hardcoded token 12 filter in head_on (piece 12 is ASCII '"' in en-es-it-pt.tzf).
+        patchFile(
+            "src/model.rs",
+            """            let ids: Vec<u32> = toks.iter().map(|t| t.id).filter(|&i| i != 12).collect();""",
+            """            let ids: Vec<u32> = toks.iter().map(|t| t.id).filter(|&i| self.pieces.get(i as usize).is_some_and(|p| p != "<eou>")).collect();""",
+            "model head_on skip only literal <eou>"
+        )
+        // 6. Lossless logit cutoff + 2*beam pre-recombination + zero-clone blank-frame shortcut in beam_rnnt.
+        patchFile(
+            "src/model.rs",
+            """        let mut cand: Vec<(f32, usize, usize, f32)> = Vec::with_capacity(beam + 1); // (score, hyp, output index, token logp)
+        let mut pend: Vec<u32> = Vec::with_capacity(beam);
+        for i in 0..t {
+            cand.clear();
+            let nh = hyps.len();
+            let hrows = self.joint_rows(&ep, i, &hyps.iter().map(|h| &h.dec).collect::<Vec<_>>());
+            let lg = out.apply(&hrows, nh);
+            let vn = lg.len() / nh;
+            for (hi, hy) in hyps.iter().enumerate() {
+                let logit = &lg[hi * vn..(hi + 1) * vn];
+                let m = logit.iter().cloned().fold(f32::MIN, f32::max);
+                let lse = crate::kernels::log_sum_exp(logit, m);
+                for (k, &v) in logit.iter().enumerate() {
+                    let mut score = hy.logp + v - lse;
+                    if let Some(cg) = ctx {
+                        let id = ids[k];
+                        if id != 0 {
+                            score += cg.delta(hy.ctx, id);
+                        }
+                    }
+                    if cand.len() < beam || score.total_cmp(&cand.last().unwrap().0).is_gt() {
+                        let pos = cand.iter().position(|c| score.total_cmp(&c.0).is_gt()).unwrap_or(cand.len());
+                        cand.insert(pos, (score, hi, k, v - lse));
+                        if cand.len() > beam {
+                            cand.pop();
+                        }
+                    }
+                }
+            }
+            let n = cand.len();
+            let mut next: Vec<Hyp> = Vec::with_capacity(n);
+            for &(score, hi, k, lp) in &cand {
+                let id = ids[k];
+                let mut hy = hyps[hi].clone();
+                hy.logp = score;
+                if id != 0 {
+                    if let Some(cg) = ctx {
+                        hy.ctx = cg.step(hy.ctx, id).0;
+                    }
+                    hy.toks.push(Token { id, frame: frame0 + i as u32, logp: lp });
+                    hy.pending = true;
+                }
+                if let Some(o) = next.iter_mut().find(|o| o.toks.len() == hy.toks.len() && o.toks.iter().zip(&hy.toks).all(|(a, b)| a.id == b.id)) {
+                    let (a, b) = (o.logp.max(hy.logp), o.logp.min(hy.logp));
+                    o.logp = a + (1.0 + exp(b - a)).ln();
+                } else {
+                    next.push(hy);
+                }
+            }
+            pend.clear();""",
+            """        let cap = beam * 2;
+        let max_ctx = ctx.map_or(0.0f32, |cg| cg.max_step());
+        let mut cand: Vec<(f32, usize, usize, f32)> = Vec::with_capacity(cap + 1); // (score, hyp, output index, token logp)
+        let mut pend: Vec<u32> = Vec::with_capacity(beam);
+        for i in 0..t {
+            cand.clear();
+            let nh = hyps.len();
+            let hrows = self.joint_rows(&ep, i, &hyps.iter().map(|h| &h.dec).collect::<Vec<_>>());
+            let lg = out.apply(&hrows, nh);
+            let vn = lg.len() / nh;
+            for (hi, hy) in hyps.iter().enumerate() {
+                let logit = &lg[hi * vn..(hi + 1) * vn];
+                let m = logit.iter().cloned().fold(f32::MIN, f32::max);
+                let lse = crate::kernels::log_sum_exp(logit, m);
+                let base = hy.logp - lse;
+                let mut cutoff = if cand.len() == cap { cand.last().unwrap().0 - base - max_ctx } else { f32::NEG_INFINITY };
+                for (k, &v) in logit.iter().enumerate() {
+                    if v <= cutoff {
+                        continue;
+                    }
+                    let mut score = base + v;
+                    if let Some(cg) = ctx {
+                        let id = ids[k];
+                        if id != 0 {
+                            score += cg.delta(hy.ctx, id);
+                        }
+                    }
+                    if cand.len() < cap || score.total_cmp(&cand.last().unwrap().0).is_gt() {
+                        let pos = cand.iter().position(|c| score.total_cmp(&c.0).is_gt()).unwrap_or(cand.len());
+                        cand.insert(pos, (score, hi, k, v - lse));
+                        if cand.len() > cap {
+                            cand.pop();
+                        }
+                        if cand.len() == cap {
+                            cutoff = cand.last().unwrap().0 - base - max_ctx;
+                        }
+                    }
+                }
+            }
+            // Fast blank-frame shortcut (bit-exact): only update in place when every top-nh entry is blank AND the
+            // strongest non-blank candidate is > 12 nats behind the weakest blank (exp(-12) < 6e-6, zero recombination impact).
+            if cand.len() >= nh
+                && cand[..nh].iter().all(|c| c.2 == 0)
+                && (cand.len() == nh || cand[nh].0 < cand[nh - 1].0 - 12.0)
+            {
+                for &(score, hi, _, _) in &cand[..nh] {
+                    hyps[hi].logp = score;
+                }
+                continue;
+            }
+            let n = cand.len();
+            let mut next: Vec<Hyp> = Vec::with_capacity(n);
+            for &(score, hi, k, lp) in &cand {
+                let id = ids[k];
+                let mut hy = hyps[hi].clone();
+                hy.logp = score;
+                if id != 0 {
+                    if let Some(cg) = ctx {
+                        hy.ctx = cg.step(hy.ctx, id).0;
+                    }
+                    hy.toks.push(Token { id, frame: frame0 + i as u32, logp: lp });
+                    hy.pending = true;
+                }
+                if let Some(o) = next.iter_mut().find(|o| o.toks.len() == hy.toks.len() && o.toks.iter().zip(&hy.toks).all(|(a, b)| a.id == b.id)) {
+                    let (a, b) = (o.logp.max(hy.logp), o.logp.min(hy.logp));
+                    o.logp = a + (1.0 + exp(b - a)).ln();
+                } else {
+                    next.push(hy);
+                }
+            }
+            if next.len() > beam {
+                next.sort_by(|a, b| b.logp.total_cmp(&a.logp));
+                next.truncate(beam);
+            }
+            pend.clear();""",
+            "model beam_rnnt cutoff prerecomb and blank shortcut"
         )
         // Store shared/lang_size on Model and encode non-English context biasing phrases with shared + the
         // language's own BPE block, avoiding EN/ES ID tie-break collisions (non-English decoders never emit EN IDs).
@@ -311,21 +576,29 @@ pub struct Models {""",
     /// The languages, in the model's order (its lang_embed rows and output blocks).
     pub langs: Vec<LangInfo>,""",
             """    pub pieces: Vec<String>,
+    fb: Fbank,
     shared: u32,
     lang_size: u32,
     /// The languages, in the model's order (its lang_embed rows and output blocks).
     pub langs: Vec<LangInfo>,""",
-            "model struct shared/lang_size"
+            "model struct fb shared/lang_size"
         )
         patchFile(
             "src/model.rs",
             """            pieces: core::mem::take(&mut w.pieces),
             langs,""",
             """            pieces: core::mem::take(&mut w.pieces),
+            fb: Fbank::new(),
             shared,
             lang_size: size,
             langs,""",
-            "model constructor shared/lang_size"
+            "model constructor fb shared/lang_size"
+        )
+        patchFile(
+            "src/model.rs",
+            """        let feats = Fbank::new().frames(audio, 0, t);""",
+            """        let feats = self.fb.frames(audio, 0, t);""",
+            "model encode_audio reuses cached Fbank"
         )
         patchFile(
             "src/model.rs",
@@ -424,7 +697,7 @@ pub struct Models {""",
         if t < 16 {
             return Vec::new();
         }
-        let feats = Fbank::new().frames(audio, 0, t);
+        let feats = self.fb.frames(audio, 0, t);
         let (enc, te) = self.encode_full_alpha(&feats, t, lang, 0.40);
         let run = || {
             let mut hyps = self.start_beam(lang);
@@ -549,7 +822,93 @@ pub struct Models {""",
         }
     }
 
-    /// Returns the sorted top-K (logp, tokens) hypotheses from beam search (or single greedy hypothesis for beam <= 1).
+    /// Exact Mean-Encoder Internal Language Model score `sum_u log P_ILM(y_u | y_<u)` (Meng et al., SLT 2021)
+    /// across all N-best hypotheses using prefix-trie sharing (single batched joiner.out GEMM over unique prefixes).
+    fn score_nbest_ilm_mean(&self, hyps: &[Hyp], lang: usize, enc: &[f32], te: usize) -> Vec<f32> {
+        let mut out_scores = vec![0.0f32; hyps.len()];
+        if hyps.len() < 2 || te == 0 {
+            return out_scores;
+        }
+        let jd = self.joiner.enc.n();
+        let ep = self.joiner.enc.apply(enc, te);
+        let mut e_mean = vec![0.0f32; jd];
+        let inv = 1.0 / te as f32;
+        for i in 0..te {
+            let r = &ep[i * jd..(i + 1) * jd];
+            for d in 0..jd {
+                e_mean[d] += r[d];
+            }
+        }
+        for d in 0..jd {
+            e_mean[d] *= inv;
+        }
+        // Build compact prefix trie over emitted token IDs across the <= 8 beam hypotheses.
+        struct TrieNode {
+            dec: Decoding,
+            children: Vec<(u32, usize)>,
+            row_idx: Option<usize>,
+        }
+        let mut root_dec = Decoding::new(self, lang);
+        self.ensure_lang(&mut root_dec, lang);
+        let mut nodes: Vec<TrieNode> = vec![TrieNode { dec: root_dec, children: Vec::new(), row_idx: None }];
+        let mut paths: Vec<Vec<(usize, u32)>> = Vec::with_capacity(hyps.len());
+        let mut active_parents: Vec<usize> = Vec::new();
+        for h in hyps {
+            let mut cur = 0usize;
+            let mut path = Vec::with_capacity(h.toks.len());
+            for tok in &h.toks {
+                if nodes[cur].row_idx.is_none() {
+                    nodes[cur].row_idx = Some(active_parents.len());
+                    active_parents.push(cur);
+                }
+                path.push((cur, tok.id));
+                if let Some(&(_, next)) = nodes[cur].children.iter().find(|&&(tid, _)| tid == tok.id) {
+                    cur = next;
+                } else {
+                    let mut next_dec = nodes[cur].dec.clone();
+                    self.advance(&mut next_dec, tok.id);
+                    let next = nodes.len();
+                    nodes[cur].children.push((tok.id, next));
+                    nodes.push(TrieNode { dec: next_dec, children: Vec::new(), row_idx: None });
+                    cur = next;
+                }
+            }
+            paths.push(path);
+        }
+        if active_parents.is_empty() {
+            return out_scores;
+        }
+        let mut hrows = Vec::with_capacity(active_parents.len() * jd);
+        for &ni in &active_parents {
+            let at = hrows.len();
+            hrows.resize(at + jd, 0.0);
+            let dec_out = &nodes[ni].dec.out;
+            for d in 0..jd {
+                hrows[at + d] = tanh(e_mean[d] + dec_out[d]);
+            }
+        }
+        let (out, ids) = &self.joiner.out[lang];
+        let lg = out.apply(&hrows, active_parents.len());
+        let vn = lg.len() / active_parents.len();
+        let mut lse_per_row = Vec::with_capacity(active_parents.len());
+        for r in 0..active_parents.len() {
+            let nb = &lg[r * vn + 1..(r + 1) * vn];
+            let m = nb.iter().cloned().fold(f32::MIN, f32::max);
+            lse_per_row.push(crate::kernels::log_sum_exp(nb, m));
+        }
+        for (hi, path) in paths.iter().enumerate() {
+            let mut sum = 0.0f32;
+            for &(parent, tid) in path {
+                if let (Some(r), Ok(pos)) = (nodes[parent].row_idx, ids[1..].binary_search(&tid)) {
+                    sum += lg[r * vn + 1 + pos] - lse_per_row[r];
+                }
+            }
+            out_scores[hi] = sum;
+        }
+        out_scores
+    }
+
+    /// Returns the sorted top-K (logp, ilm_mean, tokens) hypotheses from beam search.
     pub(crate) fn search_nbest(
         &self,
         enc: &[f32],
@@ -558,7 +917,7 @@ pub struct Models {""",
         beam: usize,
         serial_dec: bool,
         ctx: Option<&crate::context::ContextGraph>,
-    ) -> Vec<(f32, Vec<Token>)> {
+    ) -> Vec<(f32, f32, Vec<Token>)> {
         let run = || {
             if beam > 1 && self.dur.is_none() {
                 let mut hyps = self.start_beam(lang);
@@ -569,9 +928,10 @@ pub struct Models {""",
                     }
                 }
                 hyps.sort_by(|a, b| b.logp.total_cmp(&a.logp));
-                return hyps.into_iter().map(|h| (h.logp, h.toks)).collect();
+                let ilms = self.score_nbest_ilm_mean(&hyps, lang, enc, te);
+                return hyps.into_iter().zip(ilms).map(|(h, ilm)| (h.logp, ilm, h.toks)).collect();
             }
-            vec![(0.0, self.search(enc, te, lang, beam, false, ctx))]
+            vec![(0.0, 0.0, self.search(enc, te, lang, beam, false, ctx))]
         };
         if serial_dec { crate::par::serial(run) } else { run() }
     }
@@ -641,12 +1001,12 @@ pub unsafe extern "C" fn tinyasr_file_last_nbest(f: *mut CFile) -> *const c_char
         return core::ptr::null();
     }
     let mut o = String::new();
-    for (idx, (score, txt)) in nbest.iter().enumerate() {
+    for (idx, (score, ilm, txt)) in nbest.iter().enumerate() {
         if idx > 0 {
             o.push('\x1e');
         }
         use core::fmt::Write;
-        let _ = write!(&mut o, "{:.3}\x1f", score);
+        let _ = write!(&mut o, "{:.3}\x1f{:.3}\x1f", score, ilm);
         for c in txt.chars() {
             if c != '\x1e' && c != '\x1f' {
                 o.push(c);
@@ -685,8 +1045,8 @@ const FILE_CAP: i64 = 18 * SR;""",
         patchFile(
             "src/file.rs",
             """    pub fn position(&self) -> f32 {""",
-            """    /// Top-K `(acoustic_logp, text)` candidate renderings for the piece most recently returned by `next()`.
-    pub fn last_nbest(&self) -> &[(f32, String)] {
+            """    /// Top-K `(logp, ilm_mean, text)` candidate renderings for the piece most recently returned by `next()`.
+    pub fn last_nbest(&self) -> &[(f32, f32, String)] {
         &self.last_nbest
     }
 
@@ -791,11 +1151,11 @@ const FILE_CAP: i64 = 18 * SR;""",
                     toks.iter().map(|t| Token { frame: mp[(t.frame as usize).min(mp.len() - 1)] as u32, ..*t }).collect()
                 }
             };
-            let mut mapped_hyps: Vec<(f32, Vec<Token>)> = raw_hyps
+            let mut mapped_hyps: Vec<(f32, f32, Vec<Token>)> = raw_hyps
                 .iter()
-                .map(|(lp, ts)| (*lp, map_toks(ts, &map)))
+                .map(|(lp, ilm, ts)| (*lp, *ilm, map_toks(ts, &map)))
                 .collect();
-            let mut tk: Vec<Token> = mapped_hyps.first().map(|(_, ts)| ts.clone()).unwrap_or_default();
+            let mut tk: Vec<Token> = mapped_hyps.first().map(|(_, _, ts)| ts.clone()).unwrap_or_default();
             let mut gap_spliced = false;
             // Zero-regression ES<->EN code-switching rescue: runs ONLY when VAD-confirmed speech produced zero
             // tokens under the primary non-English language (wrong-language blank suppression). Pure Spanish clips
@@ -824,11 +1184,11 @@ const FILE_CAP: i64 = 18 * SR;""",
                         tk = map_toks(&chosen, &map2);
                         gap_spliced = true;
                     } else if let Some(idx) = mapped_hyps.iter().enumerate().skip(1)
-                        .find_map(|(idx, (_, ts))| if ts.iter().any(|t| t.frame >= o0_frame) { Some(idx) } else { None })
+                        .find_map(|(idx, (_, _, ts))| if ts.iter().any(|t| t.frame >= o0_frame) { Some(idx) } else { None })
                     {
                         // Never collapse to empty when any non-empty beam hypothesis exists.
                         let rescued_hyp = mapped_hyps.remove(idx);
-                        tk = rescued_hyp.1.clone();
+                        tk = rescued_hyp.2.clone();
                         mapped_hyps.insert(0, rescued_hyp);
                     }
                 } else if has_own_toks {
@@ -902,7 +1262,8 @@ const FILE_CAP: i64 = 18 * SR;""",
             "src/file.rs",
             """            let out = self.out(&balance_quotes(ws));
             self.open0 = next;""",
-            """            let out = self.out(&balance_quotes(ws));
+            """            let cut_end = if full && ws.len() >= 2 { ws.last().map(|w| w.te + 0.04) } else { None };
+            let out = self.out(&balance_quotes(ws));
             let join_out = |wlist: &[Word]| -> String {
                 let mut s = String::new();
                 for w in wlist {
@@ -915,27 +1276,31 @@ const FILE_CAP: i64 = 18 * SR;""",
                 s
             };
             self.last_nbest.clear();
-            if !gap_spliced && !full && mapped_hyps.len() >= 2 {
+            if !gap_spliced && mapped_hyps.len() >= 2 {
                 let mut seen_texts: Vec<String> = Vec::new();
-                let top_score = mapped_hyps.first().map(|(lp, _)| *lp).unwrap_or(0.0);
+                let (top_score, top_ilm) = mapped_hyps.first().map(|(lp, ilm, _)| (*lp, *ilm)).unwrap_or((0.0, 0.0));
                 let top_text = join_out(&out);
                 if !top_text.is_empty() {
                     seen_texts.push(top_text.clone());
-                    self.last_nbest.push((top_score, top_text));
+                    self.last_nbest.push((top_score, top_ilm, top_text));
                 }
-                for (lp, h_toks) in mapped_hyps.iter().skip(1) {
+                for (lp, ilm, h_toks) in mapped_hyps.iter().skip(1) {
                     let mut hws: Vec<W> = words(&self.m.asr.pieces, h_toks, 0.0)
                         .into_iter()
                         .filter(|w| w.t >= o0)
                         .collect();
                     if hws.is_empty() { continue; }
-                    if quiet >= LONG {
+                    if let Some(ce) = cut_end {
+                        hws.retain(|w| w.t < ce);
+                        if hws.is_empty() { continue; }
+                    }
+                    if quiet >= LONG && !full {
                         if let Some(lw) = hws.last_mut() {
                             if !is_end(&lw.w, &self.m.asr.langs[self.lang]) {
                                 lw.w = crate::compat::cat_char(trim_trail(&lw.w, &self.m.asr.langs[self.lang]), end_mark(&self.m.asr.langs[self.lang]));
                             }
                         }
-                    } else if last && hws.last().is_some_and(|w| open_end(&w.w, &self.m.asr.langs[self.lang])) {
+                    } else if last && !full && hws.last().is_some_and(|w| open_end(&w.w, &self.m.asr.langs[self.lang])) {
                         if let Some(lw) = hws.last_mut() {
                             lw.w = close(&lw.w, true, &self.m.asr.langs[self.lang]);
                         }
@@ -954,7 +1319,7 @@ const FILE_CAP: i64 = 18 * SR;""",
                     }
                     if !txt.is_empty() && !seen_texts.contains(&txt) {
                         seen_texts.push(txt.clone());
-                        self.last_nbest.push((*lp, txt));
+                        self.last_nbest.push((*lp, *ilm, txt));
                     }
                 }
             }

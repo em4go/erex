@@ -51,7 +51,7 @@ internal object SpokenText {
         return FrenchSpacing.apply(finished(canonical, options, language), language)
     }
 
-    private val spanishPauseContinuations = setOf("y", "o", "ni", "sino", "que", "porque", "donde", "sin", "incluso")
+    private val spanishPauseContinuations = setOf("y", "o", "ni", "sino", "que", "porque", "donde", "sin", "incluso", "con")
 
     /** Removes a spurious internal period inserted at a brief thinking pause before an unambiguous Spanish
      * clause continuation (e.g. `"...repositorio. Y hago..."` -> `"...repositorio y hago..."`).

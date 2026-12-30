@@ -374,6 +374,22 @@ class TinyAsrTest {
         val coverage = "-8.0\u001FAbro GitHub\u001E-11.2\u001FAbro GitHub para revisar el pull request"
         assertEquals("Abro GitHub para revisar el pull request", selectTinyAsrCandidate(coverage, isKnown))
 
+        // Anti-inflation guard (esh042): 1 OOV word must not split into 2 IV words just for a +2.0 OOV reward.
+        val inflate = "-10.0\u001FMendoza fue arquirillado.\u001E-10.9\u001FMendoza fue aquel lado."
+        assertEquals("Mendoza fue arquirillado.", selectTinyAsrCandidate(inflate, isKnown))
+
+        // Modern tech terms missing from base ES/EN lexicons (e.g. middleware) are recognized as valid.
+        val techPiece = "-10.0\u001FConfigura el middlewer hoy.\u001E-11.2\u001FConfigura el middleware hoy."
+        assertEquals("Configura el middleware hoy.", selectTinyAsrCandidate(techPiece, isKnown))
+
+        // Exact Mean-Encoder ILME + Bilingual Bigram ELM + MBR rescues valid-word Spanish bigram errors.
+        val lm = typingModelTinyAsrLm(esModel, enModel)
+        val bigramPiece = "-14.0\u001F-22.0\u001FElla desea verde cerca el mapa.\u001E-14.3\u001F-26.0\u001FElla desea ver de cerca el mapa."
+        assertEquals("Ella desea ver de cerca el mapa.", selectTinyAsrCandidate(bigramPiece, lm))
+
+        val pluralPiece = "-12.0\u001F-19.5\u001FMe duelen las rodilla hoy.\u001E-12.5\u001F-22.0\u001FMe duelen las rodillas hoy."
+        assertEquals("Me duelen las rodillas hoy.", selectTinyAsrCandidate(pluralPiece, lm))
+
         // User recognitionHints/vocabulary count as known words in joinTinyAsrPieces.
         val customOpts = options().copy(vocabulary = listOf("FastAPI"))
         val customPiece = "-9.0\u001Fuso fastapí ahora\u001E-10.1\u001Fuso FastAPI ahora".encodeToByteArray()
@@ -424,6 +440,8 @@ class TinyAsrTest {
             SpokenText.format("Ajusto el diseño. Sin perder contraste.", esOpts))
         assertEquals("No quiero café sino té verde.",
             SpokenText.format("No quiero café. Sino té verde.", esOpts))
+        assertEquals("Hablando de diseño gráfico con tipografías modernas.",
+            SpokenText.format("Hablando de diseño gráfico. Con tipografías modernas.", esOpts))
         assertEquals("abro el repositorio y hago el pull request",
             SpokenText.format("Abro el repositorio. Y hago el pull request.", esOpts.copy(style = Style.Casual)))
 
