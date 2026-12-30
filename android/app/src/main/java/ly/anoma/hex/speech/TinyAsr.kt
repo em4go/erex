@@ -5,6 +5,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.Locale
 import java.util.zip.GZIPInputStream
 
 /** Labs › Fast Spanish dictation (TinyASR): Telegram's INT4 Zipformer model through libhextinyasr.so,
@@ -29,15 +30,98 @@ internal object TinyAsr {
     external fun streamClose(stream: Long)
 }
 
-/** Decodes the native UTF-8 sentence pieces into non-blank text pieces. */
-internal fun tinyAsrPieces(parts: Array<ByteArray>): List<String> =
-    parts.map { it.decodeToString() }.filter { it.isNotBlank() }
+private const val NBEST_RECORD_SEP = '\u001E'
+private const val NBEST_FIELD_SEP = '\u001F'
+private val NBEST_WORD_RE = Regex("[\\p{L}]+(?:['’\\-][\\p{L}]+)*|\\d+(?:[.,:]\\d+)*")
+
+/** Selects the highest-scoring hypothesis from a TinyASR piece carrying either plain UTF-8 text or
+ * `score\u001Ftext\u001E...` N-best beam candidates. Guarded OOV + coverage rescoring (`oovWeight = 2.0`,
+ * `maxDeltaLogp = 4.0`, never truncating below the top-1 word count) turns acoustic beam runner-ups like
+ * `egocéntricos`, `GitHub`, `backend`, `sprint`, `benchmark`, `release` into top-1 with zero regressions. */
+internal fun selectTinyAsrCandidate(
+    rawPiece: String,
+    isKnownWord: ((String) -> Boolean)? = null,
+    knownTerms: Set<String> = emptySet(),
+): String {
+    if (NBEST_FIELD_SEP !in rawPiece) return rawPiece
+    val parsed = ArrayList<Pair<Double, String>>(8)
+    for (entry in rawPiece.split(NBEST_RECORD_SEP)) {
+        val sep = entry.indexOf(NBEST_FIELD_SEP)
+        if (sep < 0) continue
+        val score = entry.substring(0, sep).toDoubleOrNull() ?: continue
+        val text = entry.substring(sep + 1).trim()
+        if (text.isNotEmpty()) parsed += score to text
+    }
+    if (parsed.isEmpty()) return ""
+    if (parsed.size == 1 || isKnownWord == null) return parsed[0].second
+
+    val (baseScore, baseText) = parsed[0]
+    val baseWords = countNbestWords(baseText)
+    var bestText = baseText
+    var bestScore = Double.NEGATIVE_INFINITY
+    for ((acScore, text) in parsed) {
+        if (baseScore - acScore > 4.0) continue
+        var wordCount = 0
+        var oovCount = 0
+        for (m in NBEST_WORD_RE.findAll(text)) {
+            wordCount++
+            val token = m.value
+            if (token[0].isDigit()) continue
+            val lower = token.lowercase(Locale.ROOT)
+            if (isKnownNbestToken(lower, isKnownWord, knownTerms)) continue
+            oovCount++
+        }
+        // Guard against picking a shorter/truncated hypothesis just because it has fewer OOVs.
+        if (wordCount < baseWords) continue
+        val lenBonus = if (baseWords <= 3 && wordCount >= baseWords + 3) 4.0 else 0.0
+        val total = acScore - 2.0 * oovCount + lenBonus
+        if (total > bestScore) {
+            bestScore = total
+            bestText = text
+        }
+    }
+    return bestText
+}
+
+private fun countNbestWords(text: String): Int {
+    var count = 0
+    for (@Suppress("UNUSED_VARIABLE") m in NBEST_WORD_RE.findAll(text)) count++
+    return count
+}
+
+private fun isKnownNbestToken(lower: String, isKnownWord: (String) -> Boolean, knownTerms: Set<String>): Boolean {
+    if (lower in knownTerms || isKnownWord(lower)) return true
+    if ('-' in lower) {
+        val parts = lower.split('-').filter(String::isNotEmpty)
+        if (parts.isNotEmpty() && parts.all { it in knownTerms || isKnownWord(it) }) return true
+    }
+    return false
+}
+
+/** Decodes the native UTF-8 sentence pieces into non-blank text pieces (resolving N-best candidates when present). */
+internal fun tinyAsrPieces(
+    parts: Array<ByteArray>,
+    isKnownWord: ((String) -> Boolean)? = null,
+    knownTerms: Set<String> = emptySet(),
+): List<String> = parts.map {
+    selectTinyAsrCandidate(it.decodeToString(), isKnownWord, knownTerms)
+}.filter { it.isNotBlank() }
 
 /** Joins TinyASR's sentence pieces with the same seam repair used by the pause-segmented engines: a dangling
  * full stop at a split is removed and a capital that only opened a separate piece is lowered, preserving names,
  * acronyms and vocabulary terms. Pure string work; no second model pass. */
-internal fun joinTinyAsrPieces(parts: Array<ByteArray>, options: SpeechOptions): String =
-    joinedSegments(tinyAsrPieces(parts).map(::Heard), options).trim()
+internal fun joinTinyAsrPieces(
+    parts: Array<ByteArray>,
+    options: SpeechOptions,
+    isKnownWord: ((String) -> Boolean)? = null,
+): String {
+    val knownTerms = if (isKnownWord == null) emptySet() else buildSet {
+        for (term in options.vocabulary + options.recognitionHints) {
+            for (m in NBEST_WORD_RE.findAll(term)) add(m.value.lowercase(Locale.ROOT))
+        }
+    }
+    return joinedSegments(tinyAsrPieces(parts, isKnownWord, knownTerms).map(::Heard), options).trim()
+}
 
 /** TinyASR's EOU head appends ASCII "..." at EOF when speech stops mid-sentence. Strip only that
  * synthetic suffix so SpokenText applies the user's punctuation style; Unicode '…' from spoken

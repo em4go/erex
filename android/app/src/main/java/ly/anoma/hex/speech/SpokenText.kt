@@ -44,9 +44,51 @@ internal object SpokenText {
         val styled = style(cleaned, options.style, language, options.endWithPeriod, options.formatLists, options.spokenPunctuation)
         // A Spanish question the model punctuated but did not open gets its ¿/¡ and accent back.
         val marked = if (language == "es") SpanishQuestionMarks.applyToDictation(styled) else styled
-        val canonical = if (language == "es" && spellings != null && !options.lowercase) applyCanonicalSpellings(marked, spellings) else marked
+        // Repair spurious mid-sentence periods introduced by brief thinking pauses before Spanish clause continuations.
+        val repaired = if (language == "es" && options.style != Style.Notes) repairSpanishPausePeriods(marked) else marked
+        val canonical = if (language == "es" && spellings != null && !options.lowercase) applyCanonicalSpellings(repaired, spellings) else repaired
         // French spacing goes last, since every style takes the spaces before marks out; Verbatim keeps the model's.
         return FrenchSpacing.apply(finished(canonical, options, language), language)
+    }
+
+    private val spanishPauseContinuations = setOf("y", "o", "ni", "sino", "que", "porque", "donde", "sin", "incluso")
+
+    /** Removes a spurious internal period inserted at a brief thinking pause before an unambiguous Spanish
+     * clause continuation (e.g. `"...repositorio. Y hago..."` -> `"...repositorio y hago..."`).
+     * Never touches ellipses (`..`/`...`), abbreviations (`etc.`, `Dr.`), single-letter initials (`U.S.`),
+     * digits, line breaks, questions (`". ¿Y tú?"`), or continuations followed by punctuation (`". Y, ..."`). */
+    internal fun repairSpanishPausePeriods(text: String): String {
+        if (". " !in text) return text
+        val out = StringBuilder(text.length)
+        var copied = 0
+        var i = 0
+        val len = text.length
+        while (i < len - 3) {
+            if (text[i] != '.' || text[i + 1] != ' ') { i++; continue }
+            // Must follow a lowercase letter inside a word of >= 2 letters (not an ellipsis, digit, or initial).
+            if (i == 0 || !text[i - 1].isLowerCase()) { i++; continue }
+            var prevStart = i
+            while (prevStart > 0 && text[prevStart - 1].isLetter()) prevStart--
+            val prevWord = text.substring(prevStart, i)
+            if (prevWord.length < 2) { i++; continue }
+            if (prevStart > 0 && text[prevStart - 1] == '.') { i++; continue }
+            if (prevWord.lowercase(Locale.ROOT) in abbreviations) { i++; continue }
+
+            val nextStart = i + 2
+            var nextEnd = nextStart
+            while (nextEnd < len && text[nextEnd].isLetter()) nextEnd++
+            if (nextEnd == nextStart || nextEnd >= len || text[nextEnd] != ' ') { i++; continue }
+            val nextWord = text.substring(nextStart, nextEnd)
+            // Keep multi-letter all-caps acronyms untouched.
+            if (nextWord.length >= 2 && nextWord.all(Char::isUpperCase)) { i++; continue }
+            val lower = nextWord.lowercase(Locale.ROOT)
+            if (lower !in spanishPauseContinuations) { i++; continue }
+
+            out.append(text, copied, i).append(' ').append(lower)
+            copied = nextEnd
+            i = nextEnd
+        }
+        return if (copied == 0) text else out.append(text, copied, len).toString()
     }
 
     /** Applies curated brand/acronym spellings (e.g. GitHub, WhatsApp, TypeScript, API) to whole standalone words

@@ -46,6 +46,9 @@ internal object PersonalLanguageStore {
         return model
     }
 
+    /** Returns the cached personal language model if already loaded in memory; never triggers disk I/O. */
+    fun getIfLoaded(): PersonalLanguageModel? = shared
+
     @Synchronized fun get(context: Context): PersonalLanguageModel {
         shared?.let { return it }
         val model = loadSync(context, generation)

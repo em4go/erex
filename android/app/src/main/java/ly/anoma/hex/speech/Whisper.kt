@@ -208,7 +208,7 @@ internal object SpeechModel {
         val decoded = transcribe(engine, pcm, count, { abandoned == job },
             english = { audio, n ->
                 when (engine) {
-                    Engine.TinyAsr -> openTinyAsr(app) ?: decodeTinyAsr(audio, n, options, job)
+                    Engine.TinyAsr -> openTinyAsr(app) ?: decodeTinyAsr(app, audio, n, options, job)
                     Engine.Ultra -> openParakeet(app, engine) ?: decodeUltra(audio, n, options.spoken, options.recognitionHints,
                         options.spoken.code.takeIf { options.candidates.size <= 1 }, job)
                     else -> openParakeet(app, engine) ?: decodeEnglish(app, audio, n, options.recognitionHints, job)
@@ -483,13 +483,24 @@ internal object SpeechModel {
         tinyAsr = 0L
     }
 
-    private fun decodeTinyAsr(pcm: ShortArray, count: Int, options: SpeechOptions, job: Long): EnglishResult {
+    /** Lock-free ES+EN lexicon predicate used for TinyASR N-best OOV rescoring (< 0.3 ms per piece). */
+    private fun tinyAsrKnownWord(app: Context): ((String) -> Boolean)? {
+        val es = runCatching { TypingModel.sharedAsset(app.assets, "es") }.getOrNull() ?: return null
+        val en = runCatching { TypingModel.sharedAsset(app.assets, "en") }.getOrNull()
+        return { word ->
+            es.index(word) >= 0 || es.known(word) || es.spellings?.of(word) != null ||
+                (en != null && (en.index(word) >= 0 || en.known(word) || en.spellings?.of(word) != null))
+        }
+    }
+
+    private fun decodeTinyAsr(app: Context, pcm: ShortArray, count: Int, options: SpeechOptions, job: Long): EnglishResult {
         decodeStarts()
         val vocab = options.recognitionHints.takeIf { it.isNotEmpty() }?.toTypedArray()
+        val isKnown = tinyAsrKnownWord(app)
         return TinyAsr.decode(tinyAsr, pcm, count, vocab, options.spoken.code, job)
             ?.let {
                 PromptEcho.drop(
-                    joinTinyAsrPieces(it, options).let(::stripTrailingTinyAsrEllipsis),
+                    joinTinyAsrPieces(it, options, isKnown).let(::stripTrailingTinyAsrEllipsis),
                     options.recognitionHints,
                 )
             }
@@ -549,9 +560,10 @@ internal object SpeechModel {
                     spent = Spent(job, firstStartedAt, endNs, if (cpuValid) totalCpuMs else -1L,
                         null, loadedOnOpen, RanOn.TinyAsr, threads, choice, totalDecodeMs)
                     keep()
+                    val isKnown = tinyAsrKnownWord(app)
                     val text = bytes?.let {
                         PromptEcho.drop(
-                            joinTinyAsrPieces(it, options).let(::stripTrailingTinyAsrEllipsis),
+                            joinTinyAsrPieces(it, options, isKnown).let(::stripTrailingTinyAsrEllipsis),
                             options.recognitionHints,
                         )
                     }

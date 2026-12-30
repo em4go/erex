@@ -322,6 +322,17 @@ static jobjectArray to_utf8_pieces(JNIEnv *env, const std::vector<std::string> &
     return result;
 }
 
+static void collect_piece(tinyasr_file *f, const char *json, std::vector<std::string> &pieces) {
+    const char *nbest = tinyasr_file_last_nbest(f);
+    if (nbest && nbest[0] != '\0') {
+        pieces.emplace_back(nbest);
+        return;
+    }
+    std::string piece;
+    append_words_json(json, piece);
+    if (!piece.empty()) pieces.push_back(std::move(piece));
+}
+
 // Streams samples[0..count) into tinyasr_file in 0.5 s slices without allocating a full-length float buffer.
 static bool push_shorts_to_file(JNIEnv *env, tinyasr_file *f, jshortArray samples, jint count, jlong job,
                                 std::vector<std::string> &pieces) {
@@ -340,9 +351,7 @@ static bool push_shorts_to_file(JNIEnv *env, tinyasr_file *f, jshortArray sample
         tinyasr_file_push(f, buf, static_cast<size_t>(chunkLen));
         while (const char *json = tinyasr_file_next(f)) {
             if (job != 0 && abandoned.load() == job) return false;
-            std::string piece;
-            append_words_json(json, piece);
-            if (!piece.empty()) pieces.push_back(std::move(piece));
+            collect_piece(f, json, pieces);
         }
     }
     return true;
@@ -356,17 +365,13 @@ static bool finish_file(tinyasr_file *f, jlong job, std::vector<std::string> &pi
     tinyasr_file_push(f, tail, TAIL_SILENCE);
     while (const char *json = tinyasr_file_next(f)) {
         if (job != 0 && abandoned.load() == job) return false;
-        std::string piece;
-        append_words_json(json, piece);
-        if (!piece.empty()) pieces.push_back(std::move(piece));
+        collect_piece(f, json, pieces);
     }
     if (job != 0 && abandoned.load() == job) return false;
     tinyasr_file_finish(f);
     while (const char *json = tinyasr_file_next(f)) {
         if (job != 0 && abandoned.load() == job) return false;
-        std::string piece;
-        append_words_json(json, piece);
-        if (!piece.empty()) pieces.push_back(std::move(piece));
+        collect_piece(f, json, pieces);
     }
     return true;
 }

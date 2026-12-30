@@ -118,9 +118,11 @@ class TinyAsrTest {
         val name = arrayOf("Vamos a.".encodeToByteArray(), "Madrid mañana".encodeToByteArray())
         assertEquals("Vamos a Madrid mañana", joinTinyAsrPieces(name, options()))
 
-        // The end-of-stream synthetic ellipsis is still stripped after joining.
-        val trailing = arrayOf("Primera parte.".encodeToByteArray(), "Y esto sigue...".encodeToByteArray())
-        assertEquals("Primera parte. Y esto sigue", stripTrailingTinyAsrEllipsis(joinTinyAsrPieces(trailing, options())))
+        // The end-of-stream synthetic ellipsis is still stripped after joining, while a pause before "Y" repairs the period.
+        val trailingContinue = arrayOf("Primera parte.".encodeToByteArray(), "Y esto sigue...".encodeToByteArray())
+        assertEquals("Primera parte y esto sigue", stripTrailingTinyAsrEllipsis(joinTinyAsrPieces(trailingContinue, options())))
+        val trailingNewSentence = arrayOf("Primera parte.".encodeToByteArray(), "Ahora esto sigue...".encodeToByteArray())
+        assertEquals("Primera parte. Ahora esto sigue", stripTrailingTinyAsrEllipsis(joinTinyAsrPieces(trailingNewSentence, options())))
     }
 
     @Test fun stripTrailingTinyAsrEllipsisRemovesOnlySyntheticAsciiSuffix() {
@@ -339,5 +341,114 @@ class TinyAsrTest {
             SpokenText.format("uso github en minúsculas", esOpts.copy(vocabulary = listOf("github")), spellings = spellings))
         assertEquals("uso github con api.",
             SpokenText.format("uso github con api", esOpts.copy(lowercase = true), spellings = spellings))
+    }
+
+    @Test fun selectTinyAsrCandidateRescoresOovAndCoverageWithoutTruncating() {
+        val esModel = ly.anoma.hex.typing.TypingModel.file(File("src/main/assets/typing/es.hextm"), "es")
+        val enModel = ly.anoma.hex.typing.TypingModel.file(File("src/main/assets/typing/en.hextm"), "en")
+        val isKnown: (String) -> Boolean = { w ->
+            esModel.index(w) >= 0 || esModel.known(w) || esModel.spellings?.of(w) != null ||
+                enModel.index(w) >= 0 || enModel.known(w) || enModel.spellings?.of(w) != null
+        }
+
+        // Plain UTF-8 pieces pass through untouched.
+        assertEquals("Hola mundo.", selectTinyAsrCandidate("Hola mundo.", isKnown))
+
+        // OOV rescue within delta <= 4.0 prefers the real word over an acoustic non-word.
+        val oovPiece = "-10.0\u001Fson un poco egocéntripos\u001E-10.8\u001Fson un poco egocéntricos"
+        assertEquals("son un poco egocéntricos", selectTinyAsrCandidate(oovPiece, isKnown))
+
+        // Bilingual English runner-up beats phonetic Spanish garble within delta <= 4.0.
+        val csPiece = "-12.0\u001Fsubimos el baquen hoy\u001E-13.1\u001Fsubimos el backend hoy"
+        assertEquals("subimos el backend hoy", selectTinyAsrCandidate(csPiece, isKnown))
+
+        // Acoustic margin > 4.0 is never overridden.
+        val tooFar = "-10.0\u001Fson un poco egocéntripos\u001E-14.5\u001Fson un poco egocéntricos"
+        assertEquals("son un poco egocéntripos", selectTinyAsrCandidate(tooFar, isKnown))
+
+        // No-truncation guard: a shorter hypothesis with fewer OOVs never wins over a longer top-1.
+        val truncated = "-10.0\u001Fhacemos el baquen del proyecto\u001E-10.2\u001Fhacemos el proyecto"
+        assertEquals("hacemos el baquen del proyecto", selectTinyAsrCandidate(truncated, isKnown))
+
+        // Coverage rescue: when top-1 collapsed to <= 3 words and a close beam has >= +3 words, pick the full beam.
+        val coverage = "-8.0\u001FAbro GitHub\u001E-11.2\u001FAbro GitHub para revisar el pull request"
+        assertEquals("Abro GitHub para revisar el pull request", selectTinyAsrCandidate(coverage, isKnown))
+
+        // User recognitionHints/vocabulary count as known words in joinTinyAsrPieces.
+        val customOpts = options().copy(vocabulary = listOf("FastAPI"))
+        val customPiece = "-9.0\u001Fuso fastapí ahora\u001E-10.1\u001Fuso FastAPI ahora".encodeToByteArray()
+        assertEquals("uso FastAPI ahora", joinTinyAsrPieces(arrayOf(customPiece), customOpts, isKnown))
+    }
+
+    @Test fun personalDictationHintsFilterDomainTermsAndStayOutOfForcedVocabulary() {
+        val esModel = ly.anoma.hex.typing.TypingModel.file(File("src/main/assets/typing/es.hextm"), "es")
+        val learned = listOf(
+            "cuando", "entonces", "trabajo",
+            "GitHub", "backend", "frontend", "kerning", "fartlek", "FastAPI",
+            "bloqueada", "ernesto@ejemplo.com", "https://github.com", "12345", "ok", "TypeScript", "github",
+        )
+        val extracted = PersonalDictationHints.extract(
+            learnedWords = learned,
+            isSpanishWord = { esModel.index(it) >= 0 || esModel.known(it) },
+            isBlocked = { it.equals("bloqueada", ignoreCase = true) },
+            existing = listOf("TypeScript"),
+            limit = 5,
+        )
+        assertEquals(listOf("GitHub", "backend", "frontend", "kerning", "fartlek"), extracted)
+
+        val opts = options().copy(vocabulary = listOf("Euskadi")).withFieldHints(listOf("Docker")).withPersonalHints(extracted)
+        assertEquals(listOf("Euskadi"), opts.vocabulary)
+        assertEquals(listOf("Euskadi", "Docker", "GitHub", "backend", "frontend", "kerning", "fartlek"), opts.recognitionHints)
+
+        // Translation ignores personalHints.
+        val translated = options(translate = true).copy(vocabulary = listOf("Euskadi")).withPersonalHints(extracted)
+        assertEquals(listOf("Euskadi"), translated.recognitionHints)
+
+        // Combined recognitionHints never exceed MAX_RECOGNITION_HINTS (108).
+        val many = (1..100).map { "Term$it" }
+        val extra = (1..25).map { "Personal$it" }
+        val capped = options().copy(vocabulary = many).withPersonalHints(extra)
+        assertEquals(SpeechOptions.MAX_RECOGNITION_HINTS, capped.recognitionHints.size)
+        assertEquals("Term1", capped.recognitionHints.first())
+        assertEquals("Personal8", capped.recognitionHints.last())
+    }
+
+    @Test fun spanishPausePeriodRepairFixesMidSentencePausesWithoutBreakingRealSentences() {
+        val esOpts = options()
+        // Spurious mid-sentence periods before Spanish continuation words are repaired in Polished and Casual.
+        assertEquals("Abro el repositorio y hago el pull request.",
+            SpokenText.format("Abro el repositorio. Y hago el pull request.", esOpts))
+        assertEquals("Entreno series porque mañana descanso.",
+            SpokenText.format("Entreno series. Porque mañana descanso.", esOpts))
+        assertEquals("Ajusto el diseño sin perder contraste.",
+            SpokenText.format("Ajusto el diseño. Sin perder contraste.", esOpts))
+        assertEquals("No quiero café sino té verde.",
+            SpokenText.format("No quiero café. Sino té verde.", esOpts))
+        assertEquals("abro el repositorio y hago el pull request",
+            SpokenText.format("Abro el repositorio. Y hago el pull request.", esOpts.copy(style = Style.Casual)))
+
+        // Real sentences, questions, ellipses, abbreviations, initials, digits, Verbatim and Notes stay untouched.
+        assertEquals("Todo bien. ¿Y tú?", SpokenText.format("Todo bien. Y tú?", esOpts))
+        assertEquals("Terminé el sprint. Mañana desplegamos.",
+            SpokenText.format("Terminé el sprint. Mañana desplegamos.", esOpts))
+        assertEquals("Bueno... Y luego vemos.", SpokenText.format("Bueno... Y luego vemos.", esOpts))
+        assertEquals("Hablamos con el Dr. Y la Sra. García.",
+            SpokenText.repairSpanishPausePeriods("Hablamos con el Dr. Y la Sra. García."))
+        assertEquals("Usamos etc. Y otras cosas.",
+            SpokenText.repairSpanishPausePeriods("Usamos etc. Y otras cosas."))
+        assertEquals("Abro el repositorio. Y hago el pull request.",
+            SpokenText.format("Abro el repositorio. Y hago el pull request.", esOpts.copy(style = Style.Verbatim)))
+        assertEquals("- Abro el repositorio\n- Y hago el pull request",
+            SpokenText.format("Abro el repositorio. Y hago el pull request.", esOpts.copy(style = Style.Notes)))
+
+        // Zero unintended edits across real Spanish benchmark references.
+        val refsFile = File("benchmark/es/refs.tsv").takeIf { it.isFile }
+            ?: File("../benchmark/es/refs.tsv").takeIf { it.isFile }
+        if (refsFile != null) {
+            val refs = refsFile.readLines().mapNotNull { line -> line.split('\t').getOrNull(1)?.takeIf(String::isNotBlank) }
+            assertTrue(refs.isNotEmpty())
+            val changed = refs.filter { SpokenText.repairSpanishPausePeriods(it) != it }
+            assertEquals("Unexpected edits on real Spanish refs: $changed", emptyList<String>(), changed)
+        }
     }
 }

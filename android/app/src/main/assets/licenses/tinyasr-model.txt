@@ -11,12 +11,12 @@ Modification notice (Apache License 2.0 section 4(b), dated 2026-12-30):
 Erex's build (android/app/build.gradle.kts) applies build-time modifications to the tinyasr source:
 - Patches src/par.rs to drop the worker thread name so Rust's std::thread spawn does not import prctl (PR_SET_NAME); TinyASR keeps its built-in adaptive thread pool.
 - Appends [workspace] to Cargo.toml so Cargo builds tinyasr as an isolated workspace.
-- Patches src/model.rs to store shared/lang_size, encode non-English context-biasing phrases with shared + the language's own BPE block (avoiding EN/ES token-ID collisions), and add an internal bilingual fallback decoder (full_bilingual) used only when VAD-confirmed speech yields zero tokens under the primary non-English language.
+- Patches src/model.rs to store shared/lang_size, encode non-English context-biasing phrases with shared + the language's own BPE block (avoiding EN/ES token-ID collisions), expose top-K beam hypotheses (search_nbest), and add an internal bilingual fallback decoder (full_bilingual) used only when VAD-confirmed speech yields zero tokens under the primary non-English language.
 - Patches src/context.rs to allow up to 108 explicit hotword phrases (100 vocabulary/hints + 8 field hints) and up to 16 BPE tokens per phrase, and drops the hardcoded EOU_TOKEN = 12 exclusion so ASCII '"' is preserved.
 - Patches src/text.rs to skip only literal "<eou>" tokens instead of hardcoded token ID 12 (ASCII '"' in en-es-it-pt.tzf).
 - Patches src/lib.rs and src/file.rs to keep a 2-entry LRU context-graph cache per loaded model so repeated dictations and English-rescue passes reuse built BPE graphs without evicting each other.
-- Patches src/ffi.rs and include/tinyasr.h to expose tinyasr_file_set_context_phrases for direct explicit-phrase context biasing.
-- Patches src/file.rs so streamed dictation splits at a clear end of turn (P > 0.85), 3 s of silence or a file-mode 30 s cap (instead of the live session's 20 s), skips pointless EOF end-of-turn passes when no speech follows, rescues blanked English / code-switched voiced spans without touching pure Spanish outputs, and closes EOF with a full stop without a second EOU pass.
+- Patches src/ffi.rs and include/tinyasr.h to expose tinyasr_file_set_context_phrases and tinyasr_file_last_nbest.
+- Patches src/file.rs so streamed dictation guards mid-stream EOU flushes to >= 6 s active speech with p > 0.80 (never forcing a synthetic trailing period unless >= 3 s of silence elapsed) with an 18 s piece cap, exports top-K piece candidates for on-device lexicon OOV rescoring, rescues blanked English / code-switched voiced spans without touching pure Spanish outputs, and closes EOF with a full stop without a second EOU pass.
 
 2. TinyASR speech model (downloaded on demand, not bundled in the APK)
 Source: https://huggingface.co/TelegramMessenger/TinyASR

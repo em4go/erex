@@ -171,7 +171,7 @@ internal object SegmentJoiner {
             "recuerda recuerdan espero espera esperan necesito necesita necesitan llega llegan lleva llevan " +
             "llevo pasa pasan")
 
-    private val CONTINUES_ES = words("que porque")
+    private val CONTINUES_ES = words("que porque y o ni sino donde sin para aunque mientras incluso")
 
     private val OPENERS_EN = words(
         "actually again alright also and anyway but finally first he here hey hi how however i if in it just " +

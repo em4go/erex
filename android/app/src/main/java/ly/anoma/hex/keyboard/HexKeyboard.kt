@@ -64,6 +64,7 @@ import ly.anoma.hex.speech.DictationLanguage
 import ly.anoma.hex.speech.DictationPlace
 import ly.anoma.hex.speech.FieldWords
 import ly.anoma.hex.speech.MicCapture
+import ly.anoma.hex.speech.PersonalDictationHints
 import ly.anoma.hex.speech.Signature
 import ly.anoma.hex.speech.SpeechPhase
 import ly.anoma.hex.speech.SpeechOptions
@@ -809,24 +810,49 @@ class HexKeyboard : InputMethodService() {
 
     /** The next dictation's options. With Labs › Dictation › Words in the field on, the names and terms around the
      * cursor and in the selection join its hints, read once now and dropped with the dictation: never in a password,
-     * email or number field, a terminal's, or one that asks not to be learned from. Nothing read is kept or logged. */
+     * email or number field, a terminal's, or one that asks not to be learned from. Nothing read is kept or logged.
+     * In Spanish dictation, repeatedly typed non-Spanish/domain words already loaded in [PersonalLanguageStore] also
+     * join as gentle recognition hints under the same privacy gates (zero disk I/O). */
     private fun dictationOptions(): SpeechOptions {
-        val options = preferences.options(nextEnglish)
-        if (!preferences.fieldWords) return options
+        var options = preferences.options(nextEnglish)
         val editor = currentInputEditorInfo ?: return options
         val kind = FieldTyping.of(editor.inputType, editor.imeOptions)
         if (!FieldWords.allowed(kind.secure, kind.words, kind.keyEvents, kind.learns)) return options
-        val ic = currentInputConnection ?: return options
-        // Each read waits on the app's main thread (up to 2 s) before the microphone opens, so the selection is asked
-        // for only while the one the field last reported is unknown or not empty, as KeyboardEngine does.
-        val start = engine.selectionStart
-        val end = engine.selectionEnd
-        val selected = if (start >= 0 && end >= 0 && start == end) null else ic.getSelectedText(0)?.toString()
-        val text = FieldWords.around(ic.getTextBeforeCursor(FieldWords.BEFORE, 0)?.toString(), selected,
-            ic.getTextAfterCursor(FieldWords.AFTER, 0)?.toString())
-        // German capitalizes every noun, so a capital alone says nothing about a name there.
-        val capitals = DictationLanguage.German !in options.languages
-        return options.withFieldHints(FieldWords.extract(text, options.recognitionHints, capitals))
+        if (preferences.fieldWords) {
+            val ic = currentInputConnection
+            if (ic != null) {
+                // Each read waits on the app's main thread (up to 2 s) before the microphone opens, so the selection is asked
+                // for only while the one the field last reported is unknown or not empty, as KeyboardEngine does.
+                val start = engine.selectionStart
+                val end = engine.selectionEnd
+                val selected = if (start >= 0 && end >= 0 && start == end) null else ic.getSelectedText(0)?.toString()
+                val text = FieldWords.around(ic.getTextBeforeCursor(FieldWords.BEFORE, 0)?.toString(), selected,
+                    ic.getTextAfterCursor(FieldWords.AFTER, 0)?.toString())
+                // German capitalizes every noun, so a capital alone says nothing about a name there.
+                val capitals = DictationLanguage.German !in options.languages
+                options = options.withFieldHints(FieldWords.extract(text, options.recognitionHints, capitals))
+            }
+        }
+        if (!options.translate && options.spoken == DictationLanguage.Spanish &&
+            !feedback.incognito && feedback.learnPhrases) {
+            val personal = PersonalLanguageStore.getIfLoaded()
+            if (personal != null) {
+                val learned = personal.learnedWords("es", limit = PersonalDictationHints.SOURCE_LIMIT)
+                if (learned.isNotEmpty()) {
+                    val esModel = runCatching { TypingModel.sharedAsset(assets, "es") }.getOrNull()
+                    if (esModel != null) {
+                        val terms = PersonalDictationHints.extract(
+                            learnedWords = learned,
+                            isSpanishWord = { esModel.index(it) >= 0 || esModel.known(it) },
+                            isBlocked = { UserBlockedWords.isBlocked("es", it) },
+                            existing = options.recognitionHints,
+                        )
+                        options = options.withPersonalHints(terms)
+                    }
+                }
+            }
+        }
+        return options
     }
     internal fun beginSpeech(handsFree: Boolean = false): Boolean {
         if (engine.secure || currentInputConnection == null || !capture.canStart ||

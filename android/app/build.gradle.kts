@@ -99,11 +99,12 @@ val prepareTinyAsr by tasks.registering {
     inputs.property("ndkVersion", "27.2.12479018")
     inputs.property("hostThreadPool", 2)
     inputs.property("contextPhrasesPatch", 2)
-    inputs.property("noShortPauseEouPatch", 3)
-    inputs.property("fileCap30sPatch", 1)
+    inputs.property("noShortPauseEouPatch", 5)
+    inputs.property("fileCap30sPatch", 2)
     inputs.property("contextCachePatch", 2)
-    inputs.property("bilingualRescuePatch", 1)
+    inputs.property("bilingualRescuePatch", 3)
     inputs.property("eouQuoteFixPatch", 1)
+    inputs.property("nbestExportPatch", 1)
     val outLib = tinyAsrPrebuiltDir.map { it.file("arm64-v8a/libtinyasr.a") }
     val outHeader = tinyAsrPrebuiltDir.map { it.file("include/tinyasr.h") }
     outputs.files(outLib, outHeader)
@@ -284,14 +285,15 @@ pub struct Models {""",
             """    ctx_graph: Option<crate::context::ContextGraph>, // context biasing
     ctx_phrases: Vec<String>,
     ctx_score: f32,
+    last_nbest: Vec<(f32, String)>,
     eof: bool,""",
-            "file ctx_phrases fields"
+            "file ctx_phrases and last_nbest fields"
         )
         patchFile(
             "src/file.rs",
             """            ctx_graph: None, eof: false,""",
-            """            ctx_graph: None, ctx_phrases: Vec::new(), ctx_score: 0.0, eof: false,""",
-            "file ctx_phrases init"
+            """            ctx_graph: None, ctx_phrases: Vec::new(), ctx_score: 0.0, last_nbest: Vec::new(), eof: false,""",
+            "file ctx_phrases and last_nbest init"
         )
         patchFile(
             "src/file.rs",
@@ -547,8 +549,35 @@ pub struct Models {""",
         }
     }
 
+    /// Returns the sorted top-K (logp, tokens) hypotheses from beam search (or single greedy hypothesis for beam <= 1).
+    pub(crate) fn search_nbest(
+        &self,
+        enc: &[f32],
+        te: usize,
+        lang: usize,
+        beam: usize,
+        serial_dec: bool,
+        ctx: Option<&crate::context::ContextGraph>,
+    ) -> Vec<(f32, Vec<Token>)> {
+        let run = || {
+            if beam > 1 && self.dur.is_none() {
+                let mut hyps = self.start_beam(lang);
+                self.beam_rnnt(enc, te, lang, &mut hyps, 0, beam, ctx);
+                if let Some(cg) = ctx {
+                    for h in &mut hyps {
+                        h.logp += cg.finalize(h.ctx);
+                    }
+                }
+                hyps.sort_by(|a, b| b.logp.total_cmp(&a.logp));
+                return hyps.into_iter().map(|h| (h.logp, h.toks)).collect();
+            }
+            vec![(0.0, self.search(enc, te, lang, beam, false, ctx))]
+        };
+        if serial_dec { crate::par::serial(run) } else { run() }
+    }
+
     pub fn full(&self, audio: &[f32], lang: usize, beam: usize, serial_dec: bool, ctx: Option<&crate::context::ContextGraph>) -> Vec<Token> {""",
-            "model full_bilingual helper"
+            "model full_bilingual and search_nbest helpers"
         )
         // Expose explicit hotword phrases on the C ABI so Android bypasses extract_phrases / phantom bigrams.
         patchFile(
@@ -596,41 +625,127 @@ void tinyasr_file_set_context_phrases(tinyasr_file *f, const char *const *phrase
                                       size_t count, float score);""",
             "header tinyasr_file_set_context_phrases"
         )
-        // Erex streams live dictation audio into `Transcription`: only a clear end of turn (P > 0.85) ends a piece,
-        // so short breathing pauses do not turn commas into full stops, while real sentence ends still cut and reuse
-        // the head's encoder pass. Pieces also end at 3 s of silence or a 30 s file cap (the live session's 20 s CAP
-        // stays unchanged). The final sentence skips the head's second encoder+greedy pass; Erex formats its final
-        // punctuation and strips the synthetic "...".
+        patchFile(
+            "src/ffi.rs",
+            """/// How far the file is recognized (0..1 of audio pushed so far); -1 for null.""",
+            """/// N-best candidate strings for the piece just returned by `tinyasr_file_next(f)`, formatted as
+/// `score\\x1Ftext\\x1Escore\\x1Ftext...` (empty/null when only one candidate exists).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tinyasr_file_last_nbest(f: *mut CFile) -> *const c_char {
+    // SAFETY: f is null or came from tinyasr_file_new.
+    let Some(f) = (unsafe { f.as_mut() }) else {
+        return core::ptr::null();
+    };
+    let nbest = f.f.last_nbest();
+    if nbest.len() < 2 {
+        return core::ptr::null();
+    }
+    let mut o = String::new();
+    for (idx, (score, txt)) in nbest.iter().enumerate() {
+        if idx > 0 {
+            o.push('\x1e');
+        }
+        use core::fmt::Write;
+        let _ = write!(&mut o, "{:.3}\x1f", score);
+        for c in txt.chars() {
+            if c != '\x1e' && c != '\x1f' {
+                o.push(c);
+            }
+        }
+    }
+    put(&mut f.out, &o)
+}
+
+/// How far the file is recognized (0..1 of audio pushed so far); -1 for null.""",
+            "ffi tinyasr_file_last_nbest"
+        )
+        patchFile(
+            "include/tinyasr.h",
+            """const char *tinyasr_file_next(tinyasr_file *f);""",
+            """const char *tinyasr_file_next(tinyasr_file *f);
+const char *tinyasr_file_last_nbest(tinyasr_file *f);""",
+            "header tinyasr_file_last_nbest"
+        )
+        // Erex streams live dictation audio into `Transcription`: keep short/medium clauses whole (no EOU split
+        // before 6 s of active speech so mid-sentence thinking pauses do not inject spurious periods), then allow
+        // high-confidence EOU flushes (p > 0.80) once >= 6 s are buffered without forcing a synthetic period when
+        // the model did not write one, capped at 18 s (`FILE_CAP`) so finish() stays instant on 30-60 s dictations.
         patchFile(
             "src/file.rs",
             """/// Frames of silence that end a sentence.
 const LONG: usize = 75;""",
             """/// Frames of silence that end a sentence.
 const LONG: usize = 75;
-/// Erex streams live dictation audio into `Transcription`: only a clear end of turn ends a piece, so short breathing
-/// pauses do not turn commas into full stops. Real sentence ends still cut and reuse the head's encoder pass; the
-/// final sentence skips its second encoder pass because Erex formats the final punctuation.
-const EOU_SPLIT_PROBABILITY: f32 = 0.85;
-/// Longest piece decoded at once in file mode: 30 s, matching the other Android models' cap, since TinyASR is fast
-/// enough to decode a 30 s stop tail without the pauses a smaller cap would introduce.
-const FILE_CAP: i64 = 30 * SR;""",
-            "file conservative EOU split and 30s cap"
+/// Minimum active frames (6 s at 25 Hz) before EOU may flush a piece during continuous streaming.
+const MIN_EOU_FRAMES: usize = 150;
+/// Longest piece decoded at once in file mode: 18 s so long continuous dictations flush incrementally.
+const FILE_CAP: i64 = 18 * SR;""",
+            "file 18s cap and 6s min EOU"
+        )
+        patchFile(
+            "src/file.rs",
+            """    pub fn position(&self) -> f32 {""",
+            """    /// Top-K `(acoustic_logp, text)` candidate renderings for the piece most recently returned by `next()`.
+    pub fn last_nbest(&self) -> &[(f32, String)] {
+        &self.last_nbest
+    }
+
+    pub fn position(&self) -> f32 {""",
+            "file last_nbest getter"
+        )
+        patchFile(
+            "src/file.rs",
+            """                // 0.24 s into a pause: has the speaker finished? (the turn so far, <= 30 s; ended at 0.48 s of silence)
+                if quiet == 6 && self.m.asr.has_head() {""",
+            """                // Protect short/medium utterances (< 6 s) from mid-sentence EOU splits; once >= 6 s are buffered,
+                // allow high-confidence EOU flushes (p > 0.80) so long continuous dictations stay instant on finish().
+                if quiet == 6 && b.saturating_sub(first) >= MIN_EOU_FRAMES && self.m.asr.has_head() {""",
+            "file guarded streaming EOU flush"
         )
         patchFile(
             "src/file.rs",
             """                            if p.is_some_and(|p| p > 0.5) {
-                                pre = e.map(|e| (map, e));""",
-            """                            if p.is_some_and(|p| p > EOU_SPLIT_PROBABILITY) {
-                                pre = e.map(|e| (map, e));""",
-            "file EOU pre threshold"
+                                pre = e.map(|e| (map, e));
+                                heard = Some((b as i64 * FR) as f64 / SR as f64);
+                            }
+                            p
+                        } else {
+                            let from = self.open0.max(b.saturating_sub(750));
+                            self.m.eou(self.audio_slice(from, b), self.lang)
+                        };
+                        if p.is_some_and(|p| p > 0.5) {""",
+            """                            if p.is_some_and(|p| p > 0.80) {
+                                pre = e.map(|e| (map, e));
+                                heard = Some((b as i64 * FR) as f64 / SR as f64);
+                            }
+                            p
+                        } else {
+                            let from = self.open0.max(b.saturating_sub(750));
+                            self.m.eou(self.audio_slice(from, b), self.lang)
+                        };
+                        if p.is_some_and(|p| p > 0.80) {""",
+            "file high-confidence EOU threshold 0.80"
         )
         patchFile(
             "src/file.rs",
-            """                        if p.is_some_and(|p| p > 0.5) {
-                            b = (b + 6).min(n);""",
-            """                        if p.is_some_and(|p| p > EOU_SPLIT_PROBABILITY) {
-                            b = (b + 6).min(n);""",
-            "file EOU split threshold"
+            """                // a sentence end or the end of the audio
+                if end {
+                    if let Some(last) = ws.last_mut() {
+                        if !is_end(&last.w, &self.m.asr.langs[self.lang]) {
+                            last.w = crate::compat::cat_char(trim_trail(&last.w, &self.m.asr.langs[self.lang]), end_mark(&self.m.asr.langs[self.lang]));
+                        }
+                    }
+                }""",
+            """                // Only force a synthetic trailing period after >= 3 s silence (LONG), never on a mid-stream EOU
+                // flush where the decoder did not emit one (SegmentJoiner repairs the seam cleanly if the clause continues).
+                if quiet >= LONG {
+                    if let Some(last) = ws.last_mut() {
+                        if !is_end(&last.w, &self.m.asr.langs[self.lang]) {
+                            last.w = crate::compat::cat_char(trim_trail(&last.w, &self.m.asr.langs[self.lang]), end_mark(&self.m.asr.langs[self.lang]));
+                        }
+                    }
+                }""",
+            "file force period only on LONG silence"
         )
         patchFile(
             "src/file.rs",
@@ -640,59 +755,48 @@ const FILE_CAP: i64 = 30 * SR;""",
         )
         patchFile(
             "src/file.rs",
-            """//! recordings (tens of minutes or hours) use constant RAM (~2–3 MiB). Each piece runs from the end of the last one to
-//! the end of the sentence: a pause where the end-of-turn head says the speaker has finished (asked at 0.24 s into
-//! each pause, as live), or 3 s of silence; at most 20 s. It is decoded with the live session's pause compression and
-//! left context (a piece the head ended: from the encoder output the head read, `next_here`); a piece cut at 20 s
-//! keeps its words up to the last . ? ! (else up to its longest pause) and the rest is decoded again with the next
-//! piece, as the live session does.""",
-            """//! recordings (tens of minutes or hours) use constant RAM (~2–3 MiB). Each piece runs from the end of the last one to
-//! a clear end of turn (P > 0.85, reusing the head's encoder pass), 3 s of silence or at most `FILE_CAP` (30 s); short
-//! breathing pauses stay inside the piece. It is decoded with the live session's pause compression and left context;
-//! a piece cut at `FILE_CAP` keeps its words up to the last . ? ! (else up to its longest pause) and the rest is
-//! decoded again with the next piece, as the live session does. The final punctuation needs no EOU pass.""",
-            "file doc comments conservative EOU 30s"
-        )
-        patchFile(
-            "src/file.rs",
             """            let cap_end = first + (CAP / FR) as usize;""",
             """            let cap_end = first + (FILE_CAP / FR) as usize;""",
             "file cap_end uses FILE_CAP"
         )
         patchFile(
             "src/file.rs",
-            """            // the piece: up to 3 s of silence, at most CAP of audio from its first speech""",
-            """            // the piece: up to 3 s of silence, at most FILE_CAP of audio from its first speech""",
-            "file cap comment"
-        )
-        patchFile(
-            "src/file.rs",
-            """                // Before EOF, wait until the piece reaches a boundary (EOU, 3 s silence, or 20 s cap)""",
-            """                // Before EOF, wait until the piece reaches a boundary (clear EOU, 3 s silence or 30 s cap)""",
-            "file boundary comment"
-        )
-        patchFile(
-            "src/file.rs",
-            """                    if b > self.eou_tried_to && self.vf_slice(b, (b + 6).min(n)).iter().all(|v| !v) {""",
-            """                    // At EOF with no speech after `b`, splitting gains nothing and wastes a full encoder pass
-                    // whenever the EOU head returns P <= 0.85 (especially on short utterances with trailing silence).
-                    if !(self.audio_eof && self.speech_from(b).is_none())
-                        && b > self.eou_tried_to
-                        && self.vf_slice(b, (b + 6).min(n)).iter().all(|v| !v) {""",
-            "file skip pointless EOF-EOU check"
-        )
-        patchFile(
-            "src/file.rs",
-            """            let tk: Vec<Token> = if map.is_empty() {
+            """            let (tk, map) = match pre {
+                Some((map, (enc, te))) => (self.m.asr.search(&enc, te, self.lang, self.beam, false, cg), map),
+                None => {
+                    let (x, map) = compress(self.audio_slice(a, b), self.vf_slice(a, b), a as i64);
+                    (self.m.asr.full(&x, self.lang, self.beam, false, cg), map)
+                }
+            };
+            let tk: Vec<Token> = if map.is_empty() {
                 Vec::new()
             } else {
                 tk.iter().map(|t| Token { frame: map[(t.frame as usize).min(map.len() - 1)] as u32, ..*t }).collect()
             };""",
-            """            let mut tk: Vec<Token> = if map.is_empty() {
-                Vec::new()
-            } else {
-                tk.iter().map(|t| Token { frame: map[(t.frame as usize).min(map.len() - 1)] as u32, ..*t }).collect()
+            """            let (raw_hyps, map) = match pre {
+                Some((map, (enc, te))) => (self.m.asr.search_nbest(&enc, te, self.lang, self.beam, false, cg), map),
+                None => {
+                    let (x, map) = compress(self.audio_slice(a, b), self.vf_slice(a, b), a as i64);
+                    let hyps = match self.m.asr.encode_audio(&x, self.lang) {
+                        Some((enc, te)) => self.m.asr.search_nbest(&enc, te, self.lang, self.beam, false, cg),
+                        None => Vec::new(),
+                    };
+                    (hyps, map)
+                }
             };
+            let map_toks = |toks: &[Token], mp: &[i64]| -> Vec<Token> {
+                if mp.is_empty() {
+                    Vec::new()
+                } else {
+                    toks.iter().map(|t| Token { frame: mp[(t.frame as usize).min(mp.len() - 1)] as u32, ..*t }).collect()
+                }
+            };
+            let mut mapped_hyps: Vec<(f32, Vec<Token>)> = raw_hyps
+                .iter()
+                .map(|(lp, ts)| (*lp, map_toks(ts, &map)))
+                .collect();
+            let mut tk: Vec<Token> = mapped_hyps.first().map(|(_, ts)| ts.clone()).unwrap_or_default();
+            let mut gap_spliced = false;
             // Zero-regression ES<->EN code-switching rescue: runs ONLY when VAD-confirmed speech produced zero
             // tokens under the primary non-English language (wrong-language blank suppression). Pure Spanish clips
             // never trigger this path (0% WER regression, 0 extra encoder calls).
@@ -717,13 +821,21 @@ const FILE_CAP: i64 = 30 * SR;""",
                     };
                     let chosen = if bi_tk.len() > en_tk.len() { bi_tk } else { en_tk };
                     if !chosen.is_empty() && !map2.is_empty() {
-                        tk = chosen.iter().map(|t| Token { frame: map2[(t.frame as usize).min(map2.len() - 1)] as u32, ..*t }).collect();
+                        tk = map_toks(&chosen, &map2);
+                        gap_spliced = true;
+                    } else if let Some(idx) = mapped_hyps.iter().enumerate().skip(1)
+                        .find_map(|(idx, (_, ts))| if ts.iter().any(|t| t.frame >= o0_frame) { Some(idx) } else { None })
+                    {
+                        // Never collapse to empty when any non-empty beam hypothesis exists.
+                        let rescued_hyp = mapped_hyps.remove(idx);
+                        tk = rescued_hyp.1.clone();
+                        mapped_hyps.insert(0, rescued_hyp);
                     }
                 } else if has_own_toks {
                     // Rescue contiguous voiced stretches (>= 0.80 s) with zero emitted tokens (e.g. an English clause
                     // spoken inside a Spanish dictation).
                     const MIN_GAP_VOICED: usize = 20;
-                    const PAD_FRAMES: usize = 8;
+                    const PAD_FRAMES: usize = 12;
                     let mut covered = vec![false; b.saturating_sub(a)];
                     for t in &tk {
                         let f = t.frame as usize;
@@ -764,7 +876,7 @@ const FILE_CAP: i64 = 30 * SR;""",
                                 };
                                 if !chosen.is_empty() && !gmap.is_empty() {
                                     let lo_f = (a + gs) as u32;
-                                    let hi_f = (a + ge + 6) as u32;
+                                    let hi_f = (a + ge + PAD_FRAMES).min(b) as u32;
                                     for t in &chosen {
                                         let mf = gmap[(t.frame as usize).min(gmap.len() - 1)] as u32;
                                         if mf >= lo_f && mf <= hi_f {
@@ -780,10 +892,74 @@ const FILE_CAP: i64 = 30 * SR;""",
                     if !rescued.is_empty() {
                         tk.extend(rescued);
                         tk.sort_by_key(|t| t.frame);
+                        gap_spliced = true;
                     }
                 }
             }""",
-            "file zero-regression bilingual rescue"
+            "file nbest and zero-regression bilingual rescue"
+        )
+        patchFile(
+            "src/file.rs",
+            """            let out = self.out(&balance_quotes(ws));
+            self.open0 = next;""",
+            """            let out = self.out(&balance_quotes(ws));
+            let join_out = |wlist: &[Word]| -> String {
+                let mut s = String::new();
+                for w in wlist {
+                    if w.text.is_empty() { continue; }
+                    if !s.is_empty() && !w.join && !s.ends_with(' ') && !s.ends_with('\n') {
+                        s.push(' ');
+                    }
+                    s.push_str(&w.text);
+                }
+                s
+            };
+            self.last_nbest.clear();
+            if !gap_spliced && !full && mapped_hyps.len() >= 2 {
+                let mut seen_texts: Vec<String> = Vec::new();
+                let top_score = mapped_hyps.first().map(|(lp, _)| *lp).unwrap_or(0.0);
+                let top_text = join_out(&out);
+                if !top_text.is_empty() {
+                    seen_texts.push(top_text.clone());
+                    self.last_nbest.push((top_score, top_text));
+                }
+                for (lp, h_toks) in mapped_hyps.iter().skip(1) {
+                    let mut hws: Vec<W> = words(&self.m.asr.pieces, h_toks, 0.0)
+                        .into_iter()
+                        .filter(|w| w.t >= o0)
+                        .collect();
+                    if hws.is_empty() { continue; }
+                    if quiet >= LONG {
+                        if let Some(lw) = hws.last_mut() {
+                            if !is_end(&lw.w, &self.m.asr.langs[self.lang]) {
+                                lw.w = crate::compat::cat_char(trim_trail(&lw.w, &self.m.asr.langs[self.lang]), end_mark(&self.m.asr.langs[self.lang]));
+                            }
+                        }
+                    } else if last && hws.last().is_some_and(|w| open_end(&w.w, &self.m.asr.langs[self.lang])) {
+                        if let Some(lw) = hws.last_mut() {
+                            lw.w = close(&lw.w, true, &self.m.asr.langs[self.lang]);
+                        }
+                    }
+                    if self.ended {
+                        hws[0].w = cap(&hws[0].w);
+                    }
+                    let mut txt = String::new();
+                    for w in balance_quotes(hws) {
+                        let shown = show_quotes(w.w, &self.m.asr.langs[self.lang]);
+                        if shown.is_empty() { continue; }
+                        if !txt.is_empty() && !w.join && !txt.ends_with(' ') && !txt.ends_with('\n') {
+                            txt.push(' ');
+                        }
+                        txt.push_str(&shown);
+                    }
+                    if !txt.is_empty() && !seen_texts.contains(&txt) {
+                        seen_texts.push(txt.clone());
+                        self.last_nbest.push((*lp, txt));
+                    }
+                }
+            }
+            self.open0 = next;""",
+            "file populate last_nbest candidates"
         )
         patchFile(
             "src/file.rs",

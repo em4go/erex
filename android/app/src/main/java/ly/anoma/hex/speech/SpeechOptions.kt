@@ -161,7 +161,10 @@ internal data class SpeechOptions(val style: Style, val spoken: DictationLanguag
                                    val candidates: List<DictationLanguage> = emptyList(),
                                    /** Labs › Dictation › Words in the field: terms read from the field as this dictation
                                     * started ([FieldWords]), hints for it alone and never forced spellings. */
-                                   val fieldHints: List<String> = emptyList()) {
+                                   val fieldHints: List<String> = emptyList(),
+                                   /** Frequently typed domain/code-switching words from [PersonalDictationHints],
+                                    * gentle recognizer context hints only and never forced spellings. */
+                                   val personalHints: List<String> = emptyList()) {
     /** The languages the standard model may write in, [spoken] first. */
     val languages get() = candidates.ifEmpty { listOf(spoken) }
     /** These options once the decode chose [heard] among [candidates]: the text is formatted and inserted in it, and it
@@ -169,7 +172,7 @@ internal data class SpeechOptions(val style: Style, val spoken: DictationLanguag
     fun writtenIn(heard: DictationLanguage) = copy(spoken = heard, translate = translate && heard == DictationLanguage.Spanish)
     /** Whisper's prompt, Parakeet's vocabulary, and TinyASR's context phrases. A translated dictation gets only
      * the custom terms; otherwise eligible word-replacement outputs join the hints (and learned words when on).
-     * Words in the field's terms join after them unless the dictation is translated. */
+     * Words in the field and personal domain hints join after them unless the dictation is translated. */
     val recognitionHints: List<String>
         get() {
             val base = when {
@@ -178,12 +181,25 @@ internal data class SpeechOptions(val style: Style, val spoken: DictationLanguag
                 replacements.isEmpty() -> vocabulary
                 else -> VocabularySpelling.sanitize(vocabulary + replacementHints(replacements))
             }
-            if (translate || fieldHints.isEmpty()) return base
+            if (translate || (fieldHints.isEmpty() && personalHints.isEmpty())) return base
             val seen = base.mapTo(HashSet()) { VocabularySpelling.normalizedKey(it).ifEmpty { it.lowercase() } }
-            return base + fieldHints.filter { seen.add(VocabularySpelling.normalizedKey(it).ifEmpty { it.lowercase() }) }
+            val extra = ArrayList<String>(fieldHints.size + personalHints.size)
+            for (term in fieldHints) {
+                if (seen.add(VocabularySpelling.normalizedKey(term).ifEmpty { term.lowercase() })) extra += term
+            }
+            for (term in personalHints) {
+                if (seen.add(VocabularySpelling.normalizedKey(term).ifEmpty { term.lowercase() })) extra += term
+            }
+            return (base + extra).take(MAX_RECOGNITION_HINTS)
         }
     /** These options with the terms Words in the field read; a translated dictation hints none of them. */
     fun withFieldHints(terms: List<String>) = if (translate) this else copy(fieldHints = terms)
+    /** These options with personal domain terms from the keyboard's local history; never applied when translating. */
+    fun withPersonalHints(terms: List<String>) = if (translate || terms.isEmpty()) this else copy(personalHints = terms)
+
+    companion object {
+        const val MAX_RECOGNITION_HINTS = 108
+    }
 }
 
 /** Short replacement outputs (names and technical terms) eligible as recognizer context hints. */
