@@ -59,6 +59,7 @@ import ly.anoma.hex.speech.COHERE_MISSING_NOTE
 import ly.anoma.hex.speech.LOW_MEMORY_NOTE
 import ly.anoma.hex.speech.MIC_MUTED_NOTE
 import ly.anoma.hex.speech.LocalSpeech
+import ly.anoma.hex.speech.AppDomain
 import ly.anoma.hex.speech.DictationFixStore
 import ly.anoma.hex.speech.DictationLanguage
 import ly.anoma.hex.speech.DictationPlace
@@ -817,7 +818,16 @@ class HexKeyboard : InputMethodService() {
         var options = preferences.options(nextEnglish)
         val editor = currentInputEditorInfo ?: return options
         val kind = FieldTyping.of(editor.inputType, editor.imeOptions)
-        if (!FieldWords.allowed(kind.secure, kind.words, kind.keyEvents, kind.learns)) return options
+        val domain = AppDomain.of(editor.packageName)
+        val searchAction = (editor.imeOptions and EditorInfo.IME_MASK_ACTION) == EditorInfo.IME_ACTION_SEARCH
+        if (kind.exact || searchAction || domain == AppDomain.Search) {
+            options = options.copy(endWithPeriod = false)
+        }
+        if (!kind.secure && !feedback.incognito) {
+            options = options.copy(appDomain = domain)
+        }
+        if (!FieldWords.allowed(kind.secure, kind.words, kind.keyEvents, kind.learns,
+                exact = kind.exact, incognito = feedback.incognito)) return options
         if (preferences.fieldWords) {
             val ic = currentInputConnection
             if (ic != null) {
@@ -835,20 +845,26 @@ class HexKeyboard : InputMethodService() {
         }
         if (!options.translate && options.spoken == DictationLanguage.Spanish &&
             !feedback.incognito && feedback.learnPhrases) {
-            val personal = PersonalLanguageStore.getIfLoaded()
-            if (personal != null) {
-                val learned = personal.learnedWords("es", limit = PersonalDictationHints.SOURCE_LIMIT)
-                if (learned.isNotEmpty()) {
-                    val esModel = runCatching { TypingModel.sharedAsset(assets, "es") }.getOrNull()
-                    if (esModel != null) {
-                        val terms = PersonalDictationHints.extract(
-                            learnedWords = learned,
-                            isSpanishWord = { esModel.index(it) >= 0 || esModel.known(it) },
-                            isBlocked = { UserBlockedWords.isBlocked("es", it) },
-                            existing = options.recognitionHints,
-                        )
-                        options = options.withPersonalHints(terms)
-                    }
+            val esModel = TypingModel.cachedAsset("es")
+            if (esModel != null) {
+                val personal = PersonalLanguageStore.getIfLoaded()
+                val sources = ArrayList<String>()
+                if (personal != null) {
+                    sources += personal.sessionWords("es", 12)
+                    sources += personal.learnedWords("es", limit = PersonalDictationHints.SOURCE_LIMIT)
+                    sources += personal.learnedWords("en", limit = 60)
+                }
+                if (preferences.learnFixes) {
+                    sources += fixes.eligibleHints(12)
+                }
+                if (sources.isNotEmpty()) {
+                    val terms = PersonalDictationHints.extract(
+                        learnedWords = sources,
+                        isSpanishWord = { esModel.index(it) >= 0 && esModel.spellings?.of(it) == null },
+                        isBlocked = { UserBlockedWords.isBlocked("es", it) || UserBlockedWords.isBlocked("en", it) },
+                        existing = options.recognitionHints,
+                    )
+                    options = options.withPersonalHints(terms)
                 }
             }
         }
@@ -1039,9 +1055,9 @@ class HexKeyboard : InputMethodService() {
     }
     private fun insertKept(waiting: Kept) {
         if (kept !== waiting) return
-        dropKept()
-        if (currentInputConnection != null && DictationField.offersKept(waiting.app, currentInputEditorInfo?.packageName, engine.secure))
-            insertSpoken(waiting.text, waiting.heard, waiting.options)
+        if (currentInputConnection != null && DictationField.offersKept(waiting.app, currentInputEditorInfo?.packageName, engine.secure)) {
+            if (insertSpoken(waiting.text, waiting.heard, waiting.options)) dropKept()
+        }
     }
     private fun dropKept() {
         val had = kept != null

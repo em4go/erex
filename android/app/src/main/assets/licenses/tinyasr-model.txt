@@ -17,7 +17,15 @@ Erex's build (android/app/build.gradle.kts) applies build-time modifications to 
 - Patches src/text.rs to skip only literal "<eou>" tokens instead of hardcoded token ID 12 (ASCII '"' in en-es-it-pt.tzf).
 - Patches src/lib.rs and src/file.rs to keep a 2-entry LRU context-graph cache per loaded model so repeated dictations and English-rescue passes reuse built BPE graphs without evicting each other, and to clear cached ctx_phrases on empty updates.
 - Patches src/ffi.rs and include/tinyasr.h to expose tinyasr_file_set_context_phrases and tinyasr_file_last_nbest (carrying score, mean-encoder ILM score, and candidate text).
-- Patches src/file.rs so streamed dictation guards mid-stream EOU flushes to >= 6 s active speech with p > 0.80 (never forcing a synthetic trailing period unless >= 3 s of silence elapsed) with an 18 s piece cap, exports top-K piece candidates with ILME scores for on-device bilingual LM + MBR rescoring, rescues blanked English / code-switched voiced spans without touching pure Spanish outputs, and closes EOF with a full stop without a second EOU pass.
+- Patches src/file.rs so streamed dictation guards mid-stream EOU flushes to >= 6 s active speech with p > 0.80 (never forcing a synthetic trailing period unless >= 3 s of silence elapsed) with an 18 s piece cap, exports top-K piece candidates with ILME scores for on-device bilingual LM + MBR rescoring, rescues blanked English / code-switched voiced spans without touching pure Spanish outputs, clears the scratch pool on drop, and closes EOF with a full stop without a second EOU pass.
+- Round 4 native patches (2026-12-31):
+  - src/pool.rs & src/lib.rs: 20 MiB arena cap covering Stack 0 attention matrices and persistent pool across streaming pushes.
+  - src/par.rs: polls spin timer every 128 spins and skips elapsed checks when no workers sleep.
+  - src/fbank.rs: hoists mel_scale out of the 80-bin filterbank loop.
+  - src/vad.rs: zero-allocation stack buffers via gemm_into and im2col_into.
+  - src/kernels.rs: spill-free RP=4 streaming INT4 mmla_acc with ng==1 specialization.
+  - src/model.rs: single ContextGraph step per expansion, reused hrows/ep buffers into score_nbest_ilm_mean, and stateless ctx clamped to length 2.
+  - src/context.rs: word-boundary revocation (Node.end + boundary flags) and first-byte bucketed BpeEncoder.
 
 2. TinyASR speech model (downloaded on demand, not bundled in the APK)
 Source: https://huggingface.co/TelegramMessenger/TinyASR

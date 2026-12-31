@@ -27,12 +27,20 @@ internal object FieldWords {
         "hola", "buenas", "buenos", "gracias", "saludos", "nota", "aviso", "hoy", "ayer", "mañana",
         "para", "pero", "como", "esta", "este", "esto", "todo", "aquí", "ahora", "vale", "claro", "bueno",
         "sr", "sra", "srta", "dr", "dra", "av", "ud", "uds", "pd", "rrhh", "eeuu",
+        "no", "si", "sí", "ya", "va", "ja", "ay", "xd", "wtf", "es", "el", "la", "un", "en", "de", "al", "lo", "se",
+        "te", "me", "mi", "tu", "su", "mí", "tú", "él",
     )
 
     /** Whether a field may be read: a word field (never a password, PIN, email or number field), whose text Hex can
      * read (not a terminal's), and that hasn't asked not to be learned from (an incognito tab). */
-    fun allowed(secure: Boolean, words: Boolean, keyEvents: Boolean, learns: Boolean) =
-        !secure && words && !keyEvents && learns
+    fun allowed(
+        secure: Boolean,
+        words: Boolean,
+        keyEvents: Boolean,
+        learns: Boolean,
+        exact: Boolean = false,
+        incognito: Boolean = false,
+    ) = !secure && words && !keyEvents && learns && !exact && !incognito
 
     /** The field's text as one string: what is before the cursor, the selection and what is after it. A side read to
      * its limit can start or end in the middle of a word, which is dropped rather than hinted as a fragment. */

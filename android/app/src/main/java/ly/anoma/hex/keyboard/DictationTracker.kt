@@ -21,12 +21,13 @@ internal class DictationTracker(
     }
 
     private class Tracked(val heard: String?, val inserted: String, val anchorBefore: String, val anchorAfter: String,
-                          val insertedAt: Long, val learn: Boolean) {
+                          val insertedAt: Long, val learn: Boolean, val insertedAtFieldEnd: Boolean = anchorAfter.isEmpty()) {
         var latest = inserted
         var located = false
         var emptiedAt: Long? = null
         var cleared = false
         var byPerson = false
+        var lastRemovedChars = 0
         var undone = false
     }
 
@@ -57,7 +58,8 @@ internal class DictationTracker(
             DictationEdits.redictation(pending.first.heard, pending.first.inserted, inserted)
                 ?.let { emit(it, pending.first.learn) }
         }
-        tracked = Tracked(heard, inserted, before.orEmpty().takeLast(anchorLength), after.orEmpty().take(anchorLength), at, learn)
+        tracked = Tracked(heard, inserted, before.orEmpty().takeLast(anchorLength), after.orEmpty().take(anchorLength),
+            at, learn, insertedAtFieldEnd = after.isNullOrEmpty())
     }
 
     /** Forget everything being followed without reporting: incognito turned on mid-window stops the
@@ -126,8 +128,14 @@ internal class DictationTracker(
 
     /** Hex's own Delete took text (the key, its held repeat, a delete slide or a swipe): the person removed
      * it, so a field that then empties was deleted by them and the next dictation is a redictation. */
-    fun keyboardRemoved() {
-        tracked?.byPerson = true
+    fun keyboardRemoved(chars: Int = Int.MAX_VALUE) {
+        val current = tracked ?: return
+        current.byPerson = true
+        current.lastRemovedChars = if (chars == Int.MAX_VALUE || current.lastRemovedChars == Int.MAX_VALUE) {
+            Int.MAX_VALUE
+        } else {
+            current.lastRemovedChars + chars.coerceAtLeast(0)
+        }
     }
 
     /** The person sent the field (Enter, Send, Go, Done, Next): the dictation is judged from the last text it
@@ -166,9 +174,11 @@ internal class DictationTracker(
             if (!current.located) return true
             current.emptiedAt = current.emptiedAt ?: now()
             // Hex's own Delete or Undo emptied it, so the person removed it and a redictation may follow. An app
-            // that clears the whole field (its own send button) is no deletion by them: the last text it showed is
-            // still judged when this settles, and no later dictation is compared against it.
-            current.cleared = !current.undone && !current.byPerson
+            // that clears the whole field (its own send button) is no deletion by them — even if the user pressed
+            // Backspace once earlier in the sentence — so require removed chars to plausibly cover the span.
+            val userEmptied = current.undone ||
+                (current.byPerson && (current.lastRemovedChars >= current.latest.length || current.latest.length <= 4))
+            current.cleared = !userEmptied
             if (!current.cleared) current.latest = ""
             return true
         }
@@ -200,7 +210,14 @@ internal class DictationTracker(
             }
         }
         if (bestStart < 0 || bestEnd - bestStart > current.inserted.length * 4 + 200) return !current.located
-        val span = text.substring(bestStart, bestEnd)
+        var span = text.substring(bestStart, bestEnd)
+        // When inserted at the end of the field (empty after-anchor), subsequent typing appends after the
+        // dictation without any delimiter; keep only the dictation prefix so new sentences aren't learned as fixes.
+        if (current.insertedAtFieldEnd && current.anchorAfter.isEmpty() && current.located &&
+            span.length > current.latest.length && span.startsWith(current.latest) &&
+            span[current.latest.length].isWhitespace()) {
+            span = current.latest
+        }
         val hasWords = DictationText.words(span).isNotEmpty()
         if (hasWords) {
             // Text that appeared after the window is not this dictation coming back.
@@ -210,6 +227,7 @@ internal class DictationTracker(
             current.emptiedAt = null
             current.cleared = false
             current.byPerson = false
+            current.lastRemovedChars = 0
             current.undone = false
         } else if (current.located) {
             current.latest = span

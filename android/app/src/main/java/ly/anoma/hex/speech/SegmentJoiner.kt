@@ -200,7 +200,7 @@ internal object SegmentJoiner {
             "whatsapp google apple microsoft amazon openai github gitlab iphone android windows linux macos ipad " +
             "docker kubernetes typescript javascript python kotlin rust swift figma slack discord notion chatgpt " +
             "claude gemini youtube instagram telegram tiktok spotify netflix chrome gmail outlook vercel cloudflare " +
-            "firebase supabase react gradle xcode ios " +
+            "firebase supabase react gradle xcode ios hex " +
             "juan juana maria carlos ana luis luisa laura pablo marta diego javier carmen pedro sofia " +
             "miguel lucia andres raul fernando cristina elena alberto beatriz alvaro sergio patricia roberto " +
             "isabel francisco antonio manuel jose")

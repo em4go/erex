@@ -12,7 +12,7 @@ set(GGML_LLAMAFILE OFF CACHE BOOL "")
 set(GGML_CPU_ARM_ARCH armv8-a CACHE STRING "")
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # Interactive decoding needs optimized kernels even in the debuggable APK.
-add_compile_options($<$<CONFIG:Debug>:-O2>)
+add_compile_options($<$<CONFIG:Debug>:-O2> $<$<CONFIG:Release,RelWithDebInfo>:-O3>)
 # Only the JNI entry points (JNIEXPORT) are exported; unused code, such as ggml's backend loader, is dropped.
 set(CMAKE_C_VISIBILITY_PRESET hidden)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
@@ -207,7 +207,7 @@ add_custom_command(TARGET hexenglish_v82 POST_BUILD VERBATIM
 # Offline Spanish neural next-word LSTM (Labs): pure C++ reader with zero ML runtime dependencies.
 add_library(hexnwp SHARED hexnwp.cpp nwp_model.cpp)
 target_compile_features(hexnwp PRIVATE cxx_std_17)
-target_compile_options(hexnwp PRIVATE -O3)
+target_compile_options(hexnwp PRIVATE -O3 -funroll-loops)
 target_link_libraries(hexnwp PRIVATE android log)
 target_link_options(hexnwp PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
 add_custom_command(TARGET hexnwp POST_BUILD VERBATIM

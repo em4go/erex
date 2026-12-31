@@ -2,6 +2,7 @@ package ly.anoma.hex.speech
 
 import android.content.Context
 import java.util.Locale
+import kotlin.math.pow
 
 /** A learned dictation fix: words the speech model keeps getting wrong, what the person meant, how often they
  * fixed it that way, and how often they kept it or fixed it back. iPhone Hex's TypingJournalDictationFix. */
@@ -15,6 +16,9 @@ internal data class DictationFix(val heard: String, val meant: String, val count
 internal object DictationFixes {
     const val maxRecords = 1000
     private const val minimumCount = 2
+    private const val minWinRate = 0.75
+    private const val decayHalfLifeMs = 30.0 * 86_400_000.0
+    private const val epochFloorMs = 1_000_000_000_000L
     private val joiners = setOf('-', '_', '/', '\\', '@', '#', '&', '+', '=', '~', '*', '.')
 
     fun id(heard: String, meant: String) = DictationText.phraseKey(heard) + " → " + DictationText.phraseKey(meant)
@@ -57,8 +61,9 @@ internal object DictationFixes {
         return out
     }
 
-    /** Fixes seen at least twice, never contradicted, and the only meaning for those heard words. */
-    fun learned(records: List<DictationFix>): List<DictationFix> {
+    /** Fixes with at least two decayed wins, >= 75% win rate over contradictions, non-ambiguous heard key,
+     * and the only meaning for those heard words. Time decay applies only to real epoch timestamps (>= 2001). */
+    fun learned(records: List<DictationFix>, nowMs: Long = System.currentTimeMillis()): List<DictationFix> {
         class Group(val heard: String, var meant: String, var count: Int = 0, var contradictions: Int = 0,
                     var lastAt: Long = 0)
         val groups = LinkedHashMap<String, Group>()
@@ -77,9 +82,33 @@ internal object DictationFixes {
         val meanings = HashMap<String, Int>()
         for (group in groups.values) meanings[group.heard] = (meanings[group.heard] ?: 0) + 1
         return groups.values.mapNotNull { group ->
-            if (group.count < minimumCount || group.contradictions != 0 || meanings[group.heard] != 1) null
-            else DictationFix(group.heard, group.meant, group.count, 0, group.lastAt)
+            if (group.heard in VocabularySpelling.AMBIGUOUS_ACCENTS) return@mapNotNull null
+            if (meanings[group.heard] != 1) return@mapNotNull null
+            val total = group.count + group.contradictions
+            if (total <= 0) return@mapNotNull null
+            val winRate = group.count.toDouble() / total.toDouble()
+            if (winRate < minWinRate) return@mapNotNull null
+            val decayedWins = if (group.lastAt >= epochFloorMs && nowMs > group.lastAt) {
+                group.count.toDouble() * 0.5.pow((nowMs - group.lastAt).toDouble() / decayHalfLifeMs)
+            } else group.count.toDouble()
+            if (decayedWins < minimumCount.toDouble()) return@mapNotNull null
+            DictationFix(group.heard, group.meant, group.count, group.contradictions, group.lastAt)
         }
+    }
+
+    /** Meant spellings from non-disabled records that pass the win-rate threshold (even with a single sighting),
+     * safe to pass as gentle recognizer context hints without forcing global text replacement. */
+    fun eligibleHints(records: List<DictationFix>, disabled: Set<String> = emptySet(), limit: Int = 12): List<String> {
+        if (records.isEmpty() || limit <= 0) return emptyList()
+        return records.asSequence()
+            .filter { it.id !in disabled && it.count >= 1 }
+            .filter { it.count.toDouble() / (it.count + it.contradictions).coerceAtLeast(1) >= minWinRate }
+            .sortedWith(compareByDescending<DictationFix> { it.count }.thenByDescending { it.lastAt })
+            .map { it.meant.trim() }
+            .filter { it.length >= 2 }
+            .distinctBy { DictationText.phraseKey(it) }
+            .take(limit)
+            .toList()
     }
 
     /** The fixes Hex applies, with the ones switched off in Settings left out. */
@@ -237,9 +266,23 @@ internal object DictationFixes {
 /** The fixes on this phone: one SharedPreferences string, plus the ids turned off in Settings. */
 internal class DictationFixStore(context: Context) {
     private val prefs = context.getSharedPreferences("speech", Context.MODE_PRIVATE)
-    private val records get() = DictationFixes.decode(prefs.getString(FIXES, null).orEmpty())
+    @Volatile private var cachedRaw: String? = null
+    @Volatile private var cachedRecords: List<DictationFix> = emptyList()
+
+    private val records: List<DictationFix>
+        get() {
+            val raw = prefs.getString(FIXES, null)
+            if (raw === cachedRaw) return cachedRecords
+            val parsed = if (raw.isNullOrEmpty()) emptyList() else DictationFixes.decode(raw)
+            cachedRaw = raw
+            cachedRecords = parsed
+            return parsed
+        }
 
     fun learned() = DictationFixes.learned(records)
+
+    /** Gentle context hints from non-disabled fixes passing the win-rate threshold. */
+    fun eligibleHints(limit: Int = 12) = DictationFixes.eligibleHints(records, disabled(), limit)
 
     /** Whether this phone keeps any fix at all, learned or still below the threshold. */
     fun hasRecords() = records.isNotEmpty()
@@ -252,7 +295,10 @@ internal class DictationFixStore(context: Context) {
 
     fun record(edit: DictationEdit) {
         val merged = DictationFixes.merge(records, edit, System.currentTimeMillis(), disabled())
-        prefs.edit().putString(FIXES, DictationFixes.encode(merged)).apply()
+        val encoded = DictationFixes.encode(merged)
+        cachedRaw = encoded
+        cachedRecords = merged
+        prefs.edit().putString(FIXES, encoded).apply()
     }
 
     fun disable(id: String, off: Boolean) {
@@ -264,7 +310,11 @@ internal class DictationFixStore(context: Context) {
         editor.apply()
     }
 
-    fun clear() { prefs.edit().remove(FIXES).remove(DISABLED).apply() }
+    fun clear() {
+        cachedRaw = null
+        cachedRecords = emptyList()
+        prefs.edit().remove(FIXES).remove(DISABLED).apply()
+    }
 
     private companion object {
         const val FIXES = "dictationFixes"

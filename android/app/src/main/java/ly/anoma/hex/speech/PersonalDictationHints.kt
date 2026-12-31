@@ -24,21 +24,26 @@ internal object PersonalDictationHints {
         for (raw in learnedWords) {
             if (out.size >= limit) break
             val word = raw.trim()
-            if (word.length !in 3..32) continue
-            if (word.any { it.isWhitespace() } || '@' in word || "://" in word || '/' in word) continue
-            if (!word.all { it.isLetterOrDigit() || it == '-' || it == '\'' || it == '\u2019' || it == '.' }) continue
+            if (word.length !in 2..32) continue
+            if ('@' in word || "://" in word || '/' in word) continue
+            val parts = word.split(Regex("\\s+"))
+            if (parts.size > 2) continue
+            if (!word.all { it.isLetterOrDigit() || it == ' ' || it == '-' || it == '\'' || it == '\u2019' || it == '.' }) continue
             val letters = word.filter(Char::isLetter)
-            if (letters.length < 2) continue
+            val isShortAcronym = word.length == 2 && word.all(Char::isUpperCase) && word in SHORT_TECH_ACRONYMS
+            if (!isShortAcronym && (word.length < 3 || letters.length < 2)) continue
             if (isBlocked(word)) continue
             val lower = word.lowercase(Locale.ROOT)
             val hasInnerCapital = letters.drop(1).any(Char::isUpperCase)
-            if (!hasInnerCapital && isSpanishWord(lower)) continue
+            if (parts.size == 1 && !hasInnerCapital && !isShortAcronym && isSpanishWord(lower)) continue
             val key = keyOf(word)
             if (key.isEmpty() || !seen.add(key)) continue
             out += word
         }
         return out
     }
+
+    private val SHORT_TECH_ACRONYMS = setOf("PR", "AI", "UI", "UX", "CI", "DB", "JS", "TS", "ML", "OS", "IA")
 
     private fun keyOf(word: String): String =
         VocabularySpelling.normalizedKey(word).ifEmpty { word.lowercase(Locale.ROOT) }

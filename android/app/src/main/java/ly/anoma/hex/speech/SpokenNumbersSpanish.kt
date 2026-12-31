@@ -17,7 +17,7 @@ import java.util.Locale
  *   term (custom vocabulary, learned fixes' heard words) stays exactly as said. */
 internal object SpokenNumbersSpanish {
     private val units = mapOf(
-        "cero" to 0, "uno" to 1, "una" to 1, "dos" to 2, "tres" to 3, "cuatro" to 4, "cinco" to 5,
+        "cero" to 0, "un" to 1, "uno" to 1, "una" to 1, "dos" to 2, "tres" to 3, "cuatro" to 4, "cinco" to 5,
         "seis" to 6, "siete" to 7, "ocho" to 8, "nueve" to 9,
     )
     private val teens = mapOf(
@@ -50,7 +50,10 @@ internal object SpokenNumbersSpanish {
         "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
         "septiembre", "setiembre", "octubre", "noviembre", "diciembre",
     )
-    private val currencies = mapOf("euros" to "€", "euro" to "€", "dolares" to "$", "dolar" to "$")
+    private val currencies = mapOf(
+        "euros" to "€", "euro" to "€", "dolares" to "$", "dolar" to "$",
+        "pesos" to "$", "peso" to "$", "libras" to "£", "libra" to "£",
+    )
 
     private val marks = Regex("\\p{Mn}+")
     private val wordTokens = Regex("[\\p{L}\\p{N}]+")
@@ -163,12 +166,12 @@ internal object SpokenNumbersSpanish {
         return parseUnder100(tokens, i, text)
     }
 
-    private fun parseNumber(tokens: List<Tok>, i: Int, joinedText: String?): Pair<Int, Int>? {
+    private fun parseNumber(tokens: List<Tok>, i: Int, joinedText: String?): Pair<Long, Int>? {
         val tok = tokens.getOrNull(i) ?: return null
         if (tok.word == "mil") {
             val rest = parseUnder1000(tokens, i + 1, joinedText)
-            return if (rest != null && joinOk(joinedText, tokens, i + 1)) (1000 + rest.first) to rest.second
-            else 1000 to i + 1
+            return if (rest != null && joinOk(joinedText, tokens, i + 1)) (1000L + rest.first) to rest.second
+            else 1000L to i + 1
         }
         val base = parseUnder1000(tokens, i, joinedText) ?: return null
         val (value, next) = base
@@ -176,14 +179,46 @@ internal object SpokenNumbersSpanish {
         if (scale != null && joinOk(joinedText, tokens, next)) {
             if (scale.word == "mil") {
                 val rest = parseUnder1000(tokens, next + 1, joinedText)
-                return if (rest != null && joinOk(joinedText, tokens, next + 1))
-                    (value * 1000 + rest.first) to rest.second
-                else (value * 1000) to next + 1
+                val afterMil = if (rest != null && joinOk(joinedText, tokens, next + 1))
+                    (value.toLong() * 1000L + rest.first) to rest.second
+                else (value.toLong() * 1000L) to next + 1
+                val millon = tokens.getOrNull(afterMil.second)
+                if (millon != null && (millon.word == "millon" || millon.word == "millones") &&
+                    joinOk(joinedText, tokens, afterMil.second)) {
+                    val tail = parseNumberUnderBillion(tokens, afterMil.second + 1, joinedText)
+                    return if (tail != null && joinOk(joinedText, tokens, afterMil.second + 1))
+                        (afterMil.first * 1_000_000L + tail.first) to tail.second
+                    else (afterMil.first * 1_000_000L) to afterMil.second + 1
+                }
+                return afterMil
             }
-            if (scale.word == "millon" || scale.word == "millones")
-                return (value * 1_000_000) to next + 1
+            if (scale.word == "millon" || scale.word == "millones") {
+                val tail = parseNumberUnderBillion(tokens, next + 1, joinedText)
+                return if (tail != null && joinOk(joinedText, tokens, next + 1))
+                    (value.toLong() * 1_000_000L + tail.first) to tail.second
+                else (value.toLong() * 1_000_000L) to next + 1
+            }
         }
-        return base
+        return value.toLong() to next
+    }
+
+    private fun parseNumberUnderBillion(tokens: List<Tok>, i: Int, joinedText: String?): Pair<Long, Int>? {
+        val tok = tokens.getOrNull(i) ?: return null
+        if (tok.word == "mil") {
+            val rest = parseUnder1000(tokens, i + 1, joinedText)
+            return if (rest != null && joinOk(joinedText, tokens, i + 1)) (1000L + rest.first) to rest.second
+            else 1000L to i + 1
+        }
+        val base = parseUnder1000(tokens, i, joinedText) ?: return null
+        val (value, next) = base
+        val scale = tokens.getOrNull(next)
+        if (scale != null && scale.word == "mil" && joinOk(joinedText, tokens, next)) {
+            val rest = parseUnder1000(tokens, next + 1, joinedText)
+            return if (rest != null && joinOk(joinedText, tokens, next + 1))
+                (value.toLong() * 1000L + rest.first) to rest.second
+            else (value.toLong() * 1000L) to next + 1
+        }
+        return value.toLong() to next
     }
 
     private fun joinOk(text: String?, tokens: List<Tok>, i: Int): Boolean =
@@ -197,7 +232,7 @@ internal object SpokenNumbersSpanish {
         val prevWord = tokens.getOrNull(i - 1)?.word
         val hourParsed = parseUnder100(tokens, i, text)
         val hourMatch = hourParsed != null && !nameLike(text, tokens, i, hourParsed.second) && (
-            ((prevWord == "las" || prevWord == "los") && hourParsed.first in 1..12) ||
+            ((prevWord == "las" || prevWord == "los") && hourParsed.first in 0..23) ||
                 (prevWord == "la" && hourParsed.first == 1)
             )
         if (hourMatch) {
@@ -205,15 +240,17 @@ internal object SpokenNumbersSpanish {
             val next = tokens.getOrNull(hourParsed.second)
             val after = tokens.getOrNull(hourParsed.second + 1)
             if (next != null && joinOk(text, tokens, hourParsed.second)) {
+                if (next.word == "en" && after?.word == "punto" && joinOk(text, tokens, hourParsed.second + 1))
+                    return (hourParsed.second + 2) to "$hour:00"
                 if (next.word == "y" && after?.word == "media" && joinOk(text, tokens, hourParsed.second + 1))
                     return (hourParsed.second + 2) to "$hour:30"
                 if (next.word == "y" && after?.word == "cuarto" && joinOk(text, tokens, hourParsed.second + 1))
                     return (hourParsed.second + 2) to "$hour:15"
-                if (next.word == "menos" && after?.word == "cuarto" && joinOk(text, tokens, hourParsed.second + 1)) {
+                if (hour in 1..12 && next.word == "menos" && after?.word == "cuarto" && joinOk(text, tokens, hourParsed.second + 1)) {
                     val h = if (hour == 1) 12 else hour - 1
                     return (hourParsed.second + 2) to "$h:45"
                 }
-                if (next.word == "menos") {
+                if (hour in 1..12 && next.word == "menos") {
                     parseUnder100(tokens, hourParsed.second + 1, text)?.let { (mins, nextIdx) ->
                         if (mins in setOf(5, 10, 20, 25) && joinOk(text, tokens, hourParsed.second + 1)) {
                             val h = if (hour == 1) 12 else hour - 1
@@ -286,32 +323,31 @@ internal object SpokenNumbersSpanish {
                 }
                 break
             }
-            if (dec.isNotEmpty()) return j to "${formatEs(value)},$dec"
+            if (dec.isNotEmpty()) {
+                val formatted = "${formatEs(value)},$dec"
+                val suffix = matchPercentOrCurrency(text, tokens, j, formatted)
+                return suffix ?: (j to formatted)
+            }
+        }
+        // Version numbers: "versión dos punto uno", "v uno punto dos", "cero punto seis punto siete".
+        if (coma?.word == "punto" && joinOk(text, tokens, next)) {
+            val prev = tokens.getOrNull(i - 1)?.word
+            val hasVersionCue = prev == "version" || prev == "v" || prev == "ve" || prev == "uve"
+            val parts = mutableListOf(value.toString())
+            var j = next
+            while (j < tokens.size && tokens[j].word == "punto" && joinOk(text, tokens, j)) {
+                val rhs = parseUnder100(tokens, j + 1, text) ?: break
+                if (!joinOk(text, tokens, j + 1)) break
+                parts += rhs.first.toString()
+                j = rhs.second
+            }
+            if (parts.size >= 3 || (hasVersionCue && parts.size >= 2)) {
+                return j to parts.joinToString(".")
+            }
         }
         // Money and percent ride on the same cardinal.
-        val after = tokens.getOrNull(next)
-        if (after != null && joinOk(text, tokens, next)) {
-            val currency = currencies[after.word]
-            if (currency != null) {
-                var end = next + 1
-                var dec: String? = null
-                val con = tokens.getOrNull(end)
-                if (con?.word == "con" && joinOk(text, tokens, end)) {
-                    val cents = parseUnder100(tokens, end + 1, text)
-                    if (cents != null && joinOk(text, tokens, end + 1)) {
-                        dec = cents.first.toString().padStart(2, '0')
-                        end = cents.second
-                        if (tokens.getOrNull(end)?.word == "centimos" && joinOk(text, tokens, end)) end++
-                    }
-                }
-                val amount = if (dec != null) "${formatEs(value)},$dec" else formatEs(value)
-                // Spanish money writes the symbol after the amount for euros; dollars keep it before.
-                return if (currency == "€") end to "$amount €" else end to "$currency$amount"
-            }
-            if (after.word == "por" && tokens.getOrNull(next + 1)?.word == "ciento" &&
-                joinOk(text, tokens, next + 1))
-                return (next + 2) to "${formatEs(value)}%"
-        }
+        val pc = matchPercentOrCurrency(text, tokens, next, formatEs(value))
+        if (pc != null) return pc
         // "dos puntos" is the spoken colon command (the time form "las tres dos puntos treinta" is handled
         // above), never the number two before "puntos" — unless "puntos" is followed by a word that keeps
         // it a plural noun ("tengo dos puntos en el examen").
@@ -326,27 +362,59 @@ internal object SpokenNumbersSpanish {
         return next to formatEs(value)
     }
 
-    /** Common Spanish function/adverb words ending in 's' that are not plural nouns ("dos más", "los dos nos fuimos"). */
+    /** Common Spanish function/adverb/verb words ending in 's' that are not plural nouns ("dos más", "los dos vamos"). */
     private val nonPluralFollowers = setOf(
         "mas", "menos", "ademas", "despues", "antes", "nos", "los", "las", "sus", "mis", "tus",
         "pues", "es", "gris", "atras", "detras", "jamas", "quizas", "apenas", "mientras", "entonces",
+        "vamos", "vienes", "tienes", "puedes", "eres", "somos", "estas", "estamos",
+        "fuimos", "ibamos", "quieres", "sabes", "dices", "haces", "ves", "das", "vas",
     )
+
+    private fun matchPercentOrCurrency(text: String, tokens: List<Tok>, next: Int, formatted: String): Pair<Int, String>? {
+        val after = tokens.getOrNull(next) ?: return null
+        if (!joinOk(text, tokens, next)) return null
+        val currency = currencies[after.word]
+        if (currency != null) {
+            var end = next + 1
+            var dec: String? = null
+            val con = tokens.getOrNull(end)
+            if (con != null && (con.word == "con" || con.word == "y") && joinOk(text, tokens, end)) {
+                val cents = parseUnder100(tokens, end + 1, text)
+                if (cents != null && joinOk(text, tokens, end + 1) && ',' !in formatted) {
+                    dec = cents.first.toString().padStart(2, '0')
+                    end = cents.second
+                    val centWord = tokens.getOrNull(end)?.word
+                    if ((centWord == "centimos" || centWord == "centimo" || centWord == "centavos" || centWord == "centavo") &&
+                        joinOk(text, tokens, end)) end++
+                }
+            }
+            val amount = if (dec != null) "$formatted,$dec" else formatted
+            // Spanish money writes the symbol after the amount for euros; dollars/pounds keep it before.
+            return if (currency == "€") end to "$amount €" else end to "$currency$amount"
+        }
+        if (after.word == "por" && tokens.getOrNull(next + 1)?.word == "ciento" &&
+            joinOk(text, tokens, next + 1))
+            return (next + 2) to "$formatted%"
+        if (after.word == "porciento")
+            return (next + 1) to "$formatted%"
+        return null
+    }
 
     /** Whether a parsed cardinal may go to digits: protected terms and names never, `uno` never alone,
      * ten-plus always, small numbers only before a plural-looking word. */
-    private fun converts(text: String, tokens: List<Tok>, from: Int, parsed: Pair<Int, Int>,
+    private fun converts(text: String, tokens: List<Tok>, from: Int, parsed: Pair<Long, Int>,
                          protectedWords: Set<String>): Boolean {
         val (value, next) = parsed
         if ((from until next).any { tokens[it].word in protectedWords }) return false
-        if (value == 1) return false
-        if (value >= 10) return true
+        if (value == 1L) return false
+        if (value >= 10L) return true
         val following = tokens.getOrNull(next) ?: return false
         return !following.digitsOnly && following.word.length > 2 &&
             following.word.endsWith("s") && following.word !in nonPluralFollowers
     }
 
-    private fun formatEs(value: Int): String {
-        if (value < 10_000) return value.toString()
+    private fun formatEs(value: Long): String {
+        if (value < 10_000L) return value.toString()
         val digits = value.toString().reversed()
         return digits.chunked(3).joinToString(".").reversed()
     }

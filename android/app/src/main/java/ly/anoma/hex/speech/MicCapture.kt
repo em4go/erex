@@ -406,7 +406,14 @@ internal class MicCapture(
             }
         }
     }
-    private val transcriber = Executors.newSingleThreadExecutor { Thread(it, "Hex transcription") }
+    private val transcriber = Executors.newSingleThreadExecutor { runnable ->
+        object : Thread(runnable, "Hex transcription") {
+            override fun run() {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY)
+                super.run()
+            }
+        }
+    }
     /** The dictation holding the microphone. */
     private var active: Ticket? = null
     /** Dictations that stopped recording, oldest first, until their text is inserted. */
@@ -489,16 +496,17 @@ internal class MicCapture(
         // Labs › Dictation sounds: the cancel sound only when the person discards a dictation (✕, Cancel, Home's pages)
         // and something was discarded; Hex closing, the screen going off or a field going away discard silently.
         // A recording counts once its start sound played, like the stop sound; a transcribing one already sounded both.
-        val discarded = active?.takeIf { it.startSounded } ?: queue.firstOrNull()
+        val pending = queue.filter { !it.done && it.text == null }
+        val discarded = active?.takeIf { it.startSounded } ?: pending.firstOrNull()
         if (sound && discarded?.sounds == true) DictationSounds.play(SoundCue.Cancel)
-        val gone = listOfNotNull(active) + queue.toList()
+        val gone = listOfNotNull(active) + pending
         active?.cancelled = true
         active = null
-        queue.forEach { it.cancelled = true }
-        queue.clear()
+        pending.forEach { it.cancelled = true }
+        queue.removeAll(pending.toSet())
         decoding?.takeIf { it.cancelled }?.let { recognizer.abort(it.job) }
         gone.forEach(::closeStreamSoon)
-        publish(SpeechPhase.Idle)
+        if (queue.isEmpty()) publish(SpeechPhase.Idle)
     }
 
     /** Releases a ticket's native stream handle on the transcriber thread, which owns it. */
@@ -1351,7 +1359,7 @@ internal class MicCapture(
             complete(ticket, MIC_MUTED_NOTE, failed = true)
             return
         }
-        if (voiced < rate / 10 || totalCount < rate / 4) {
+        if (if (nativeStream) totalCount < rate / 16 else (voiced < rate / 10 || totalCount < rate / 4)) {
             if (nativeStream) closeStreamSoon(ticket)
             complete(ticket, "No speech heard")
             return

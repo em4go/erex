@@ -223,6 +223,7 @@
     <string name="signature">Firma</string>
     <string name="signature_detail">Añade una línea al final de cada dictado, como “Enviado desde Hex”</string>
     <string name="signature_one_line">Usar una sola línea</string>
+    <string name="signature_same_line">Ponerla en la misma línea</string>
     <string name="signature_too_long">Usa 200 caracteres o menos</string>
     <string name="letter_symbols">Símbolos en las teclas de letras</string>
     <string name="letter_symbols_detail">Mantén pulsada una letra para escribir un símbolo, como m para ?</string>

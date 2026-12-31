@@ -494,10 +494,12 @@ internal object SpeechModel {
         decodeStarts()
         val vocab = options.recognitionHints.takeIf { it.isNotEmpty() }?.toTypedArray()
         val lm = tinyAsrLm(app)
+        val nwp = if (!options.translate && options.spoken == DictationLanguage.Spanish)
+            ly.anoma.hex.typing.NeuralLmStore.getIfLoaded("es") else null
         return TinyAsr.decode(tinyAsr, pcm, count, vocab, options.spoken.code, job)
             ?.let {
                 PromptEcho.drop(
-                    joinTinyAsrPieces(it, options, lm).let(::stripTrailingTinyAsrEllipsis),
+                    joinTinyAsrPieces(it, options, lm, nwp).let(::stripTrailingTinyAsrEllipsis),
                     options.recognitionHints,
                 )
             }
@@ -524,21 +526,19 @@ internal object SpeechModel {
         return object : SpeechStream {
             private var stream = handle
             private var firstStartedAt = 0L
+            private var firstCpuMs = -1L
             private var totalDecodeMs = 0L
-            private var totalCpuMs = 0L
-            private var cpuValid = true
 
             override fun push(pcm: ShortArray, count: Int): Boolean = synchronized(SpeechModel) {
                 if (stream == 0L || abandoned == job) return false
-                val startCpu = cpuMs()
+                if (firstStartedAt == 0L) {
+                    firstCpuMs = cpuMs()
+                    firstStartedAt = System.nanoTime()
+                }
                 val startNs = System.nanoTime()
-                if (firstStartedAt == 0L) firstStartedAt = startNs
                 val ok = TinyAsr.streamPush(stream, pcm, count, job)
                 if (!ok && abandoned != job) quickFailedJob = job
-                val endNs = System.nanoTime()
-                val endCpu = cpuMs()
-                totalDecodeMs += (endNs - startNs) / 1_000_000
-                if (startCpu < 0 || endCpu < 0) cpuValid = false else totalCpuMs += endCpu - startCpu
+                totalDecodeMs += (System.nanoTime() - startNs) / 1_000_000
                 keep()
                 ok
             }
@@ -546,21 +546,25 @@ internal object SpeechModel {
             override fun finish(): Heard = synchronized(SpeechModel) {
                 try {
                     if (stream == 0L || abandoned == job) return Heard(null)
-                    val startCpu = cpuMs()
+                    if (firstStartedAt == 0L) {
+                        firstCpuMs = cpuMs()
+                        firstStartedAt = System.nanoTime()
+                    }
                     val startNs = System.nanoTime()
-                    if (firstStartedAt == 0L) firstStartedAt = startNs
                     val bytes = TinyAsr.streamFinish(stream, job)
                     val endNs = System.nanoTime()
                     val endCpu = cpuMs()
                     totalDecodeMs += (endNs - startNs) / 1_000_000
-                    if (startCpu < 0 || endCpu < 0) cpuValid = false else totalCpuMs += endCpu - startCpu
-                    spent = Spent(job, firstStartedAt, endNs, if (cpuValid) totalCpuMs else -1L,
+                    val totalCpuMs = if (firstCpuMs >= 0 && endCpu >= 0) endCpu - firstCpuMs else -1L
+                    spent = Spent(job, firstStartedAt, endNs, totalCpuMs,
                         null, loadedOnOpen, RanOn.TinyAsr, threads, choice, totalDecodeMs)
                     keep()
                     val lm = tinyAsrLm(app)
+                    val nwp = if (!options.translate && options.spoken == DictationLanguage.Spanish)
+                        ly.anoma.hex.typing.NeuralLmStore.getIfLoaded("es") else null
                     val text = bytes?.let {
                         PromptEcho.drop(
-                            joinTinyAsrPieces(it, options, lm).let(::stripTrailingTinyAsrEllipsis),
+                            joinTinyAsrPieces(it, options, lm, nwp).let(::stripTrailingTinyAsrEllipsis),
                             options.recognitionHints,
                         )
                     }

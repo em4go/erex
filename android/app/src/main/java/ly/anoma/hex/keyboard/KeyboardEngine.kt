@@ -1931,16 +1931,15 @@ internal class KeyboardEngine(
         endComposing()
         keyIn(); kept.drop()
         if (symbols && pad == null) symbolReturn.onDelete()
-        // Hex's own Delete is the person removing text, so a field that then empties was cleared by them.
-        tracker.keyboardRemoved()
         // A TYPE_NULL field's text can't be read back, and its editor takes no surrounding-text delete: a
         // delete is the key press itself, one per call, and a held key repeats the call as Gboard's does.
         if (keyEventEditor) {
+            tracker.keyboardRemoved(1)
             edited(); clearSpaces(); resetTyping(); adaptive?.forget(); showStrip(emptyList())
             target.sendKey(KeyEvent.KEYCODE_DEL)
             return
         }
-        if (deleteSwiped()) return
+        if (deleteSwiped()) { tracker.keyboardRemoved(Int.MAX_VALUE); return }
         edited()
         val b = before()
         // Right after a pick held its space, delete takes that space back and deletes nothing.
@@ -1983,7 +1982,10 @@ internal class KeyboardEngine(
             val cursorBefore = maxOf(selStart, selEnd)
             val cursorAfter = minOf(selStart, selEnd)
             adaptive?.forget(); commitToTarget(""); resetTyping()
-            if (selected.isNotEmpty()) recordTypingDeletion(selected, cursorBefore, cursorAfter)
+            if (selected.isNotEmpty()) {
+                tracker.keyboardRemoved(selected.length)
+                recordTypingDeletion(selected, cursorBefore, cursorAfter)
+            }
         } else {
             // Adaptive touch: a letter erased and retyped at the same place teaches where the first tap meant to go.
             teacher?.willDelete(b)
@@ -1995,8 +1997,15 @@ internal class KeyboardEngine(
             // selection during the delete call, and that report must find the word already shorter.
             if (track) { w!!.pop(); if (expectedCaret >= 0) recordExpectedCaret(expectedCaret - 1) }
             val deleted = if (cluster > 1) deleteBeforeTarget(cluster) else deleteBeforeTarget(1, codePoints = true)
-            if (deleted) recordTypingDeletion(removed, cursorBefore, cursorBefore - removed.length)
-            else target.sendKey(KeyEvent.KEYCODE_DEL)
+            if (deleted) {
+                tracker.keyboardRemoved(removed.length)
+                recordTypingDeletion(removed, cursorBefore, cursorBefore - removed.length)
+            } else if (removed.isNotEmpty() || secure) {
+                tracker.keyboardRemoved(1)
+                target.sendKey(KeyEvent.KEYCODE_DEL)
+            } else {
+                target.sendKey(KeyEvent.KEYCODE_DEL)
+            }
             if (!track) resetTyping()
         }
         if (w != null && w.token.isNotEmpty()) showSuggestions(w)
@@ -2093,9 +2102,9 @@ internal class KeyboardEngine(
         if (length == 0) return 0
         val removed = before.takeLast(length)
         val cursorBefore = selStart
-        tracker.keyboardRemoved()
         edited(); adaptive?.forget(); resetTyping(); clearSpaces(); showStrip(emptyList())
         return if (deleteBeforeTarget(length)) {
+            tracker.keyboardRemoved(length)
             if (removed.isNotEmpty()) {
                 recordTypingDeletion(removed, cursorBefore, cursorBefore - length)
                 if (feedback.keyboardTools) surface?.toolsChanged()
@@ -2110,9 +2119,9 @@ internal class KeyboardEngine(
         val removed = deleted.ifEmpty { if (secure) "" else target.selected().orEmpty() }
         val cursorBefore = maxOf(selStart, selEnd)
         val cursorAfter = minOf(selStart, selEnd)
-        tracker.keyboardRemoved()
         edited(); adaptive?.forget()
         commitToTarget(""); resetTyping()
+        if (removed.isNotEmpty()) tracker.keyboardRemoved(removed.length)
         if (!secure && !keyEventEditor && removed.isNotEmpty()) {
             recordTypingDeletion(removed, cursorBefore, cursorAfter)
             deletedUndo = removed

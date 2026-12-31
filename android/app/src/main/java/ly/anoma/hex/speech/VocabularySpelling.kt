@@ -353,7 +353,7 @@ internal object VocabularySpelling {
         Normalizer.normalize(normalize(text), Normalizer.Form.NFD).replace(marks, ""), Normalizer.Form.NFC)
 
     /** Short Spanish words where an accent change alone is a different everyday word, not a spelling fix. */
-    private val AMBIGUOUS_ACCENTS = setOf("esta", "este", "ese", "el", "tu", "mi", "si", "se", "mas", "de", "te",
+    internal val AMBIGUOUS_ACCENTS = setOf("esta", "este", "ese", "el", "tu", "mi", "si", "se", "mas", "de", "te",
         "me", "le", "que", "como", "cuando", "donde")
 
     private fun length(s: String) = graphemes(s).size

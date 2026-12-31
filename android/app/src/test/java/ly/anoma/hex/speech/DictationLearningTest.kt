@@ -95,14 +95,28 @@ class DictationLearningTest {
     private fun record(heard: String, meant: String, count: Int = 1, contradictions: Int = 0, at: Long = 0) =
         DictationFix(heard, meant, count, contradictions, at)
 
-    @Test fun aFixIsLearnedOnlyAfterTwoSightingsAndNoContradiction() {
+    @Test fun aFixIsLearnedOnlyAfterTwoSightingsAndWinRate() {
         assertTrue(DictationFixes.learned(listOf(record("cloud", "Claude"))).isEmpty())
         val twice = DictationFixes.learned(listOf(record("cloud", "Claude"), record("Cloud", "Claude", at = 1)))
         assertEquals(1, twice.size)
         assertEquals("Claude", twice.first().meant)
         assertEquals(2, twice.first().count)
-        assertTrue(DictationFixes.learned(listOf(record("cloud", "Claude", count = 5, contradictions = 1))).isEmpty())
+        // 2/3 (0.67) is below the 0.75 win-rate floor; 3/4 (0.75) and 5/6 (0.83) survive a stray contradiction.
+        assertTrue(DictationFixes.learned(listOf(record("cloud", "Claude", count = 2, contradictions = 1))).isEmpty())
+        assertEquals(1, DictationFixes.learned(listOf(record("cloud", "Claude", count = 3, contradictions = 1))).size)
+        assertEquals(1, DictationFixes.learned(listOf(record("cloud", "Claude", count = 5, contradictions = 1))).size)
         assertTrue(DictationFixes.learned(listOf(record("cloud", "Claude", count = 3), record("cloud", "crowd"))).isEmpty())
+        // Context-free accent swaps on ambiguous short Spanish words never become global fixes.
+        assertTrue(DictationFixes.learned(listOf(record("si", "sí", count = 5))).isEmpty())
+        // 30-day exponential decay retires stale fixes with only 2 sightings.
+        val now = 1_800_000_000_000L
+        val stale = now - 31L * 86_400_000L
+        assertTrue(DictationFixes.learned(listOf(record("cloud", "Claude", count = 2, at = stale)), nowMs = now).isEmpty())
+        assertEquals(1, DictationFixes.learned(listOf(record("cloud", "Claude", count = 5, at = stale)), nowMs = now).size)
+        // eligibleHints surfaces high-win-rate meant spellings even from 1 sighting, skipping disabled ones.
+        val single = record("hithub", "GitHub", count = 1)
+        assertEquals(listOf("GitHub"), DictationFixes.eligibleHints(listOf(single)))
+        assertTrue(DictationFixes.eligibleHints(listOf(single), setOf(single.id)).isEmpty())
     }
 
     @Test fun anUntouchedDictationContradictsAFixThatWouldHaveChangedIt() {

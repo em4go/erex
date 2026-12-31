@@ -33,7 +33,7 @@ static jlong core_bits(const cpu_set_t &set) {
     return bits;
 }
 
-static jlong usable_fast_mask(jlong fast, int threads) {
+static jlong usable_fast_mask(jlong fast, int &threads) {
     if (fast == 0 || gettid() == getpid()) return 0;
     cpu_set_t allowed;
     if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) return 0;
@@ -43,14 +43,16 @@ static jlong usable_fast_mask(jlong fast, int threads) {
     CPU_ZERO(&wanted);
     for (int core = 0; core < 64; ++core) {
         const jlong bit = static_cast<jlong>(1) << core;
-        if (fast & bit) { usable |= bit; ++cores; CPU_SET(core, &wanted); }
+        if ((fast & bit) && CPU_ISSET(core, &allowed)) { usable |= bit; ++cores; CPU_SET(core, &wanted); }
     }
-    if (cores < threads) return 0;
+    if (cores < 1) return 0;
     bool pinned = sched_setaffinity(0, sizeof(wanted), &wanted) == 0;
     cpu_set_t got;
     if (pinned) pinned = sched_getaffinity(0, sizeof(got), &got) == 0 && core_bits(got) == usable;
     sched_setaffinity(0, sizeof(allowed), &allowed);
-    return pinned ? usable : 0;
+    if (!pinned) return 0;
+    threads = std::min(threads, cores);
+    return usable;
 }
 
 static int unpinned_threads(int threads) {

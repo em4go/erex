@@ -45,6 +45,8 @@ internal object SpanishQuestionMarks {
         "disculpa", "mira", "escucha", "vale", "bueno", "pues", "entonces", "dime",
         "tío", "tio", "tía", "tia", "mamá", "mama", "papá", "papa", "cariño", "amor",
         "amigo", "amiga", "jefe", "profe", "che", "nada", "ah", "oh", "eh",
+        "gracias", "perfecto", "genial", "ok", "okay",
+        "listo", "jaja", "tranquilo", "tranquila",
     )
 
     // Phrases that can sit before the comma outside the question/exclamation.
@@ -81,6 +83,9 @@ internal object SpanishQuestionMarks {
         "preguntar", "pregunta", "pregunto", "preguntas", "mira", "miren", "ver", "ves", "ve",
         "explica", "explícame", "explicame", "cuenta", "cuéntame", "cuentame", "oye", "escucha",
         "considera", "imagina", "supon", "supón", "recuerda", "piensa", "crees", "cree", "creen",
+        "dices", "dijiste", "preguntó", "pregunté", "sabías", "sabía", "supiste",
+        "entiendes", "entiende", "viste", "recuerdas", "acuerdas", "imaginas", "conoces",
+        "averiguar", "comprobar", "confirmar", "contaste", "enseñar",
     )
 
     // Short particles/pronouns that keep an interrogative in its accented reading ("Y tú qué haces").
@@ -168,6 +173,54 @@ internal object SpanishQuestionMarks {
         val accented = accentInterrogative(clause, mark)
         val replacement = "$opening$accented$mark"
         return Rewrite(original = clause, replacement = replacement)
+    }
+
+    /** Closed-class indirect-interrogative accent pass requiring no `?`/`!` mark:
+     * "No sé que hacer" -> "No sé qué hacer", "No entiendo porque no vino" -> "No entiendo por qué no vino",
+     * "Dime donde está" -> "Dime dónde está". Guards `lo que`, affirmative `sabe/sabes`, and subjunctive `cuando`. */
+    private val INDIRECT_TRIGGERS_2 = setOf(
+        "no se", "no sabes", "no sabe", "no sabemos", "no saben",
+        "no entiendo", "no entendemos", "no recuerdo", "me pregunto",
+        "quiero saber", "necesito saber", "para saber", "sin saber", "a ver",
+    )
+    private val INDIRECT_TRIGGERS_1 = setOf("dime", "digan", "preguntale", "preguntate", "averigua")
+    private val INDIRECT_WORD = Regex("[\\p{L}]+")
+    private class IndirectToken(val start: Int, val endExclusive: Int, val text: String)
+
+    fun accentIndirect(text: String): String {
+        if (text.isEmpty()) return text
+        val toks = INDIRECT_WORD.findAll(text).map { IndirectToken(it.range.first, it.range.last + 1, it.value) }.toList()
+        if (toks.size < 2) return text
+        val out = StringBuilder(text.length + 8)
+        var copied = 0
+        for (i in 1 until toks.size) {
+            val cur = toks[i]
+            val lower = cur.text.lowercase(Locale.ROOT)
+            if (lower !in INTERROGATIVES && lower != "porque") continue
+            val prev = toks[i - 1]
+            // A comma or sentence break cancels the indirect frame.
+            val gapPrev = text.substring(prev.endExclusive, cur.start)
+            if (gapPrev.any { !it.isWhitespace() }) continue
+            val f1 = fold(prev.text)
+            val trigger = if (f1 in INDIRECT_TRIGGERS_1) {
+                true
+            } else if (i >= 2) {
+                val p2 = toks[i - 2]
+                val gap2 = text.substring(p2.endExclusive, prev.start)
+                gap2.all(Char::isWhitespace) && "${fold(p2.text)} $f1" in INDIRECT_TRIGGERS_2
+            } else false
+            if (!trigger) continue
+            val nextFold = toks.getOrNull(i + 1)?.let { fold(it.text) }
+            if (lower == "cuando" && nextFold in CUANDO_SUBJUNCTIVE_NEXT) continue
+            if (lower == "que" && f1 == "lo") continue
+            val repl = if (lower == "porque") matchCase(cur.text, "por qué")
+            else INTERROGATIVES[lower]?.let { matchCase(cur.text, it) } ?: continue
+            if (repl != cur.text) {
+                out.append(text, copied, cur.start).append(repl)
+                copied = cur.endExclusive
+            }
+        }
+        return if (copied == 0) text else out.append(text, copied, text.length).toString()
     }
 
     /** Dictation (Fase 3): every clause in a finished text that ends in `?`/`!` without its opening mark
@@ -363,6 +416,16 @@ internal object SpanishQuestionMarks {
             if (mark == '!' && wordLower == "que" && nextFold in EXCLAMATIVE_QUE_CONJUNCTION_NEXT) continue
             if (mark == '!' && wordLower == "como" && nextFold in EXCLAMATIVE_COMO_CONJUNCTION_NEXT) continue
             if (wordLower == "cuando" && nextFold in CUANDO_SUBJUNCTIVE_NEXT) continue
+            // Guard "para que" / "a que sí/no" introducing a subordinate clause ("¿Vienes para que te ayude?", "¡A que sí!").
+            if (wordLower == "que" && (prevFold == "para" || (prevFold == "a" && nextFold in setOf("si", "no")))) {
+                val keepAccented = prevFold == "para" && (nextFold == null || nextFold in setOf(
+                    "sirve", "sirves", "sirven", "vale", "vales", "valen", "es", "son", "fue",
+                    "era", "quieres", "quiere", "quiero", "necesitas", "necesito", "lo",
+                    "hacer", "hacemos", "hacen", "haces", "viene", "vienes", "vas", "voy",
+                    "hablar", "hablas", "dices", "dice", "preguntas", "pregunta", "llamas",
+                ))
+                if (!keepAccented) continue
+            }
             replacements[i] = matchCase(tokens[i].text, target)
         }
 

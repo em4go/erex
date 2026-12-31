@@ -287,6 +287,23 @@ internal class PersonalLanguageModel(private val clockMs: () -> Long = System::c
             .toList()
     }
 
+    /** Recent words committed in the current field session (most recent first); never persisted,
+     * cleared on field change, leave, or incognito. */
+    @Synchronized fun sessionWords(language: String, limit: Int = 12): List<String> {
+        if (limit <= 0) return emptyList()
+        val bucket = buckets[language] ?: return emptyList()
+        val out = ArrayList<String>(limit)
+        val seen = HashSet<String>(limit)
+        for (i in session.indices.reversed()) {
+            val s = session[i]
+            if (s.language == language && seen.add(s.key)) {
+                out += display(bucket, s.key)
+                if (out.size >= limit) break
+            }
+        }
+        return out
+    }
+
     /** Languages with stored words, sorted, so Settings › Your words can list every bucket. */
     @Synchronized fun languages(): List<String> = buckets.keys.sorted()
 

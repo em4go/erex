@@ -11,6 +11,8 @@ internal object SpokenText {
     private val fillersByPattern = ConcurrentHashMap<String, Regex>()
     // Spaces and tabs before punctuation are removed; a line break before a mark stays a line break.
     private val beforePunctuation = Regex("[ \\t]+([,.;:!?])(?!-?[()])")
+    private val commaBeforeEndMark = Regex(",([!?])")
+    private val trailingSpokenPuntoEs = Regex("(?iu)(?:^|[\\s,;.!?])punto(?:\\s+final)?\\s*$")
     private val leadingPunctuation = Regex("^[,;:]+\\s*")
     private fun pronounI(from: String) = Regex("(?<![\\p{L}\\p{N}@.'’])$from(?=(?:['’](?:m|ll|ve|d))?(?![\\p{L}\\p{N}@'’]|\\.\\p{L}))")
     private val lowerI = pronounI("i")
@@ -42,16 +44,40 @@ internal object SpokenText {
         val numbered = if (language == "es") SpokenNumbersSpanish.digits(spoken, options.recognitionHints) else spoken
         val cleaned = if (options.clean) SpokenCleanup.clean(numbered, language) else numbered
         val styled = style(cleaned, options.style, language, options.endWithPeriod, options.formatLists, options.spokenPunctuation)
+        val keepExplicitPunto = if (!options.endWithPeriod && options.spokenPunctuation && language == "es" &&
+            options.style != Style.Verbatim && trailingSpokenPuntoEs.containsMatchIn(cleaned) &&
+            styled.isNotEmpty() && styled.last() !in ".!?…") styled + "." else styled
         // A Spanish question the model punctuated but did not open gets its ¿/¡ and accent back.
-        val marked = if (language == "es") SpanishQuestionMarks.applyToDictation(styled) else styled
+        val marked = if (language == "es") SpanishQuestionMarks.accentIndirect(SpanishQuestionMarks.applyToDictation(keepExplicitPunto)) else keepExplicitPunto
         // Repair spurious mid-sentence periods introduced by brief thinking pauses before Spanish clause continuations.
         val repaired = if (language == "es" && options.style != Style.Notes) repairSpanishPausePeriods(marked) else marked
-        val canonical = if (language == "es" && spellings != null && !options.lowercase) applyCanonicalSpellings(repaired, spellings) else repaired
+        val grammar = if (language == "es") SpanishGrammar.apply(repaired) else repaired
+        val phoneticallyRepaired = if (language == "es" && isKnownWord != null && !options.translate) {
+            PhoneticRepair.repair(grammar, options.recognitionHints, isKnownWord, enableTier2 = false)
+        } else grammar
+        val canonical = if (language == "es" && !options.lowercase) {
+            applyCanonicalSpellings(phoneticallyRepaired) { lower -> spellings?.invoke(lower) ?: spanishTechAcronyms[lower] }
+        } else phoneticallyRepaired
         // French spacing goes last, since every style takes the spaces before marks out; Verbatim keeps the model's.
         return FrenchSpacing.apply(finished(canonical, options, language), language)
     }
 
     private val spanishPauseContinuations = setOf("y", "o", "ni", "sino", "que", "porque", "donde", "sin", "incluso", "con")
+    /** Spanish function words that cannot grammatically end a sentence before a pause-inserted period. */
+    private val spanishNonTerminal = setOf(
+        "de", "del", "para", "con", "por", "sin", "en", "a", "al", "y", "o", "ni",
+        "que", "porque", "aunque", "mientras", "cuando", "donde", "como", "pero", "sino",
+        "el", "la", "los", "las", "un", "una", "unos", "unas", "mi", "tu", "su",
+        "he", "has", "ha", "hemos", "han",
+    )
+    private val spanishTechAcronyms = mapOf(
+        "api" to "API", "apis" to "APIs", "sql" to "SQL", "json" to "JSON", "html" to "HTML",
+        "css" to "CSS", "llm" to "LLM", "cpu" to "CPU", "gpu" to "GPU", "ram" to "RAM",
+        "url" to "URL", "urls" to "URLs", "apk" to "APK", "sdk" to "SDK", "ndk" to "NDK",
+        "adb" to "ADB", "ssh" to "SSH", "vpn" to "VPN", "cli" to "CLI", "ide" to "IDE",
+        "pdf" to "PDF", "pdfs" to "PDFs", "usb" to "USB", "ui" to "UI", "ux" to "UX",
+        "wer" to "WER", "cer" to "CER",
+    )
 
     /** Removes a spurious internal period inserted at a brief thinking pause before an unambiguous Spanish
      * clause continuation (e.g. `"...repositorio. Y hago..."` -> `"...repositorio y hago..."`).
@@ -70,20 +96,34 @@ internal object SpokenText {
             var prevStart = i
             while (prevStart > 0 && text[prevStart - 1].isLetter()) prevStart--
             val prevWord = text.substring(prevStart, i)
-            if (prevWord.length < 2) { i++; continue }
+            if (prevWord.length < 1) { i++; continue }
             if (prevStart > 0 && text[prevStart - 1] == '.') { i++; continue }
-            if (prevWord.lowercase(Locale.ROOT) in abbreviations) { i++; continue }
+            val prevLower = prevWord.lowercase(Locale.ROOT)
+            if (prevLower in abbreviations) { i++; continue }
 
             val nextStart = i + 2
             var nextEnd = nextStart
             while (nextEnd < len && text[nextEnd].isLetter()) nextEnd++
-            if (nextEnd == nextStart || nextEnd >= len || text[nextEnd] != ' ') { i++; continue }
+            if (nextEnd == nextStart || (nextEnd < len && text[nextEnd] != ' ')) { i++; continue }
             val nextWord = text.substring(nextStart, nextEnd)
             // Keep multi-letter all-caps acronyms untouched.
             if (nextWord.length >= 2 && nextWord.all(Char::isUpperCase)) { i++; continue }
             val lower = nextWord.lowercase(Locale.ROOT)
-            if (lower !in spanishPauseContinuations) { i++; continue }
+            if (prevLower !in spanishNonTerminal && lower !in spanishPauseContinuations) { i++; continue }
 
+            // Guard `sin embargo/duda/miedo`, `con todo/esto/eso/ello/respecto`, `incluso así/si/ahora/entonces`.
+            if (lower == "sin" || lower == "con" || lower == "incluso") {
+                val next2Start = nextEnd + 1
+                var next2End = next2Start
+                while (next2End < len && text[next2End].isLetter()) next2End++
+                val next2 = if (next2End > next2Start) text.substring(next2Start, next2End).lowercase(Locale.ROOT) else ""
+                val guarded = when (lower) {
+                    "sin" -> next2 in setOf("embargo", "duda", "miedo")
+                    "con" -> next2 in setOf("todo", "esto", "eso", "ello", "respecto")
+                    else -> next2 in setOf("así", "asi", "si", "ahora", "entonces")
+                }
+                if (guarded) { i++; continue }
+            }
             out.append(text, copied, i).append(' ').append(lower)
             copied = nextEnd
             i = nextEnd
@@ -189,6 +229,7 @@ internal object SpokenText {
 
     private fun fixSpacing(text: String) = text
         .replace(beforePunctuation, "$1")
+        .replace(commaBeforeEndMark, "$1")
         .replace(leadingPunctuation, "").trim()
 
     // Polished
@@ -212,7 +253,8 @@ internal object SpokenText {
     }
 
     private val abbreviations = setOf("mr", "mrs", "ms", "dr", "st", "jr", "sr", "prof", "vs", "etc", "inc", "ltd", "approx", "e.g", "i.e",
-        "sra", "sres", "dra", "drs", "ud", "uds", "pag", "num", "av", "aprox", "ej")
+        "sra", "sres", "srta", "dra", "drs", "ud", "uds", "pag", "num", "av", "aprox", "ej",
+        "ing", "lic", "ctra", "pl", "pza", "tel", "dto", "ext", "min", "max", "art", "cap", "vol", "dcha", "izq")
 
     /** [line] without the full stop that ends it; an ellipsis, "etc." or "U.S." keeps it. */
     fun droppingFinalFullStop(line: String): String {

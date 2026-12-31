@@ -381,6 +381,8 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
         /** Process-shared read-only asset model, so the keyboard and SpeechModel share one mapping of en.hextm. */
         @Synchronized fun sharedAsset(assets: AssetManager, language: String): TypingModel =
             sharedAssets.getOrPut(language) { asset(assets, language) }
+        /** Returns an already-mapped shared asset without doing any disk I/O or mmap on the caller thread. */
+        @Synchronized fun cachedAsset(language: String): TypingModel? = sharedAssets[language]
         /** Trims caches of active models and evicts inactive languages from the shared map under memory pressure. */
         @Synchronized fun trimMemory(keepLanguages: Set<String>) {
             val it = sharedAssets.entries.iterator()

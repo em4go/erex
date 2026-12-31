@@ -55,10 +55,12 @@ internal interface TinyAsrLm {
  * `score\u001Ftext\u001E...`, or `score\u001Film_mean\u001Ftext\u001E...` N-best beam candidates.
  *
  * When mean-encoder ILM scores (Meng et al., SLT 2021) and bigram LM costs (`es.hextm` + `en.hextm`) are
- * available and the utterance has >= 3 words, combines `ac - 0.15 * ilm + 0.20 * (elm + 8.0 * wc) - 1.8 * oov`
- * (with anti-inflation guard and coverage rescue) followed by Minimum Bayes Risk (MBR) word-edit-distance
- * consensus (`tau = 2.0`). For short 1-2 word utterances or predicate-only callers, runs guarded OOV +
- * coverage rescoring with anti-inflation protection (preventing 1 OOV from splitting into 2 IV words). */
+ * available and the utterance has >= 3 words, combines `ac - 0.12 * ilm + 0.18 * (elm + 8.0 * wc) - 1.8 * oov`
+ * (with anti-inflation guard, coverage rescue, and compound-join allowlist) followed by Minimum Bayes Risk (MBR)
+ * word-edit-distance consensus (`tau = 2.0`). When a warm [ly.anoma.hex.typing.NeuralLanguageModel] is provided,
+ * runs an extra single-word tie-breaker (`OOV->IV` and bidirectional `IV->IV`) over close runner-ups.
+ * For short 1-2 word utterances or predicate-only callers, runs guarded OOV + coverage rescoring with
+ * anti-inflation protection (preventing 1 OOV from splitting into 2 IV words). */
 internal fun selectTinyAsrCandidate(
     rawPiece: String,
     isKnownWord: ((String) -> Boolean)? = null,
@@ -73,6 +75,7 @@ internal fun selectTinyAsrCandidate(
     rawPiece: String,
     lm: TinyAsrLm?,
     knownTerms: Set<String> = emptySet(),
+    neuralLm: ly.anoma.hex.typing.NeuralLanguageModel? = null,
 ): String {
     if (NBEST_FIELD_SEP !in rawPiece) return rawPiece
     data class Cand(val score: Double, val ilm: Double?, val text: String)
@@ -101,7 +104,7 @@ internal fun selectTinyAsrCandidate(
     val baseCount = baseWords.size
     val useIlmeMbr = baseCount >= 3 && parsed.any { it.ilm != null } && lm.bilingualCost(null, "de") != null
 
-    if (!useIlmeMbr) {
+    val selectedText = if (!useIlmeMbr) {
         var bestText = base.text
         var bestScore = Double.NEGATIVE_INFINITY
         for (cand in parsed) {
@@ -122,84 +125,185 @@ internal fun selectTinyAsrCandidate(
                 bestText = cand.text
             }
         }
-        return bestText
-    }
-
-    // Exact Mean-Encoder ILME (alpha = 0.12) + Bilingual Bigram ELM (beta = 0.18, wb = 8.0) + MBR (tau = 2.0).
-    // Guard: an OOV candidate can never beat top-1 when it has >= top-1 OOVs (prevents BPE-fertility inflation
-    // like "aliaciones" -> "saliaciones" receiving a larger -alpha * ilm bonus solely from extra subword pieces).
-    var baseOovs = 0
-    for (tok in baseWords) {
-        if (!tok[0].isDigit() && !isKnownNbestToken(tok.lowercase(Locale.ROOT), lm, knownTerms)) baseOovs++
-    }
-    val scored = ArrayList<Pair<Double, String>>(parsed.size)
-    val scoredTokens = ArrayList<List<String>>(parsed.size)
-    for ((idx, cand) in parsed.withIndex()) {
-        if (base.score - cand.score > 4.5) continue
-        val words = extractNbestWords(cand.text)
-        val wc = words.size
-        if (wc < baseCount) continue
-        var elmLogp = 0.0
-        var oovs = 0
-        var prev: String? = null
-        for (tok in words) {
-            if (tok[0].isDigit()) { prev = null; continue }
-            val lower = tok.lowercase(Locale.ROOT)
-            val bi = lm.bilingualCost(prev, lower)
-            if (bi != null) {
-                elmLogp -= bi
-                prev = lower
-            } else if (lower in knownTerms || lower in NBEST_EXTRA_TECH) {
-                elmLogp -= 9.5
-                prev = null
-            } else if ('-' in lower && isKnownHyphenParts(lower, lm, knownTerms)) {
-                elmLogp -= 12.5
-                prev = null
-            } else {
-                elmLogp -= 16.0
-                oovs++
-                prev = null
+        bestText
+    } else {
+        // Exact Mean-Encoder ILME (alpha = 0.12) + Bilingual Bigram ELM (beta = 0.18, wb = 8.0) + MBR (tau = 2.0).
+        // Guard: an OOV candidate can never beat top-1 when it has >= top-1 OOVs (prevents BPE-fertility inflation
+        // like "aliaciones" -> "saliaciones" receiving a larger -alpha * ilm bonus solely from extra subword pieces).
+        var baseOovs = 0
+        for (tok in baseWords) {
+            if (!tok[0].isDigit() && !isKnownNbestToken(tok.lowercase(Locale.ROOT), lm, knownTerms)) baseOovs++
+        }
+        val baseJoined = baseWords.joinToString("") { it.lowercase(Locale.ROOT) }
+        val scored = ArrayList<Pair<Double, String>>(parsed.size)
+        val scoredTokens = ArrayList<List<String>>(parsed.size)
+        for ((idx, cand) in parsed.withIndex()) {
+            if (base.score - cand.score > 4.5) continue
+            val words = extractNbestWords(cand.text)
+            val wc = words.size
+            val lowerWords = words.map { it.lowercase(Locale.ROOT) }
+            val isCompoundJoin = wc == baseCount - 1 && lowerWords.joinToString("") == baseJoined
+            if (wc < baseCount && !isCompoundJoin) continue
+            var elmLogp = 0.0
+            var oovs = 0
+            var prev: String? = null
+            for (tok in words) {
+                if (tok[0].isDigit()) { prev = null; continue }
+                val lower = tok.lowercase(Locale.ROOT)
+                val bi = lm.bilingualCost(prev, lower)
+                if (bi != null) {
+                    elmLogp -= bi
+                    prev = lower
+                } else if (lower in knownTerms || lower in NBEST_EXTRA_TECH) {
+                    elmLogp -= 9.5
+                    prev = null
+                } else if ('-' in lower && isKnownHyphenParts(lower, lm, knownTerms)) {
+                    elmLogp -= 12.5
+                    prev = null
+                } else {
+                    elmLogp -= 16.0
+                    oovs++
+                    prev = null
+                }
+            }
+            if (isCompoundJoin && oovs > baseOovs) continue
+            val lenBonus = if (baseCount <= 3 && wc >= baseCount + 3) 4.0 else 0.0
+            // If runner-up still has OOVs and didn't reduce OOV count (nor rescue coverage), keep acoustic score only.
+            if (idx > 0 && oovs > 0 && oovs >= baseOovs && lenBonus == 0.0) continue
+            val ilm = cand.ilm ?: 0.0
+            val inflatePen = if (lenBonus == 0.0 && wc > baseCount) 1.5 * (wc - baseCount) else 0.0
+            val total = cand.score - 0.12 * ilm + 0.18 * (elmLogp + 8.0 * wc) - 1.8 * oovs + lenBonus - inflatePen
+            scored += total to cand.text
+            scoredTokens += lowerWords
+        }
+        if (scored.isEmpty()) base.text
+        else if (scored.size == 1) scored[0].second
+        else {
+            // Minimum Bayes Risk consensus over surviving candidates (O(K^2 * L), K <= 8 -> < 0.05 ms).
+            var maxScore = Double.NEGATIVE_INFINITY
+            for ((s, _) in scored) if (s > maxScore) maxScore = s
+            val probs = DoubleArray(scored.size)
+            var z = 0.0
+            for (i in scored.indices) {
+                val p = exp((scored[i].first - maxScore) / 2.0)
+                probs[i] = p
+                z += p
+            }
+            if (z <= 0.0 || !z.isFinite()) scored.maxBy { it.first }.second
+            else {
+                for (i in probs.indices) probs[i] /= z
+                var bestIdx = 0
+                var bestRisk = Double.POSITIVE_INFINITY
+                for (i in scored.indices) {
+                    var risk = 0.0
+                    val ti = scoredTokens[i]
+                    for (j in scored.indices) {
+                        if (i != j) risk += probs[j] * wordEditDistance(scoredTokens[j], ti)
+                    }
+                    if (risk < bestRisk - 1e-9 || (kotlin.math.abs(risk - bestRisk) <= 1e-9 && scored[i].first > scored[bestIdx].first)) {
+                        bestRisk = risk
+                        bestIdx = i
+                    }
+                }
+                scored[bestIdx].second
             }
         }
-        val lenBonus = if (baseCount <= 3 && wc >= baseCount + 3) 4.0 else 0.0
-        // If runner-up still has OOVs and didn't reduce OOV count (nor rescue coverage), keep acoustic score only.
-        if (idx > 0 && oovs > 0 && oovs >= baseOovs && lenBonus == 0.0) continue
-        val ilm = cand.ilm ?: 0.0
-        val inflatePen = if (lenBonus == 0.0 && wc > baseCount) 1.5 * (wc - baseCount) else 0.0
-        val total = cand.score - 0.12 * ilm + 0.18 * (elmLogp + 8.0 * wc) - 1.8 * oovs + lenBonus - inflatePen
-        scored += total to cand.text
-        scoredTokens += words.map { it.lowercase(Locale.ROOT) }
     }
-    if (scored.isEmpty()) return base.text
-    if (scored.size == 1) return scored[0].second
 
-    // Minimum Bayes Risk consensus over surviving candidates (O(K^2 * L), K <= 8 -> < 0.05 ms).
-    var maxScore = Double.NEGATIVE_INFINITY
-    for ((s, _) in scored) if (s > maxScore) maxScore = s
-    val probs = DoubleArray(scored.size)
-    var z = 0.0
-    for (i in scored.indices) {
-        val p = exp((scored[i].first - maxScore) / 2.0)
-        probs[i] = p
-        z += p
-    }
-    if (z <= 0.0 || !z.isFinite()) return scored.maxBy { it.first }.second
-    for (i in probs.indices) probs[i] /= z
+    if (neuralLm == null || parsed.size < 2) return selectedText
+    return neuralTieBreak(
+        selectedText = selectedText,
+        parsedTexts = parsed.map { it.text to it.score },
+        knownTerms = knownTerms,
+        neuralLm = neuralLm,
+    )
+}
 
-    var bestIdx = 0
-    var bestRisk = Double.POSITIVE_INFINITY
-    for (i in scored.indices) {
-        var risk = 0.0
-        val ti = scoredTokens[i]
-        for (j in scored.indices) {
-            if (i != j) risk += probs[j] * wordEditDistance(scoredTokens[j], ti)
+/** Single-word neural tie-breaker over close runner-ups using the warm Faro NWP ES LSTM.
+ * Rule A (`OOV -> IV`): rescues words missing from `es.nwp.bin` (`len >= 4`, `dac <= 2.2`, `lp1 > -11.5`,
+ * never overriding `knownTerms` or `NBEST_EXTRA_TECH`).
+ * Rule B (`IV -> IV`): bidirectional `scoreReplacements` (`0.6 * (dcur + dnxt) - dac > 2.0`). */
+private fun neuralTieBreak(
+    selectedText: String,
+    parsedTexts: List<Pair<String, Double>>,
+    knownTerms: Set<String>,
+    neuralLm: ly.anoma.hex.typing.NeuralLanguageModel,
+): String {
+    val selWords = extractNbestWords(selectedText)
+    if (selWords.isEmpty()) return selectedText
+    val baseLp = parsedTexts.firstOrNull { it.first == selectedText }?.second ?: parsedTexts[0].second
+    data class DiffCand(val text: String, val w1Lower: String, val dac: Double)
+    val byPos = LinkedHashMap<Int, ArrayList<DiffCand>>()
+    for ((candText, candLp) in parsedTexts) {
+        if (candText == selectedText) continue
+        val dac = baseLp - candLp
+        if (dac < -0.5 || dac > 2.5) continue
+        val cWords = extractNbestWords(candText)
+        if (cWords.size != selWords.size) continue
+        var diffIdx = -1
+        var multi = false
+        for (k in selWords.indices) {
+            if (!selWords[k].equals(cWords[k], ignoreCase = true)) {
+                if (diffIdx >= 0) { multi = true; break }
+                diffIdx = k
+            }
         }
-        if (risk < bestRisk - 1e-9 || (kotlin.math.abs(risk - bestRisk) <= 1e-9 && scored[i].first > scored[bestIdx].first)) {
-            bestRisk = risk
-            bestIdx = i
+        if (multi || diffIdx < 0) continue
+        val w0 = selWords[diffIdx]
+        val w1 = cWords[diffIdx]
+        if (w0[0].isDigit() || w1[0].isDigit()) continue
+        if ('-' in w0 || '\'' in w0 || '\u2019' in w0 || '/' in w0) continue
+        byPos.getOrPut(diffIdx) { ArrayList(2) } += DiffCand(candText, w1.lowercase(Locale.ROOT), dac)
+    }
+    if (byPos.isEmpty()) return selectedText
+
+    var bestText = selectedText
+    var bestGain = Double.NEGATIVE_INFINITY
+    for ((di, candsAtDi) in byPos) {
+        val w0Lower = selWords[di].lowercase(Locale.ROOT)
+        val ctx = selWords.subList(maxOf(0, di - 20), di).map { it.lowercase(Locale.ROOT) }
+        val nextLower = selWords.getOrNull(di + 1)?.lowercase(Locale.ROOT).orEmpty()
+        val words = ArrayList<String>(candsAtDi.size + 1)
+        words += w0Lower
+        for (c in candsAtDi) words += c.w1Lower
+        val n = words.size
+        val scores = if (nextLower.isNotEmpty()) {
+            neuralLm.scoreReplacements(ctx, words, nextLower)
+        } else {
+            neuralLm.scoreWords(ctx, words)
+        }
+        if (scores.size < n) continue
+        val lp0 = scores[0]
+        val lpNext0 = if (scores.size >= n * 2) scores[n] else Float.NaN
+        for (i in candsAtDi.indices) {
+            val c = candsAtDi[i]
+            val lp1 = scores[i + 1]
+            if (!lp1.isFinite()) continue
+            val lpNext1 = if (scores.size >= n * 2) scores[n + i + 1] else Float.NaN
+            val gain = when {
+                // Rule A: OOV -> IV in Faro NWP ES (preserves knownTerms & curated tech words).
+                !lp0.isFinite() -> {
+                    if (w0Lower.length >= 4 && c.dac <= 2.2 && lp1 > -11.5f &&
+                        w0Lower !in knownTerms && w0Lower !in NBEST_EXTRA_TECH) {
+                        (lp1.toDouble() + 11.5) - 0.5 * c.dac
+                    } else Double.NEGATIVE_INFINITY
+                }
+                // Rule B: bidirectional IV -> IV tie-breaker.
+                c.dac in 0.0..2.5 -> {
+                    val dcur = (lp1 - lp0).toDouble()
+                    val dnxt = if (lpNext0.isFinite() && lpNext1.isFinite()) (lpNext1 - lpNext0).toDouble() else 0.0
+                    val g = 0.6 * (dcur + dnxt) - c.dac
+                    if (g > 2.0) g else Double.NEGATIVE_INFINITY
+                }
+                else -> Double.NEGATIVE_INFINITY
+            }
+            if (gain > bestGain && gain.isFinite()) {
+                bestGain = gain
+                bestText = c.text
+            }
         }
     }
-    return scored[bestIdx].second
+    return bestText
 }
 
 private fun extractNbestWords(text: String): List<String> {
@@ -252,8 +356,9 @@ internal fun tinyAsrPieces(
     parts: Array<ByteArray>,
     lm: TinyAsrLm?,
     knownTerms: Set<String> = emptySet(),
+    neuralLm: ly.anoma.hex.typing.NeuralLanguageModel? = null,
 ): List<String> = parts.map {
-    selectTinyAsrCandidate(it.decodeToString(), lm, knownTerms)
+    selectTinyAsrCandidate(it.decodeToString(), lm, knownTerms, neuralLm)
 }.filter { it.isNotBlank() }
 
 /** Joins TinyASR's sentence pieces with the same seam repair used by the pause-segmented engines: a dangling
@@ -273,13 +378,14 @@ internal fun joinTinyAsrPieces(
     parts: Array<ByteArray>,
     options: SpeechOptions,
     lm: TinyAsrLm?,
+    neuralLm: ly.anoma.hex.typing.NeuralLanguageModel? = null,
 ): String {
     val knownTerms = if (lm == null) emptySet() else buildSet {
         for (term in options.vocabulary + options.recognitionHints) {
             for (m in NBEST_WORD_RE.findAll(term)) add(m.value.lowercase(Locale.ROOT))
         }
     }
-    return joinedSegments(tinyAsrPieces(parts, lm, knownTerms).map(::Heard), options).trim()
+    return joinedSegments(tinyAsrPieces(parts, lm, knownTerms, neuralLm).map(::Heard), options).trim()
 }
 
 /** Wraps the mmap'd Spanish and English [ly.anoma.hex.typing.TypingModel]s into a [TinyAsrLm] using half-nat
@@ -335,7 +441,6 @@ internal object TinyAsrFiles {
             GZIPInputStream(source.inputStream().buffered()).use { input ->
                 FileOutputStream(tmp).use { output ->
                     input.copyTo(output, bufferSize = 64 * 1024)
-                    output.fd.sync()
                 }
             }
             Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)

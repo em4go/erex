@@ -294,7 +294,52 @@ internal object SpokenCleanup {
      * a safety net for engines that write the words out — when the model already writes the address
      * itself (Cohere usually does), nothing here matches and nothing changes. */
     private fun symbolsSpanish(text: String): String {
-        if (!text.contains("arroba", ignoreCase = true)) return text
+        val withEmail = if (text.contains("arroba", ignoreCase = true)) symbolsSpanishEmail(text) else text
+        return if (withEmail.contains("punto", ignoreCase = true)) joinCodeTokensEs(withEmail) else withEmail
+    }
+
+    private val codeExtensionsEs = setOf(
+        "py", "kt", "kts", "java", "js", "ts", "tsx", "jsx", "json", "yaml", "yml",
+        "md", "txt", "sh", "rs", "go", "cpp", "html", "css", "xml", "apk", "zip",
+        "pdf", "csv", "toml", "gradle", "swift", "sql", "png", "jpg", "jpeg", "webp",
+    )
+    private val bareTldsEs = setOf("com", "es", "org", "net", "io", "dev", "app", "ai", "co", "eu", "mx", "ar", "cl", "gov", "edu")
+
+    /** Joins unambiguous Spanish spoken filenames (`main punto py` -> `main.py`) and bare domains
+     * (`ejemplo punto dev` -> `ejemplo.dev`), leaving prose `punto` untouched. */
+    private fun joinCodeTokensEs(text: String): String {
+        val tokens = tokens(text)
+        if (tokens.size < 3) return text
+        val edits = mutableListOf<Triple<Int, Int, String>>()
+        var i = 0
+        while (i + 2 < tokens.size) {
+            val mid = foldEs(bare(tokens[i + 1].word))
+            if (mid != "punto") { i++; continue }
+            val leftRaw = core(tokens[i].word)
+            val rightRaw = core(tokens[i + 2].word)
+            val rightFold = foldEs(rightRaw)
+            if (leftRaw.isEmpty() || rightRaw.isEmpty() || !leftRaw.all { it.isLetterOrDigit() || it == '_' || it == '-' }) {
+                i++; continue
+            }
+            val isExt = rightFold in codeExtensionsEs
+            val isTld = rightFold in bareTldsEs && leftRaw.length >= 2 && leftRaw.none { it == '_' } &&
+                leftRaw.lowercase(Locale.ROOT) !in setOf("el", "la", "los", "las", "un", "una", "de", "en", "es", "por", "para", "con", "sin", "su", "mi", "tu")
+            if (!isExt && !isTld) { i++; continue }
+            // Must be joined by single whitespace (no punctuation between).
+            if (text.substring(tokens[i].end, tokens[i + 1].start).any { !it.isWhitespace() } ||
+                text.substring(tokens[i + 1].end, tokens[i + 2].start).any { !it.isWhitespace() }) {
+                i++; continue
+            }
+            val trailing = tokens[i + 2].word.drop(rightRaw.length)
+            val joined = if (isTld) "${leftRaw.lowercase(Locale.ROOT)}.$rightFold$trailing"
+            else "$leftRaw.$rightFold$trailing"
+            edits += Triple(tokens[i].start, tokens[i + 2].end, joined)
+            i += 3
+        }
+        return if (edits.isEmpty()) text else splice(text, edits)
+    }
+
+    private fun symbolsSpanishEmail(text: String): String {
         val tokens = tokens(text)
         val edits = mutableListOf<Triple<Int, Int, String>>()
         var consumedUntil = -1

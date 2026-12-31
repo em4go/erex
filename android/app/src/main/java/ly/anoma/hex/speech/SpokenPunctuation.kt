@@ -118,6 +118,7 @@ internal object SpokenPunctuation {
         private fun isOpen(pair: Bracket) = when (pair) {
             Bracket.Paren -> count('(') > count(')')
             Bracket.Bracket -> count('[') > count(']')
+            Bracket.Brace -> count('{') > count('}')
             Bracket.Quote -> count(table.open) > count(table.close) || count('"') % 2 == 1
         }
 
@@ -295,12 +296,13 @@ internal object SpokenPunctuation {
             out.append(when (pair) {
                 Bracket.Paren -> ')'
                 Bracket.Bracket -> ']'
+                Bracket.Brace -> '}'
                 Bracket.Quote -> if (straight) '"' else table.close
             })
         }
     }
 
-    private enum class Bracket { Paren, Bracket, Quote }
+    private enum class Bracket { Paren, Bracket, Brace, Quote }
 
     private sealed interface Mark
     /** Against the word before: , . ? ! : ; … */
@@ -540,6 +542,11 @@ internal object SpokenPunctuation {
                 c("cierra corchetes", Close(Bracket.Bracket), Family.Paren),
                 c("corchetes de cierre", Close(Bracket.Bracket), Family.Paren),
                 c("puntos suspensivos", Attach("…"), Family.Ellipsis),
+                c("barra invertida", Join("\\"), Family.Slash),
+                c("contrabarra", Join("\\"), Family.Slash),
+                c("guion bajo", Join("_"), Family.Hyphen),
+                c("abrir llaves", Open("{"), Family.Paren),
+                c("cerrar llaves", Close(Bracket.Brace), Family.Paren),
                 c("barra", Join("/"), Family.Slash),
                 c("guion", Join("-"), Family.Hyphen),
                 c("arroba", Join("@"), Family.At),

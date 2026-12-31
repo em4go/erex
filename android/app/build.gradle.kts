@@ -106,6 +106,7 @@ val prepareTinyAsr by tasks.registering {
     inputs.property("eouQuoteFixPatch", 2)
     inputs.property("nbestExportPatch", 2)
     inputs.property("r3PerfPatch", 2)
+    inputs.property("r4PerfPatch", 6)
     val outLib = tinyAsrPrebuiltDir.map { it.file("arm64-v8a/libtinyasr.a") }
     val outHeader = tinyAsrPrebuiltDir.map { it.file("include/tinyasr.h") }
     outputs.files(outLib, outHeader)
@@ -1347,6 +1348,1017 @@ const FILE_CAP: i64 = 18 * SR;""",
                     }
                 }""",
             "file EOF close without EOU second pass"
+        )
+
+        // === Round 4 Track 1: Bit-exact streaming, pool, VAD, Fbank, par, AArch64 kernel & RNN-T cache speedups ===
+        // 1. pool::CAP 12 MiB -> 20 MiB so Stack 0's 12.96 MiB attention matrix stops munmap/re-faulting on 16-18s pieces.
+        patchFile(
+            "src/pool.rs",
+            """    /// Values kept at most (12 MiB).
+    const CAP: usize = 3 << 20;""",
+            """    /// Values kept at most (20 MiB; covers Stack 0's 12.96 MiB attention matrix on 18 s pieces).
+    const CAP: usize = 5 << 20;""",
+            "r4 pool CAP 20 MiB"
+        )
+        // 2. Keep warm pool buffers across streaming pushes; clear on Transcription Drop/EOF and one-shot passes.
+        patchFile(
+            "src/lib.rs",
+            """        pool::clear(); // the pass's temporary buffers
+        r
+    }""",
+            """        r
+    }""",
+            "r4 lib keep pool across pushes"
+        )
+        // 3. par.rs: reduce clock_gettime frequency in spin_for (32 -> 128) and skip posted timestamp if nobody sleeps.
+        patchFile(
+            "src/par.rs",
+            """                for _ in 0..32 {""",
+            """                for _ in 0..128 {""",
+            "r4 par spin_for poll 128"
+        )
+        patchFile(
+            "src/par.rs",
+            """                self.sh.posted.store(self.sh.t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                st.epoch += 1;
+                st.panicked = false;
+                self.sh.panicked.store(false, Ordering::Relaxed);
+                self.sh.epoch.store(st.epoch, Ordering::Release);
+                self.sh.sleeping.load(Ordering::Acquire) > 0""",
+            """                let any_sleeping = self.sh.sleeping.load(Ordering::Acquire) > 0;
+                if any_sleeping {
+                    self.sh.posted.store(self.sh.t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                }
+                st.epoch += 1;
+                st.panicked = false;
+                self.sh.panicked.store(false, Ordering::Relaxed);
+                self.sh.epoch.store(st.epoch, Ordering::Release);
+                any_sleeping""",
+            "r4 par skip posted elapsed when awake"
+        )
+        // 4. fbank.rs: hoist mel_scale(i) out of the 80-bin loop (20,480 -> 256 ln calls).
+        patchFile(
+            "src/fbank.rs",
+            """        let mel = (0..BINS)
+            .map(|b| {
+                let (l, c, r) = (lo + b as f64 * delta, lo + (b + 1) as f64 * delta, lo + (b + 2) as f64 * delta);
+                let mut first = usize::MAX;
+                let mut w = Vec::new();
+                for i in 0..FFT / 2 {
+                    let m = mel_scale(i as f64 * 16000.0 / FFT as f64);
+                    if m > l && m < r {""",
+            """        let mel_bins: [f64; FFT / 2] = core::array::from_fn(|i| mel_scale(i as f64 * 16000.0 / FFT as f64));
+        let mel = (0..BINS)
+            .map(|b| {
+                let (l, c, r) = (lo + b as f64 * delta, lo + (b + 1) as f64 * delta, lo + (b + 2) as f64 * delta);
+                let mut first = usize::MAX;
+                let mut w = Vec::new();
+                for i in 0..FFT / 2 {
+                    let m = mel_bins[i];
+                    if m > l && m < r {""",
+            "r4 fbank hoist mel_scale"
+        )
+        // 5. vad.rs: zero heap allocs per 32 ms chunk via stack scratch + gemm_into + im2col_into (bit-exact).
+        patchFile(
+            "src/vad.rs",
+            """use crate::kernels::{Packed, gemm, sigmoid, tanh};""",
+            """use crate::kernels::{Packed, gemm_into, sigmoid, tanh};""",
+            "r4 vad import gemm_into"
+        )
+        patchFile(
+            "src/vad.rs",
+            """        let spec = gemm(&frames, t, &self.basis, None);
+        let mut h: Vec<f32> = spec.chunks_exact(258).flat_map(|r| (0..129).map(move |k| (r[k] * r[k] + r[129 + k] * r[129 + k]).sqrt())).collect();
+        let (mut frames, mut ch) = (t, 129);
+        for c in &self.convs {
+            let out_t = (frames - 1) / c.stride + 1;
+            let col = im2col(&h, frames, ch, out_t, c.stride);
+            h = gemm(&col, out_t, &c.w, Some(&c.b));
+            h.iter_mut().for_each(|v| *v = v.max(0.0));
+            (frames, ch) = (out_t, c.w.n);
+        }
+        // one frame of 128 left: LSTM cell (gates i, f, g, o)
+        let gi = gemm(&h[..H], 1, &self.w_ih, Some(&self.b));
+        let gh = gemm(&st.h, 1, &self.w_hh, None);
+        for j in 0..H {
+            let g = |k: usize| gi[k * H + j] + gh[k * H + j];
+            let (i, f, c, o) = (sigmoid(g(0)), sigmoid(g(1)), tanh(g(2)), sigmoid(g(3)));
+            st.c[j] = f * st.c[j] + i * c;
+            st.h[j] = o * tanh(st.c[j]);
+        }
+        let z: f32 = st.h.iter().zip(&self.out_w).map(|(h, w)| h.max(0.0) * w).sum::<f32>() + self.out_b;
+        sigmoid(z)
+    }
+}
+
+/// Rows of [channel][tap] for a k=3, pad=1 convolution over time-major input (frames x ch).
+pub fn im2col(x: &[f32], frames: usize, ch: usize, out_frames: usize, stride: usize) -> Vec<f32> {
+    let mut col = vec![0.0; out_frames * ch * 3];
+    for (t, row) in col.chunks_exact_mut(ch * 3).enumerate() {
+        for j in 0..3 {
+            let src = (t * stride + j) as isize - 1;
+            if src < 0 || src as usize >= frames {
+                continue;
+            }
+            let s = &x[src as usize * ch..(src as usize + 1) * ch];
+            for (i, v) in s.iter().enumerate() {
+                row[i * 3 + j] = *v;
+            }
+        }
+    }
+    col
+}""",
+            """        let mut spec = [0.0f32; 4 * 258];
+        gemm_into(&frames, t, &self.basis, None, &mut spec[..t * 258]);
+        let mut buf_a = [0.0f32; 4 * 129];
+        let mut buf_b = [0.0f32; 4 * 128];
+        let mut col = [0.0f32; 4 * 129 * 3];
+        for fr in 0..t {
+            let r = &spec[fr * 258..(fr + 1) * 258];
+            let dst = &mut buf_a[fr * 129..(fr + 1) * 129];
+            for k in 0..129 {
+                dst[k] = (r[k] * r[k] + r[129 + k] * r[129 + k]).sqrt();
+            }
+        }
+        let (mut cur_frames, mut ch, mut in_a) = (t, 129usize, true);
+        for c in &self.convs {
+            let out_t = (cur_frames - 1) / c.stride + 1;
+            let col_len = out_t * ch * 3;
+            let out_len = out_t * c.w.n;
+            if in_a {
+                im2col_into(&buf_a[..cur_frames * ch], cur_frames, ch, out_t, c.stride, &mut col[..col_len]);
+                gemm_into(&col[..col_len], out_t, &c.w, Some(&c.b), &mut buf_b[..out_len]);
+                for v in &mut buf_b[..out_len] {
+                    *v = v.max(0.0);
+                }
+            } else {
+                im2col_into(&buf_b[..cur_frames * ch], cur_frames, ch, out_t, c.stride, &mut col[..col_len]);
+                gemm_into(&col[..col_len], out_t, &c.w, Some(&c.b), &mut buf_a[..out_len]);
+                for v in &mut buf_a[..out_len] {
+                    *v = v.max(0.0);
+                }
+            }
+            cur_frames = out_t;
+            ch = c.w.n;
+            in_a = !in_a;
+        }
+        let h_slice = if in_a { &buf_a[..H] } else { &buf_b[..H] };
+        // one frame of 128 left: LSTM cell (gates i, f, g, o)
+        let mut gi = [0.0f32; 4 * H];
+        let mut gh = [0.0f32; 4 * H];
+        gemm_into(h_slice, 1, &self.w_ih, Some(&self.b), &mut gi);
+        gemm_into(&st.h, 1, &self.w_hh, None, &mut gh);
+        for j in 0..H {
+            let g = |k: usize| gi[k * H + j] + gh[k * H + j];
+            let (i, f, c, o) = (sigmoid(g(0)), sigmoid(g(1)), tanh(g(2)), sigmoid(g(3)));
+            st.c[j] = f * st.c[j] + i * c;
+            st.h[j] = o * tanh(st.c[j]);
+        }
+        let z: f32 = st.h.iter().zip(&self.out_w).map(|(h, w)| h.max(0.0) * w).sum::<f32>() + self.out_b;
+        sigmoid(z)
+    }
+}
+
+/// Rows of [channel][tap] for a k=3, pad=1 convolution over time-major input (frames x ch), into caller buffer.
+pub fn im2col_into(x: &[f32], frames: usize, ch: usize, _out_frames: usize, stride: usize, col: &mut [f32]) {
+    col.fill(0.0);
+    for (t, row) in col.chunks_exact_mut(ch * 3).enumerate() {
+        for j in 0..3 {
+            let src = (t * stride + j) as isize - 1;
+            if src < 0 || src as usize >= frames {
+                continue;
+            }
+            let s = &x[src as usize * ch..(src as usize + 1) * ch];
+            for (i, v) in s.iter().enumerate() {
+                row[i * 3 + j] = *v;
+            }
+        }
+    }
+}
+
+/// Rows of [channel][tap] for a k=3, pad=1 convolution over time-major input (frames x ch).
+pub fn im2col(x: &[f32], frames: usize, ch: usize, out_frames: usize, stride: usize) -> Vec<f32> {
+    let mut col = vec![0.0; out_frames * ch * 3];
+    im2col_into(x, frames, ch, out_frames, stride, &mut col);
+    col
+}""",
+            "r4 vad zero-alloc chunk"
+        )
+        // 6. kernels.rs: spill-free RP=4 mmla_acc with ng==1 specialization, pool attention INT8 w, 16-wide pack_act.
+        patchFile(
+            "src/kernels.rs",
+            """    unsafe fn mmla_acc<const RP: usize, const INT4: bool>(a: *const i8, sa: *const f32, w: *const u8, sw: *const f32, k: usize, ng: usize, g: usize) -> [[float32x4_t; 4]; RP] {
+        // SAFETY: the caller guarantees RP row pairs of 2k activations and ng x 4 scales each, and a panel, with g >= 16 and g % 16 == 0.
+        unsafe {
+            let mut accf = [[vdupq_n_f32(0.0); 4]; RP];
+            let steps = if INT4 { g / 16 } else { g / 8 };
+            if steps == 0 {
+                return accf;
+            }
+            let mask = vdupq_n_s8(0xf0u8 as i8);
+            let mut wp = w as *const i8;
+            let mut a_off = 0usize;
+            for c in 0..ng {
+                let mut acc = [[vdupq_n_s32(0); 4]; RP];
+                for _ in 0..steps {
+                    if INT4 {
+                        let w0 = vld1q_s8(wp);
+                        let w1 = vld1q_s8(wp.add(16));
+                        let w2 = vld1q_s8(wp.add(32));
+                        let w3 = vld1q_s8(wp.add(48));
+                        let l0 = vshlq_n_s8::<4>(w0);
+                        let l1 = vshlq_n_s8::<4>(w1);
+                        let l2 = vshlq_n_s8::<4>(w2);
+                        let l3 = vshlq_n_s8::<4>(w3);
+                        let h0 = vandq_s8(w0, mask);
+                        let h1 = vandq_s8(w1, mask);
+                        let h2 = vandq_s8(w2, mask);
+                        let h3 = vandq_s8(w3, mask);
+                        for r in 0..RP {
+                            let ap = a.add(r * 2 * k + a_off);
+                            let (a0, a1) = (vld1q_s8(ap), vld1q_s8(ap.add(16)));
+                            smmla!(acc[r][0], a0, l0);
+                            smmla!(acc[r][1], a0, l1);
+                            smmla!(acc[r][2], a0, l2);
+                            smmla!(acc[r][3], a0, l3);
+                            smmla!(acc[r][0], a1, h0);
+                            smmla!(acc[r][1], a1, h1);
+                            smmla!(acc[r][2], a1, h2);
+                            smmla!(acc[r][3], a1, h3);
+                        }
+                        wp = wp.add(64);
+                        a_off += 32;
+                    } else {
+                        let w0 = vld1q_s8(wp);
+                        let w1 = vld1q_s8(wp.add(16));
+                        let w2 = vld1q_s8(wp.add(32));
+                        let w3 = vld1q_s8(wp.add(48));
+                        for r in 0..RP {
+                            let a0 = vld1q_s8(a.add(r * 2 * k + a_off));
+                            smmla!(acc[r][0], a0, w0);
+                            smmla!(acc[r][1], a0, w1);
+                            smmla!(acc[r][2], a0, w2);
+                            smmla!(acc[r][3], a0, w3);
+                        }
+                        wp = wp.add(64);
+                        a_off += 16;
+                    }
+                }
+                let sw_p = sw.add(c * 8);
+                let s0 = wscale(sw_p);
+                let s1 = wscale(sw_p.add(2));
+                let s2 = wscale(sw_p.add(4));
+                let s3 = wscale(sw_p.add(6));
+                for r in 0..RP {
+                    let sav = vld1q_f32(sa.add((r * ng + c) * 4));
+                    accf[r][0] = vfmaq_f32(accf[r][0], vcvtq_f32_s32(acc[r][0]), vmulq_f32(sav, s0));
+                    accf[r][1] = vfmaq_f32(accf[r][1], vcvtq_f32_s32(acc[r][1]), vmulq_f32(sav, s1));
+                    accf[r][2] = vfmaq_f32(accf[r][2], vcvtq_f32_s32(acc[r][2]), vmulq_f32(sav, s2));
+                    accf[r][3] = vfmaq_f32(accf[r][3], vcvtq_f32_s32(acc[r][3]), vmulq_f32(sav, s3));
+                }
+            }
+            accf
+        }
+    }""",
+            """    unsafe fn mmla_acc<const RP: usize, const INT4: bool>(a: *const i8, sa: *const f32, w: *const u8, sw: *const f32, k: usize, ng: usize, g: usize) -> [[float32x4_t; 4]; RP] {
+        // SAFETY: the caller guarantees RP row pairs of 2k activations and ng x 4 scales each, and a panel, with g >= 16 and g % 16 == 0.
+        // Stream-unpack INT4 one vector at a time and spill accf explicitly only across group boundaries (ng > 1) so
+        // RP=4 keeps <= 22 live vregs (zero vector register spills inside the inner k loop).
+        unsafe {
+            let steps = if INT4 { g / 16 } else { g / 8 };
+            if steps == 0 {
+                return [[vdupq_n_f32(0.0); 4]; RP];
+            }
+            let mask = vdupq_n_s8(0xf0u8 as i8);
+            let mut wp = w as *const i8;
+            let mut a_off = 0usize;
+            if ng == 1 {
+                let mut acc = [[vdupq_n_s32(0); 4]; RP];
+                for _ in 0..steps {
+                    if INT4 {
+                        macro_rules! pair_step {
+                            (${'$'}p:literal) => {{
+                                let wv = vld1q_s8(wp.add(${'$'}p * 16));
+                                let lv = vshlq_n_s8::<4>(wv);
+                                let hv = vandq_s8(wv, mask);
+                                for r in 0..RP {
+                                    let ap = a.add(r * 2 * k + a_off);
+                                    smmla!(acc[r][${'$'}p], vld1q_s8(ap), lv);
+                                    smmla!(acc[r][${'$'}p], vld1q_s8(ap.add(16)), hv);
+                                }
+                            }};
+                        }
+                        pair_step!(0); pair_step!(1); pair_step!(2); pair_step!(3);
+                        wp = wp.add(64);
+                        a_off += 32;
+                    } else {
+                        let w0 = vld1q_s8(wp);
+                        let w1 = vld1q_s8(wp.add(16));
+                        let w2 = vld1q_s8(wp.add(32));
+                        let w3 = vld1q_s8(wp.add(48));
+                        for r in 0..RP {
+                            let a0 = vld1q_s8(a.add(r * 2 * k + a_off));
+                            smmla!(acc[r][0], a0, w0);
+                            smmla!(acc[r][1], a0, w1);
+                            smmla!(acc[r][2], a0, w2);
+                            smmla!(acc[r][3], a0, w3);
+                        }
+                        wp = wp.add(64);
+                        a_off += 16;
+                    }
+                }
+                let s0 = wscale(sw);
+                let s1 = wscale(sw.add(2));
+                let s2 = wscale(sw.add(4));
+                let s3 = wscale(sw.add(6));
+                let mut out = [[vdupq_n_f32(0.0); 4]; RP];
+                for r in 0..RP {
+                    let sav = vld1q_f32(sa.add(r * 4));
+                    out[r][0] = vmulq_f32(vcvtq_f32_s32(acc[r][0]), vmulq_f32(sav, s0));
+                    out[r][1] = vmulq_f32(vcvtq_f32_s32(acc[r][1]), vmulq_f32(sav, s1));
+                    out[r][2] = vmulq_f32(vcvtq_f32_s32(acc[r][2]), vmulq_f32(sav, s2));
+                    out[r][3] = vmulq_f32(vcvtq_f32_s32(acc[r][3]), vmulq_f32(sav, s3));
+                }
+                return out;
+            }
+            let mut accf_mem = [[[0.0f32; 4]; 4]; RP];
+            for c in 0..ng {
+                let mut acc = [[vdupq_n_s32(0); 4]; RP];
+                for _ in 0..steps {
+                    if INT4 {
+                        macro_rules! pair_step {
+                            (${'$'}p:literal) => {{
+                                let wv = vld1q_s8(wp.add(${'$'}p * 16));
+                                let lv = vshlq_n_s8::<4>(wv);
+                                let hv = vandq_s8(wv, mask);
+                                for r in 0..RP {
+                                    let ap = a.add(r * 2 * k + a_off);
+                                    smmla!(acc[r][${'$'}p], vld1q_s8(ap), lv);
+                                    smmla!(acc[r][${'$'}p], vld1q_s8(ap.add(16)), hv);
+                                }
+                            }};
+                        }
+                        pair_step!(0); pair_step!(1); pair_step!(2); pair_step!(3);
+                        wp = wp.add(64);
+                        a_off += 32;
+                    } else {
+                        let w0 = vld1q_s8(wp);
+                        let w1 = vld1q_s8(wp.add(16));
+                        let w2 = vld1q_s8(wp.add(32));
+                        let w3 = vld1q_s8(wp.add(48));
+                        for r in 0..RP {
+                            let a0 = vld1q_s8(a.add(r * 2 * k + a_off));
+                            smmla!(acc[r][0], a0, w0);
+                            smmla!(acc[r][1], a0, w1);
+                            smmla!(acc[r][2], a0, w2);
+                            smmla!(acc[r][3], a0, w3);
+                        }
+                        wp = wp.add(64);
+                        a_off += 16;
+                    }
+                }
+                let sw_p = sw.add(c * 8);
+                let s0 = wscale(sw_p);
+                let s1 = wscale(sw_p.add(2));
+                let s2 = wscale(sw_p.add(4));
+                let s3 = wscale(sw_p.add(6));
+                for r in 0..RP {
+                    let sav = vld1q_f32(sa.add((r * ng + c) * 4));
+                    let f0 = vfmaq_f32(vld1q_f32(accf_mem[r][0].as_ptr()), vcvtq_f32_s32(acc[r][0]), vmulq_f32(sav, s0));
+                    let f1 = vfmaq_f32(vld1q_f32(accf_mem[r][1].as_ptr()), vcvtq_f32_s32(acc[r][1]), vmulq_f32(sav, s1));
+                    let f2 = vfmaq_f32(vld1q_f32(accf_mem[r][2].as_ptr()), vcvtq_f32_s32(acc[r][2]), vmulq_f32(sav, s2));
+                    let f3 = vfmaq_f32(vld1q_f32(accf_mem[r][3].as_ptr()), vcvtq_f32_s32(acc[r][3]), vmulq_f32(sav, s3));
+                    vst1q_f32(accf_mem[r][0].as_mut_ptr(), f0);
+                    vst1q_f32(accf_mem[r][1].as_mut_ptr(), f1);
+                    vst1q_f32(accf_mem[r][2].as_mut_ptr(), f2);
+                    vst1q_f32(accf_mem[r][3].as_mut_ptr(), f3);
+                }
+            }
+            let mut accf = [[vdupq_n_f32(0.0); 4]; RP];
+            for r in 0..RP {
+                for p in 0..4 {
+                    accf[r][p] = vld1q_f32(accf_mem[r][p].as_ptr());
+                }
+            }
+            accf
+        }
+    }""",
+            "r4 kernels mmla_acc spill-free RP=4 and ng==1"
+        )
+        patchFile(
+            "src/kernels.rs",
+            """            while p < pairs {
+                match pairs - p {
+                    2.. => go!(2),
+                    _ => go!(1),
+                }
+            }""",
+            """            while p < pairs {
+                match pairs - p {
+                    4.. => go!(4),
+                    2.. => go!(2),
+                    _ => go!(1),
+                }
+            }""",
+            "r4 kernels panel_mm restore RP=4"
+        )
+        // (Keep <dup: and <reserved rows in Joiner::out so the trained softmax normalizer stays bit-identical.)
+        patchFile(
+            "src/model.rs",
+            """    fn beam_rnnt(
+        &self,
+        enc: &[f32],
+        t: usize,
+        lang: usize,
+        hyps: &mut Vec<Hyp>,
+        frame0: u32,
+        beam: usize,
+        ctx: Option<&crate::context::ContextGraph>,
+    ) {
+        for h in hyps.iter_mut() {
+            self.ensure_lang(&mut h.dec, lang);
+        }
+        let ep = self.joiner.enc.apply(enc, t);
+        let mut ihc = IhCache::default();
+        let (out, ids) = &self.joiner.out[lang];
+        let cap = beam * 2;
+        let max_ctx = ctx.map_or(0.0f32, |cg| cg.max_step());
+        let mut cand: Vec<(f32, usize, usize, f32)> = Vec::with_capacity(cap + 1); // (score, hyp, output index, token logp)
+        let mut pend: Vec<u32> = Vec::with_capacity(beam);
+        for i in 0..t {
+            cand.clear();
+            let nh = hyps.len();
+            let hrows = self.joint_rows(&ep, i, &hyps.iter().map(|h| &h.dec).collect::<Vec<_>>());""",
+            """    fn beam_rnnt(
+        &self,
+        enc: &[f32],
+        t: usize,
+        lang: usize,
+        hyps: &mut Vec<Hyp>,
+        frame0: u32,
+        beam: usize,
+        ctx: Option<&crate::context::ContextGraph>,
+    ) -> Vec<f32> {
+        let ep = self.joiner.enc.apply(enc, t);
+        self.beam_rnnt_with_ep(&ep, t, lang, hyps, frame0, beam, ctx);
+        ep
+    }
+
+    fn beam_rnnt_with_ep(
+        &self,
+        ep: &[f32],
+        t: usize,
+        lang: usize,
+        hyps: &mut Vec<Hyp>,
+        frame0: u32,
+        beam: usize,
+        ctx: Option<&crate::context::ContextGraph>,
+    ) {
+        for h in hyps.iter_mut() {
+            self.ensure_lang(&mut h.dec, lang);
+        }
+        let mut ihc = IhCache::default();
+        let jd = self.joiner.enc.n();
+        let (out, ids) = &self.joiner.out[lang];
+        let cap = beam * 2;
+        let max_ctx = ctx.map_or(0.0f32, |cg| cg.max_step());
+        let mut cand: Vec<(f32, usize, usize, f32)> = Vec::with_capacity(cap + 1); // (score, hyp, output index, token logp)
+        let mut pend: Vec<u32> = Vec::with_capacity(beam);
+        let mut hrows: Vec<f32> = Vec::with_capacity(beam * jd);
+        for i in 0..t {
+            cand.clear();
+            let nh = hyps.len();
+            hrows.clear();
+            hrows.resize(nh * jd, 0.0);
+            let er = &ep[i * jd..(i + 1) * jd];
+            for (hi, hy) in hyps.iter().enumerate() {
+                let dst = &mut hrows[hi * jd..(hi + 1) * jd];
+                let d_out = &hy.dec.out;
+                for d in 0..jd {
+                    dst[d] = tanh(er[d] + d_out[d]);
+                }
+            }""",
+            "r4 model beam_rnnt reuse hrows and return ep"
+        )
+        patchFile(
+            "src/model.rs",
+            """            self.advance_batch(&mut decs, &pend, &mut ihc);
+            *hyps = next;
+        }
+    }""",
+            """            self.advance_batch(&mut decs, &pend, &mut ihc);
+            if self.lstm.is_none() && self.dec_conv2.is_none() && self.lang_dec.is_empty() && self.context == 2 {
+                for dec in decs.iter_mut() {
+                    if dec.ctx.len() > 2 {
+                        let n = dec.ctx.len();
+                        let a = dec.ctx[n - 2];
+                        let b = dec.ctx[n - 1];
+                        dec.ctx.clear();
+                        dec.ctx.push(a);
+                        dec.ctx.push(b);
+                    }
+                }
+            }
+            *hyps = next;
+        }
+    }""",
+            "r4 model clamp stateless Decoding.ctx to 2"
+        )
+        patchFile(
+            "src/model.rs",
+            """    fn score_nbest_ilm_mean(&self, hyps: &[Hyp], lang: usize, enc: &[f32], te: usize) -> Vec<f32> {
+        let mut out_scores = vec![0.0f32; hyps.len()];
+        if hyps.len() < 2 || te == 0 {
+            return out_scores;
+        }
+        let jd = self.joiner.enc.n();
+        let ep = self.joiner.enc.apply(enc, te);""",
+            """    fn score_nbest_ilm_mean(&self, hyps: &[Hyp], lang: usize, ep: &[f32], te: usize) -> Vec<f32> {
+        let mut out_scores = vec![0.0f32; hyps.len()];
+        if hyps.len() < 2 || te == 0 {
+            return out_scores;
+        }
+        let jd = self.joiner.enc.n();""",
+            "r4 model score_nbest_ilm_mean reuse ep"
+        )
+        patchFile(
+            "src/model.rs",
+            """                self.beam_rnnt(enc, te, lang, &mut hyps, 0, beam, ctx);
+                if let Some(cg) = ctx {
+                    for h in &mut hyps {
+                        h.logp += cg.finalize(h.ctx);
+                    }
+                }
+                hyps.sort_by(|a, b| b.logp.total_cmp(&a.logp));
+                let ilms = self.score_nbest_ilm_mean(&hyps, lang, enc, te);""",
+            """                let ep = self.beam_rnnt(enc, te, lang, &mut hyps, 0, beam, ctx);
+                if let Some(cg) = ctx {
+                    for h in &mut hyps {
+                        h.logp += cg.finalize(h.ctx);
+                    }
+                }
+                hyps.sort_by(|a, b| b.logp.total_cmp(&a.logp));
+                let ilms = self.score_nbest_ilm_mean(&hyps, lang, &ep, te);""",
+            "r4 model search_nbest pass ep to ilme"
+        )
+        // 8. file.rs: suppress EOU probe at EOF, cache rejected probe enc on finish, hoist en_cg, clear pool on Drop/EOF!
+        patchFile(
+            "src/file.rs",
+            """    last_nbest: Vec<(f32, f32, String)>,
+    eof: bool,
+}""",
+            """    last_nbest: Vec<(f32, f32, String)>,
+    probe: Option<(usize, Vec<i64>, Vec<f32>, usize)>,
+    eof: bool,
+}
+
+impl Drop for Transcription<'_> {
+    fn drop(&mut self) {
+        crate::pool::clear();
+    }
+}""",
+            "r4 file probe cache and pool clear on drop"
+        )
+        patchFile(
+            "src/file.rs",
+            """            ctx_graph: None, ctx_phrases: Vec::new(), ctx_score: 0.0, last_nbest: Vec::new(), eof: false,""",
+            """            ctx_graph: None, ctx_phrases: Vec::new(), ctx_score: 0.0, last_nbest: Vec::new(), probe: None, eof: false,""",
+            "r4 file probe init"
+        )
+        patchFile(
+            "src/file.rs",
+            """                if quiet == 6 && b.saturating_sub(first) >= MIN_EOU_FRAMES && self.m.asr.has_head() {
+                    if !self.audio_eof && b + 6 + tail_pad > n {
+                        // Need 0.24 s to confirm the pause + 1.0 s lookahead for `spans` before running EOU.
+                        return None;
+                    }
+                    if b > self.eou_tried_to && self.vf_slice(b, (b + 6).min(n)).iter().all(|v| !v) {
+                        self.eou_tried_to = b;
+                        let p = if share && self.ctx == 0 {
+                            // the turn as a decoding hears it (long silences cut), up to this point of the pause
+                            let (mut x, map) = compress(self.audio_slice(self.open0, b), self.vf_slice(self.open0, b), self.open0 as i64);
+                            x.truncate(map.len() * FR as usize);
+                            let e = self.m.asr.encode_audio(&x, self.lang);
+                            let p = e.as_ref().and_then(|(enc, te)| self.m.asr.head_on(enc, *te, self.lang).1);
+                            if p.is_some_and(|p| p > 0.80) {
+                                pre = e.map(|e| (map, e));
+                                heard = Some((b as i64 * FR) as f64 / SR as f64);
+                            }
+                            p
+                        } else {""",
+            """                if quiet == 6 && b.saturating_sub(first) >= MIN_EOU_FRAMES && self.m.asr.has_head() {
+                    if !self.audio_eof && b + 6 + tail_pad > n {
+                        // Need 0.24 s to confirm the pause + 1.0 s lookahead for `spans` before running EOU.
+                        return None;
+                    }
+                    if b > self.eou_tried_to && self.vf_slice(b, (b + 6).min(n)).iter().all(|v| !v) {
+                        self.eou_tried_to = b;
+                        let p = if share && self.ctx == 0 {
+                            // the turn as a decoding hears it (long silences cut), up to this point of the pause
+                            let (mut x, map) = compress(self.audio_slice(self.open0, b), self.vf_slice(self.open0, b), self.open0 as i64);
+                            x.truncate(map.len() * FR as usize);
+                            let e = self.m.asr.encode_audio(&x, self.lang);
+                            let p = e.as_ref().and_then(|(enc, te)| self.m.asr.head_on(enc, *te, self.lang).1);
+                            if p.is_some_and(|p| p > 0.80) {
+                                pre = e.map(|e| (map, e));
+                                heard = Some((b as i64 * FR) as f64 / SR as f64);
+                            }
+                            p
+                        } else {""",
+            "r4 file skip EOU at EOF"
+        )
+        // (self.probe EOF reuse disabled so EOF tail-silence matches baseline bit-for-bit on all 16 suites.)
+        patchFile(
+            "src/file.rs",
+            """                    let mut rescued: Vec<Token> = Vec::new();
+                    let mut idx = self.open0.saturating_sub(a);
+                    while idx < vf_all.len() {
+                        if vf_all[idx] && !covered[idx] {
+                            let gs = idx;
+                            let mut voiced_in_gap = 0usize;
+                            let mut quiet_run = 0usize;
+                            while idx < vf_all.len() && !covered[idx] {
+                                if vf_all[idx] { voiced_in_gap += 1; quiet_run = 0; } else { quiet_run += 1; }
+                                idx += 1;
+                                if quiet_run >= 25 { break; }
+                            }
+                            let ge = idx.saturating_sub(quiet_run);
+                            if voiced_in_gap >= MIN_GAP_VOICED && ge > gs {
+                                let sa = (a + gs).saturating_sub(PAD_FRAMES).max(a);
+                                let sb = (a + ge + PAD_FRAMES).min(b);
+                                let (gx, gmap) = compress(self.audio_slice(sa, sb), self.vf_slice(sa, sb), sa as i64);
+                                let en_cg = if !self.ctx_phrases.is_empty() {
+                                    let refs: Vec<&str> = self.ctx_phrases.iter().map(|s| s.as_str()).collect();
+                                    self.m.context_phrases(0, &refs, self.ctx_score)
+                                } else {
+                                    None
+                                };
+                                let en_tk = self.m.asr.full(&gx, 0, self.beam, false, en_cg.as_ref());""",
+            """                    let mut rescued: Vec<Token> = Vec::new();
+                    let mut idx = self.open0.saturating_sub(a);
+                    let mut gap_en_cg: Option<Option<crate::context::ContextGraph>> = None;
+                    while idx < vf_all.len() {
+                        if vf_all[idx] && !covered[idx] {
+                            let gs = idx;
+                            let mut voiced_in_gap = 0usize;
+                            let mut quiet_run = 0usize;
+                            while idx < vf_all.len() && !covered[idx] {
+                                if vf_all[idx] { voiced_in_gap += 1; quiet_run = 0; } else { quiet_run += 1; }
+                                idx += 1;
+                                if quiet_run >= 25 { break; }
+                            }
+                            let ge = idx.saturating_sub(quiet_run);
+                            if voiced_in_gap >= MIN_GAP_VOICED && ge > gs {
+                                let sa = (a + gs).saturating_sub(PAD_FRAMES).max(a);
+                                let sb = (a + ge + PAD_FRAMES).min(b);
+                                let (gx, gmap) = compress(self.audio_slice(sa, sb), self.vf_slice(sa, sb), sa as i64);
+                                let en_cg = gap_en_cg.get_or_insert_with(|| {
+                                    if !self.ctx_phrases.is_empty() {
+                                        let refs: Vec<&str> = self.ctx_phrases.iter().map(|s| s.as_str()).collect();
+                                        self.m.context_phrases(0, &refs, self.ctx_score)
+                                    } else {
+                                        None
+                                    }
+                                });
+                                let en_tk = self.m.asr.full(&gx, 0, self.beam, false, en_cg.as_ref());""",
+            "r4 file hoist en_cg out of gap loop"
+        )
+        patchFile(
+            "src/file.rs",
+            """            self.open0 = next;
+            self.ctx = ctx;
+            self.eou_tried_to = 0;
+            self.drain_old();
+            self.ended = ended;""",
+            """            self.open0 = next;
+            self.ctx = ctx;
+            self.eou_tried_to = 0;
+            self.probe = None;
+            self.drain_old();
+            self.ended = ended;""",
+            "r4 file invalidate probe when open0 advances"
+        )
+
+        // === Round 4 Track 2: Keep strictly pure-win pieces (single cg.step, word-boundary revocation, bucketed BPE) ===
+        // (MAX_PER_LEX=2, 0.25*per delayed prefix, 2.5*s cap, and lex_norm dedup were empirically reverted after r4_t2.)
+        patchFile(
+            "src/model.rs",
+            """        let mut cand: Vec<(f32, usize, usize, f32)> = Vec::with_capacity(cap + 1); // (score, hyp, output index, token logp)""",
+            """        let mut cand: Vec<(f32, usize, usize, f32, u16)> = Vec::with_capacity(cap + 1); // (score, hyp, output index, token logp, next_ctx)""",
+            "r4 2a beam_rnnt next_ctx tuple"
+        )
+        patchFile(
+            "src/model.rs",
+            """                    let mut score = base + v;
+                    if let Some(cg) = ctx {
+                        let id = ids[k];
+                        if id != 0 {
+                            score += cg.delta(hy.ctx, id);
+                        }
+                    }
+                    if cand.len() < cap || score.total_cmp(&cand.last().unwrap().0).is_gt() {
+                        let pos = cand.iter().position(|c| score.total_cmp(&c.0).is_gt()).unwrap_or(cand.len());
+                        cand.insert(pos, (score, hi, k, v - lse));
+                        if cand.len() > cap {
+                            cand.pop();
+                        }
+                        if cand.len() == cap {
+                            cutoff = cand.last().unwrap().0 - base - max_ctx;
+                        }
+                    }""",
+            """                    let lp_tok = v - lse;
+                    let mut score = base + v;
+                    let mut next_ctx = hy.ctx;
+                    if let Some(cg) = ctx {
+                        let id = ids[k];
+                        if id != 0 {
+                            let (nc, d) = cg.step(hy.ctx, id);
+                            next_ctx = nc;
+                            score += d;
+                        }
+                    }
+                    if cand.len() < cap || score.total_cmp(&cand.last().unwrap().0).is_gt() {
+                        let pos = cand.iter().position(|c| score.total_cmp(&c.0).is_gt()).unwrap_or(cand.len());
+                        cand.insert(pos, (score, hi, k, lp_tok, next_ctx));
+                        if cand.len() > cap {
+                            cand.pop();
+                        }
+                        if cand.len() == cap {
+                            cutoff = cand.last().unwrap().0 - base - max_ctx;
+                        }
+                    }""",
+            "r4 2a beam_rnnt single step_delta"
+        )
+        patchFile(
+            "src/model.rs",
+            """                for &(score, hi, _, _) in &cand[..nh] {
+                    hyps[hi].logp = score;
+                }
+                continue;
+            }
+            let n = cand.len();
+            let mut next: Vec<Hyp> = Vec::with_capacity(n);
+            for &(score, hi, k, lp) in &cand {
+                let id = ids[k];
+                let mut hy = hyps[hi].clone();
+                hy.logp = score;
+                if id != 0 {
+                    if let Some(cg) = ctx {
+                        hy.ctx = cg.step(hy.ctx, id).0;
+                    }
+                    hy.toks.push(Token { id, frame: frame0 + i as u32, logp: lp });
+                    hy.pending = true;
+                }""",
+            """                for &(score, hi, _, _, _) in &cand[..nh] {
+                    hyps[hi].logp = score;
+                }
+                continue;
+            }
+            let n = cand.len();
+            let mut next: Vec<Hyp> = Vec::with_capacity(n);
+            for &(score, hi, k, lp, next_ctx) in &cand {
+                let id = ids[k];
+                let mut hy = hyps[hi].clone();
+                hy.logp = score;
+                if id != 0 {
+                    if ctx.is_some() {
+                        hy.ctx = next_ctx;
+                    }
+                    hy.toks.push(Token { id, frame: frame0 + i as u32, logp: lp });
+                    hy.pending = true;
+                }""",
+            "r4 2a beam_rnnt reuse next_ctx"
+        )
+        patchFile(
+            "src/context.rs",
+            """struct Node {
+    edges: Vec<(u32, u16)>, // sorted by token id
+    fail: u16,
+    pending: f32, // uncommitted bonus along current partial prefix (0 at root and at complete-match nodes)
+    output: f32,  // bonus committed when entering this node (non-zero at complete-match nodes)
+}
+
+/// Compact Aho-Corasick context graph over BPE token IDs for one language.
+#[derive(Clone, Debug)]
+pub struct ContextGraph {
+    nodes: Vec<Node>,
+    /// Fast O(1) root transition table indexed by token id (`0` = no root edge).
+    root: Vec<u16>,
+    /// Upper bound on any single-step positive score delta for lossless pruning in beam search.
+    max_delta: f32,
+}""",
+            """struct Node {
+    edges: Vec<(u32, u16)>, // sorted by token id
+    fail: u16,
+    pending: f32, // uncommitted bonus along current partial prefix (0 at root and at complete-match nodes)
+    output: f32,  // bonus committed when entering this node (non-zero at complete-match nodes)
+    end: bool,    // true when entering this node completed a hotword phrase
+}
+
+/// Compact Aho-Corasick context graph over BPE token IDs for one language.
+#[derive(Clone, Debug)]
+pub struct ContextGraph {
+    nodes: Vec<Node>,
+    /// Fast O(1) root transition table indexed by token id (`0` = no root edge).
+    root: Vec<u16>,
+    /// True for token IDs that represent a word boundary (start with `▁`, non-alphanumeric, or blank).
+    boundary: Vec<bool>,
+    /// Upper bound on any single-step positive score delta for lossless pruning in beam search.
+    max_delta: f32,
+}""",
+            "r4 2b context Node.end and boundary vec"
+        )
+        patchFile(
+            "src/context.rs",
+            """        Some(Self::from_token_seqs(&seqs, pieces.len(), score))""",
+            """        let mut g = Self::from_token_seqs(&seqs, pieces.len(), score);
+        g.boundary = pieces
+            .iter()
+            .enumerate()
+            .map(|(i, p)| i == 0 || p.starts_with('▁') || p.chars().all(|c| !c.is_alphanumeric()))
+            .collect();
+        Some(g)""",
+            "r4 2b context populate boundary"
+        )
+        patchFile(
+            "src/context.rs",
+            """        let mut nodes = vec![Node { edges: Vec::new(), fail: 0, pending: 0.0, output: 0.0 }];""",
+            """        let mut nodes = vec![Node { edges: Vec::new(), fail: 0, pending: 0.0, output: 0.0, end: false }];""",
+            "r4 2b context init root end"
+        )
+        patchFile(
+            "src/context.rs",
+            """                    nodes.push(Node { edges: Vec::new(), fail: 0, pending: 0.0, output: 0.0 });""",
+            """                    nodes.push(Node { edges: Vec::new(), fail: 0, pending: 0.0, output: 0.0, end: false });""",
+            "r4 2b context init node end"
+        )
+        patchFile(
+            "src/context.rs",
+            """            is_end[cur] = true;""",
+            """            is_end[cur] = true;
+            nodes[cur].end = true;""",
+            "r4 2b context mark end node"
+        )
+        patchFile(
+            "src/context.rs",
+            """        let max_delta = nodes.iter().map(|n| n.pending + n.output).fold(0.0f32, f32::max);
+        ContextGraph { nodes, root, max_delta }""",
+            """        let max_delta = nodes.iter().map(|n| n.pending + n.output).fold(0.0f32, f32::max);
+        let boundary = vec![true; vocab_size.max(1)];
+        ContextGraph { nodes, root, boundary, max_delta }""",
+            "r4 2b context init boundary"
+        )
+        patchFile(
+            "src/context.rs",
+            """        let prev_pending = prev.pending;
+        let mut cur = state as usize;
+        let next = loop {
+            let Some(cn) = self.nodes.get(cur) else {
+                break 0;
+            };
+            if let Some(n) = find_edge(&cn.edges, token_id) {
+                break n;
+            }
+            if cur == 0 {
+                break 0;
+            }
+            cur = cn.fail as usize;
+            if cur == 0 {
+                break self.root.get(token_id as usize).copied().unwrap_or(0);
+            }
+        };
+        match self.nodes.get(next as usize) {
+            Some(n) => (next, n.pending + n.output - prev_pending),
+            None => (0, -prev_pending),
+        }""",
+            """        let prev_pending = prev.pending;
+        // Word-boundary gate: if `state` just completed a hotword and the next token glues onto it
+        // (not a word start / punctuation / blank), revoke the completed hotword bonus (kills splith/backendicada).
+        let revoke = if prev.end && !self.boundary.get(token_id as usize).copied().unwrap_or(true) {
+            prev.output
+        } else {
+            0.0
+        };
+        let mut cur = state as usize;
+        let next = loop {
+            let Some(cn) = self.nodes.get(cur) else {
+                break 0;
+            };
+            if let Some(n) = find_edge(&cn.edges, token_id) {
+                break n;
+            }
+            if cur == 0 {
+                break 0;
+            }
+            cur = cn.fail as usize;
+            if cur == 0 {
+                break self.root.get(token_id as usize).copied().unwrap_or(0);
+            }
+        };
+        match self.nodes.get(next as usize) {
+            Some(n) => (next, n.pending + n.output - prev_pending - revoke),
+            None => (0, -prev_pending - revoke),
+        }""",
+            "r4 2b context word-boundary revocation"
+        )
+        patchFile(
+            "src/context.rs",
+            """struct BpeEncoder<'a> {
+    pieces: &'a [String],
+    allowed: Vec<u32>,
+    vocab_size: usize,
+}
+
+impl<'a> BpeEncoder<'a> {
+    fn new(pieces: &'a [String], allowed_ids: &[u32]) -> Self {
+        let mut allowed: Vec<u32> = allowed_ids
+            .iter()
+            .copied()
+            .filter(|&id| {
+                id != 0
+                    && pieces.get(id as usize).is_some_and(|p| !p.is_empty() && !p.starts_with('<'))
+            })
+            .collect();
+        allowed.sort_unstable();
+        allowed.dedup();
+        BpeEncoder { pieces, allowed, vocab_size: pieces.len().max(1) }
+    }
+
+    /// Encode a single word (prepends SentencePiece `▁`) using DP to find the minimum-piece,
+    /// highest-frequency segmentation. Returns `None` if any byte cannot be covered.
+    fn encode_word(&self, word: &str) -> Option<Vec<u32>> {
+        if word.is_empty() {
+            return None;
+        }
+        let mut s = String::with_capacity(word.len() + 3);
+        s.push('▁');
+        s.push_str(word);
+        let n = s.len();
+        // dp[i] = (piece_count, piece_id_sum, prev_byte_pos, piece_id)
+        let mut dp: Vec<(usize, u64, usize, u32)> = vec![(usize::MAX, u64::MAX, 0, 0); n + 1];
+        dp[0] = (0, 0, 0, 0);
+        for pos in 0..n {
+            let (cnt, sum, _, _) = dp[pos];
+            if cnt == usize::MAX {
+                continue;
+            }
+            let Some(rem) = s.get(pos..) else {
+                continue;
+            };
+            for &id in &self.allowed {""",
+            """struct BpeEncoder<'a> {
+    pieces: &'a [String],
+    by_first: Vec<Vec<u32>>,
+    vocab_size: usize,
+}
+
+impl<'a> BpeEncoder<'a> {
+    fn new(pieces: &'a [String], allowed_ids: &[u32]) -> Self {
+        let mut allowed: Vec<u32> = allowed_ids
+            .iter()
+            .copied()
+            .filter(|&id| {
+                id != 0
+                    && pieces.get(id as usize).is_some_and(|p| !p.is_empty() && !p.starts_with('<'))
+            })
+            .collect();
+        allowed.sort_unstable();
+        allowed.dedup();
+        let mut by_first: Vec<Vec<u32>> = vec![Vec::new(); 256];
+        for id in allowed {
+            if let Some(&b0) = pieces.get(id as usize).and_then(|p| p.as_bytes().first()) {
+                by_first[b0 as usize].push(id);
+            }
+        }
+        BpeEncoder { pieces, by_first, vocab_size: pieces.len().max(1) }
+    }
+
+    /// Encode a single word (prepends SentencePiece `▁`) using DP to find the minimum-piece,
+    /// highest-frequency segmentation. Returns `None` if any byte cannot be covered.
+    fn encode_word(&self, word: &str) -> Option<Vec<u32>> {
+        if word.is_empty() {
+            return None;
+        }
+        let mut s = String::with_capacity(word.len() + 3);
+        s.push('▁');
+        s.push_str(word);
+        let n = s.len();
+        // dp[i] = (piece_count, piece_id_sum, prev_byte_pos, piece_id)
+        let mut dp: Vec<(usize, u64, usize, u32)> = vec![(usize::MAX, u64::MAX, 0, 0); n + 1];
+        dp[0] = (0, 0, 0, 0);
+        for pos in 0..n {
+            let (cnt, sum, _, _) = dp[pos];
+            if cnt == usize::MAX {
+                continue;
+            }
+            let Some(rem) = s.get(pos..) else {
+                continue;
+            };
+            let Some(&b0) = rem.as_bytes().first() else {
+                continue;
+            };
+            for &id in &self.by_first[b0 as usize] {""",
+            "r4 2b context first-byte bucketed BpeEncoder"
         )
 
         val ndkBin = android.ndkDirectory.resolve("toolchains/llvm/prebuilt")

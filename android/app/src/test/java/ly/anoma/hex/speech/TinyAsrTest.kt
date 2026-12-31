@@ -394,6 +394,62 @@ class TinyAsrTest {
         val customOpts = options().copy(vocabulary = listOf("FastAPI"))
         val customPiece = "-9.0\u001Fuso fastapí ahora\u001E-10.1\u001Fuso FastAPI ahora".encodeToByteArray()
         assertEquals("uso FastAPI ahora", joinTinyAsrPieces(arrayOf(customPiece), customOpts, isKnown))
+
+        // Compound-join allowlist (Case 1): "back end" -> "backend" is allowed when OOVs do not increase.
+        val joinPiece = "-10.0\u001F-15.0\u001FAbro el back end hoy.\u001E-10.1\u001F-15.0\u001FAbro el backend hoy."
+        assertEquals("Abro el backend hoy.", selectTinyAsrCandidate(joinPiece, lm))
+
+        // Faro NWP ES tie-breaker Rule A (OOV -> IV) and Rule B (bidirectional IV -> IV).
+        val fakeNwp = object : ly.anoma.hex.typing.NeuralLanguageModel {
+            override val language = "es"
+            override fun predict(contextWords: List<String>, prefix: String, limit: Int) = emptyList<String>()
+            override fun scoreWords(contextWords: List<String>, candidates: List<String>): FloatArray =
+                FloatArray(candidates.size) { i ->
+                    when (candidates[i]) {
+                        "peino" -> Float.NaN
+                        "pedido" -> -9.2f
+                        "ayer" -> -11.0f
+                        "hallar" -> -5.0f
+                        "ket" -> Float.NaN
+                        "que" -> -4.0f
+                        else -> Float.NaN
+                    }
+                }
+            override fun scoreReplacements(contextWords: List<String>, words: List<String>, nextWord: String): FloatArray {
+                val n = words.size
+                val out = FloatArray(n * 2) { Float.NaN }
+                val base = scoreWords(contextWords, words)
+                for (i in 0 until n) out[i] = base[i]
+                if (nextWord == "una") {
+                    for (i in 0 until n) {
+                        out[n + i] = when (words[i]) {
+                            "ayer" -> -8.0f
+                            "hallar" -> -2.0f
+                            else -> Float.NaN
+                        }
+                    }
+                }
+                return out
+            }
+        }
+        val ruleA = "-10.0\u001F-15.0\u001FEl peino cuesta quince euros.\u001E-10.5\u001F-15.0\u001FEl pedido cuesta quince euros."
+        assertEquals("El pedido cuesta quince euros.", selectTinyAsrCandidate(ruleA, lm, neuralLm = fakeNwp))
+
+        // Rule A respects len(w0) >= 4 guard (test neuralTieBreak in isolation with a flat LM).
+        val flatLm = object : TinyAsrLm {
+            override fun isKnown(word: String) = true
+            override fun bilingualCost(prev: String?, word: String) = null
+        }
+        val ruleAShort = "-10.0\u001F-15.0\u001FHabla de ket hoy aquí.\u001E-10.3\u001F-15.0\u001FHabla de que hoy aquí."
+        assertEquals("Habla de ket hoy aquí.", selectTinyAsrCandidate(ruleAShort, flatLm, neuralLm = fakeNwp))
+
+        // Rule B uses bidirectional scoreReplacements: 0.6 * ((-5 - -11) + (-2 - -8)) - 1.2 = 6.0 > 2.0.
+        val ruleB = "-10.0\u001F-15.0\u001FQuiero ayer una solución mejor.\u001E-11.2\u001F-15.0\u001FQuiero hallar una solución mejor."
+        assertEquals("Quiero hallar una solución mejor.", selectTinyAsrCandidate(ruleB, lm, neuralLm = fakeNwp))
+
+        // Rule A protects user knownTerms (test neuralTieBreak in isolation with flatLm).
+        val ruleAProtected = "-10.0\u001F-15.0\u001FEl peino cuesta quince euros.\u001E-10.5\u001F-15.0\u001FEl pedido cuesta quince euros."
+        assertEquals("El peino cuesta quince euros.", selectTinyAsrCandidate(ruleAProtected, flatLm, knownTerms = setOf("peino"), neuralLm = fakeNwp))
     }
 
     @Test fun personalDictationHintsFilterDomainTermsAndStayOutOfForcedVocabulary() {
@@ -420,13 +476,13 @@ class TinyAsrTest {
         val translated = options(translate = true).copy(vocabulary = listOf("Euskadi")).withPersonalHints(extracted)
         assertEquals(listOf("Euskadi"), translated.recognitionHints)
 
-        // Combined recognitionHints never exceed MAX_RECOGNITION_HINTS (108).
+        // Combined recognitionHints never exceed MAX_RECOGNITION_HINTS (108), reserving headroom for personal hints.
         val many = (1..100).map { "Term$it" }
         val extra = (1..25).map { "Personal$it" }
         val capped = options().copy(vocabulary = many).withPersonalHints(extra)
         assertEquals(SpeechOptions.MAX_RECOGNITION_HINTS, capped.recognitionHints.size)
         assertEquals("Term1", capped.recognitionHints.first())
-        assertEquals("Personal8", capped.recognitionHints.last())
+        assertEquals("Personal25", capped.recognitionHints.last())
     }
 
     @Test fun spanishPausePeriodRepairFixesMidSentencePausesWithoutBreakingRealSentences() {

@@ -25,13 +25,20 @@ internal data class FrameLevel(val quiet: Boolean, val speech: Boolean)
  * digital zeros pull the floor down to [LOWEST_FLOOR_DB] and make room noise look like speech for ~15 s. */
 internal class SpeechFrames {
     private var floorDb: Double? = null
+    private var warmupFrames = 0
 
     fun classify(pcm: ShortArray, offset: Int, count: Int): FrameLevel {
         val level = levelDb(pcm, offset, count)
         if (level <= DIGITAL_SILENCE_DB) return FrameLevel(quiet = true, speech = false)
         val prev = floorDb
-        val floor = if (prev != null && level >= prev) prev + FLOOR_RISE_DB_PER_FRAME else maxOf(level, LOWEST_FLOOR_DB)
+        val floor = when {
+            prev == null -> maxOf(level, LOWEST_FLOOR_DB)
+            warmupFrames < 4 && level < prev -> maxOf(level, LOWEST_FLOOR_DB)
+            level >= prev -> prev + FLOOR_RISE_DB_PER_FRAME
+            else -> maxOf(level, LOWEST_FLOOR_DB)
+        }
         floorDb = floor
+        if (warmupFrames < 4) warmupFrames++
         return FrameLevel(
             quiet = quietAt(level, floor),
             speech = level > maxOf(floor + SPEECH_MARGIN_DB, MINIMUM_SPEECH_DB),
