@@ -151,14 +151,12 @@ val prepareTinyAsr by tasks.registering {
             srcDir.deleteRecursively()
         }
 
-        if (!srcDir.resolve("Cargo.toml").isFile) {
-            srcDir.deleteRecursively()
-            srcDir.mkdirs()
-            val extract = ProcessBuilder("tar", "-xzf", tarball.absolutePath, "--strip-components=1", "-C", srcDir.absolutePath)
-                .redirectErrorStream(true).start()
-            val extractOut = extract.inputStream.bufferedReader().readText()
-            check(extract.waitFor() == 0) { "Failed to extract TinyASR tarball: $extractOut" }
-        }
+        srcDir.deleteRecursively()
+        srcDir.mkdirs()
+        val extract = ProcessBuilder("tar", "-xzf", tarball.absolutePath, "--strip-components=1", "-C", srcDir.absolutePath)
+            .redirectErrorStream(true).start()
+        val extractOut = extract.inputStream.bufferedReader().readText()
+        check(extract.waitFor() == 0) { "Failed to extract TinyASR tarball: $extractOut" }
         // Keep Cargo from treating the repo's root Cargo.toml as a parent workspace.
         val cargoToml = srcDir.resolve("Cargo.toml")
         val cargoText = cargoToml.readText()
