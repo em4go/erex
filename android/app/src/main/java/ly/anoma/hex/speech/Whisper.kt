@@ -28,7 +28,7 @@ internal interface SpeechStream {
 internal interface Recognizer {
     /** Loads the model [options] dictate with ahead of a dictation, while it records (on the transcription thread).
      * Returns whether it read a model, false when the one it needs was already loaded. */
-    fun prepare(options: SpeechOptions): Boolean = false
+    fun prepare(options: SpeechOptions, job: Long = 0L): Boolean = false
     /** Opens a native incremental stream for engines that manage their own segmentation (TinyASR), or null. */
     fun openStream(options: SpeechOptions, job: Long): SpeechStream? = null
     /** [job] names this decode, so [abort] can stop it. */
@@ -58,7 +58,8 @@ internal fun cohereFitsMemory(availMem: Long, lowMemory: Boolean) = !lowMemory &
 internal fun coherePacksWeights(availMem: Long, lowMemory: Boolean) = !lowMemory && availMem >= COHERE_REPACK_MIN_AVAIL_MEMORY
 
 internal class LocalSpeech(private val app: Context) : Recognizer {
-    override fun prepare(options: SpeechOptions) = SpeechModel.prepare(app, engineFor(options))
+    override fun prepare(options: SpeechOptions, job: Long) = SpeechModel.prepare(
+        app, engineFor(options), options.spoken.code.takeIf { options.candidates.size <= 1 }, job)
     override fun openStream(options: SpeechOptions, job: Long): SpeechStream? =
         if (engineFor(options) == Engine.TinyAsr) SpeechModel.openTinyAsrStream(app, options, job) else null
     override fun decode(pcm: ShortArray, count: Int, options: SpeechOptions, job: Long): Heard {
@@ -98,6 +99,8 @@ internal object SpeechModel {
     private var parakeet = 0L
     /** Which Parakeet model is currently loaded in [parakeet], or null when none is loaded. */
     private var parakeetKind: Engine? = null
+    /** Whether the currently loaded Parakeet/Cohere session was opened with CPU_REPACK enabled. */
+    private var parakeetPacked = false
     /** Whether libhexenglish.so has been loaded in this process: until then nothing touches [Parakeet]. */
     @Volatile private var englishUsed = false
     /** Active TinyASR models handle (Labs › Fast Spanish dictation), while it is loaded. */
@@ -152,7 +155,7 @@ internal object SpeechModel {
     /** Models opened since the process started (today's or the faster one), so a caller can tell whether a load read one. */
     private var opened = 0L
 
-    @Synchronized fun prepare(app: Context, engine: Engine): Boolean {
+    @Synchronized fun prepare(app: Context, engine: Engine, language: String? = null, job: Long = 0L): Boolean {
         val before = opened
         when (engine) {
             Engine.Standard -> { load(app); ensurePool() }
@@ -166,7 +169,7 @@ internal object SpeechModel {
                 if (unavailable != null && engine == Engine.English) { load(app); ensurePool() }
                 // Cohere initializes its scheduler, KV cache and persistent threadpool lazily on the first decode;
                 // do a short discardable warm-up now, while the person is still speaking.
-                if (engine == Engine.Ultra && unavailable == null && opened != before) warmUpUltra()
+                if (engine == Engine.Ultra && unavailable == null && opened != before) warmUpUltra(language, job)
             }
         }
         keep()
@@ -447,11 +450,18 @@ internal object SpeechModel {
         }
         parakeet = loadedSession
         parakeetKind = kind
+        parakeetPacked = pack
         englishUsed = true
+        if (BuildConfig.DEBUG && kind == Engine.Ultra) {
+            Log.d("HexSpeech", "cohere loaded pack=$pack threads=$threads")
+        }
         return null
     }
 
-    private fun freeParakeet() { if (parakeet != 0L) Parakeet.free(parakeet); parakeet = 0L; parakeetKind = null }
+    private fun freeParakeet() {
+        if (parakeet != 0L) Parakeet.free(parakeet)
+        parakeet = 0L; parakeetKind = null; parakeetPacked = false
+    }
 
     /** Opens TinyASR (Labs › Fast Spanish dictation), freeing any other loaded model. */
     private fun openTinyAsr(app: Context): EnglishResult.Unavailable? {
@@ -589,12 +599,12 @@ internal object SpeechModel {
     }
 
     /** A tiny discardable Cohere decode to build its lazy scheduler/KV/threadpool while the user speaks;
-     * output, timings and usage are ignored. */
-    private fun warmUpUltra() {
-        if (parakeet == 0L) return
+     * output, timings and usage are ignored. Uses the dictation's [job] so cancelling aborts it promptly. */
+    private fun warmUpUltra(language: String?, job: Long) {
+        if (parakeet == 0L || (job != 0L && abandoned == job)) return
         try {
             val pcm = ShortArray(8_000)
-            Parakeet.decode(parakeet, pcm, pcm.size, null, "en", false, 0L)
+            Parakeet.decode(parakeet, pcm, pcm.size, null, language, false, job)
         } catch (_: Throwable) {}
     }
 

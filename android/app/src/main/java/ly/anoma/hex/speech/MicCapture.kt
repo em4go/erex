@@ -91,6 +91,45 @@ internal const val SEAM_REDECODE_MAX_MS = 24_000
 /** Said when a surface with a duration cap (`maxDurationMs`) ends a recording. */
 internal const val STOPPED_AT_LIMIT_NOTE = "Stopped at 1 minute"
 
+internal enum class SpeculativeEouAction { None, Start, Abort }
+
+/** Pure state machine for abortable end-of-utterance speculative decode (Cohere Nano only).
+ * Starts once after at least [minSpeechMs] of speech followed by [pauseMs] of trailing silence
+ * (within [maxSegMs]). Immediately emits [SpeculativeEouAction.Abort] if voice resumes so there
+ * are zero mid-sentence cuts or spurious periods, and re-arms for the next pause. */
+internal class SpeculativeEouTracker(
+    private val rate: Int = 16_000,
+    private val minSpeechMs: Int = 800,
+    private val pauseMs: Int = 380,
+    private val maxSegMs: Int = 20_000,
+) {
+    private var armed = false
+
+    fun block(firstSample: Int, lastSample: Int, segCount: Int, isVoiced: Boolean): SpeculativeEouAction {
+        if (armed) {
+            if (isVoiced) {
+                armed = false
+                return SpeculativeEouAction.Abort
+            }
+            return SpeculativeEouAction.None
+        }
+        if (firstSample < 0) return SpeculativeEouAction.None
+        val speechSamples = lastSample - firstSample
+        val silenceSamples = segCount - lastSample
+        if (speechSamples >= rate.toLong() * minSpeechMs / 1000 &&
+            silenceSamples >= rate.toLong() * pauseMs / 1000 &&
+            segCount <= rate.toLong() * maxSegMs / 1000) {
+            armed = true
+            return SpeculativeEouAction.Start
+        }
+        return SpeculativeEouAction.None
+    }
+
+    fun reset() {
+        armed = false
+    }
+}
+
 /** Whether a previous segment ending in `?`, an ellipsis (`...`/`…`), or a blank/failed gap should be
  * decoded together with the next segment within [SEAM_REDECODE_MAX_MS]. */
 internal fun canMergeSeam(prevText: String, prevSamples: Int, nextSamples: Int,
@@ -390,6 +429,12 @@ internal class MicCapture(
         @Volatile var streamFailed = false
         /** Retained PCM for native-stream fallback, keeping chunks pushed before a mid-flight or finish failure. */
         val streamFallback = StreamFallbackBuffer(16_000L * SEGMENT_PENDING_MAX_MS / 1000)
+        /** Index of a previous segment whose joint merge with the next segment already failed (skip retry in redecodeSeams). */
+        @Volatile var failedMergeStart = -1
+        /** Abortable speculative EOU decode state for Engine.Ultra (Cohere Nano). */
+        class SpeculativeResult(val job: Long, val speechLast: Int, val heard: Heard, val spent: SpeechModel.Spent?)
+        @Volatile var specActiveJob = 0L
+        @Volatile var specResult: SpeculativeResult? = null
         /** Per-stage timings (numbers only) for Diagnostics and the debug timing log. */
         val stages = DictationStages()
     }
@@ -438,7 +483,7 @@ internal class MicCapture(
         transcriber.execute {
             try {
                 if (!ticket.cancelled) {
-                    ticket.prepareLoaded = recognizer.prepare(ticket.options)
+                    ticket.prepareLoaded = recognizer.prepare(ticket.options, ticket.job)
                     ticket.preparedAt = System.nanoTime()
                     if (formatWarmed.compareAndSet(false, true)) {
                         try {
@@ -478,7 +523,11 @@ internal class MicCapture(
             if (ticket.sounds && ticket.startSounded) DictationSounds.play(SoundCue.Cancel)
             ticket.cancelled = true
             active = null
-            if (decoding === ticket) recognizer.abort(ticket.job)
+            val specJob = ticket.specActiveJob
+            ticket.specActiveJob = 0L
+            ticket.specResult = null
+            if (specJob != 0L) recognizer.abort(specJob)
+            recognizer.abort(ticket.job)
             closeStreamSoon(ticket)
             publish(current())
         } else cancel(sound = true)
@@ -504,7 +553,13 @@ internal class MicCapture(
         active = null
         pending.forEach { it.cancelled = true }
         queue.removeAll(pending.toSet())
-        decoding?.takeIf { it.cancelled }?.let { recognizer.abort(it.job) }
+        gone.forEach { t ->
+            val specJob = t.specActiveJob
+            t.specActiveJob = 0L
+            t.specResult = null
+            if (specJob != 0L) recognizer.abort(specJob)
+            recognizer.abort(t.job)
+        }
         gone.forEach(::closeStreamSoon)
         if (queue.isEmpty()) publish(SpeechPhase.Idle)
     }
@@ -659,6 +714,7 @@ internal class MicCapture(
             var text: String? = null
             var skippedForSize = false
             while (attempts <= pieces.size) {
+                if (window.start == ticket.failedMergeStart && window.end == window.start + 2) break
                 val rawAudio = SegmentSeams.audio(pieces, window) ?: break
                 if (rawAudio.size > maxSamples) { skippedForSize = true; break }
                 val audio = trimAndPadForDecode(rawAudio)
@@ -801,6 +857,7 @@ internal class MicCapture(
                 }
                 return
             }
+            ticket.failedMergeStart = lastIdx
         }
         val audio = pretrimmed ?: trimAndPadForDecode(rawSeg)
         val decoded = recognizer.decode(audio, audio.size, ticket.options, ticket.job)
@@ -947,11 +1004,14 @@ internal class MicCapture(
      * [skipFinal]: the final segment held no voiced block (the dictation ended right after a seal), so there
      * is nothing in it to decode — decoding silence only risks a hallucinated word joining the text. */
     private fun transcribe(ticket: Ticket, pcm: ShortArray, count: Int, rawFinal: ShortArray?, note: String?,
-                           skipFinal: Boolean = false) = main.post {
-        if (active === ticket) active = null
-        if (ticket.cancelled) { publish(current()); return@post }
-        queue.addLast(ticket)
-        publish(current())
+                           skipFinal: Boolean = false, finalSpeechLast: Int = -1) {
+        main.post {
+            if (active === ticket) active = null
+            if (ticket.cancelled) { publish(current()); return@post }
+            if (ticket !in queue && !ticket.done) queue.addLast(ticket)
+            publish(current())
+        }
+        if (ticket.cancelled) return
         transcriber.execute {
             val taskAt = System.nanoTime()
             if (ticket.stoppedAt != 0L) ticket.stages.transcriberWaitNs = (taskAt - ticket.stoppedAt).coerceAtLeast(0L)
@@ -972,7 +1032,17 @@ internal class MicCapture(
                     }
                 }
                 if (!skipFinal && rawFinal != null) {
-                    decodeOrMergeSegment(ticket, rawFinal, pretrimmed = pcm)
+                    val spec = ticket.specResult
+                    if (spec != null && finalSpeechLast >= 0 && spec.speechLast == finalSpeechLast && spec.heard.text != null) {
+                        ticket.specResult = null
+                        ticket.specActiveJob = 0L
+                        accumulateSpent(ticket, spec.spent)
+                        storeSegment(ticket, rawFinal, spec.heard)
+                    } else {
+                        ticket.specResult = null
+                        ticket.specActiveJob = 0L
+                        decodeOrMergeSegment(ticket, rawFinal, pretrimmed = pcm)
+                    }
                 }
                 if (ticket.cancelled) return@execute
                 val pieces = synchronized(ticket.segmentHeards) {
@@ -1072,6 +1142,14 @@ internal class MicCapture(
         val edges = SpeechEdges(rate)
         var segEdges = SpeechEdges(rate)
         val segmenter = PauseSegmenter(rate)
+        val allowSpeculative = !nativeStream && engineFor(ticket.options) == Engine.Ultra
+        val specTracker = if (allowSpeculative) SpeculativeEouTracker(rate) else null
+        fun abortSpeculative() {
+            val prev = ticket.specActiveJob
+            ticket.specActiveJob = 0L
+            ticket.specResult = null
+            if (prev != 0L) recognizer.abort(prev)
+        }
         var lastUpdate = 0L
         var recordingStarted = 0L
         val silence = Silenced(rate)
@@ -1190,6 +1268,8 @@ internal class MicCapture(
                     val seal = segmenter.block(segCount, n, isVoiced)
                     segCount += n
                     if (seal && !ticket.finish && !ticket.cancelled && !silenced) {
+                        abortSpeculative()
+                        specTracker?.reset()
                         val hard = segmenter.lastWasHard
                         val cut = if (hard && segEdges.first >= 0)
                             quietestCut(pcm, segCount, rate, minStart = segEdges.first)
@@ -1213,9 +1293,6 @@ internal class MicCapture(
                             val span = speechSpan(segEdges.first, minOf(segEdges.last, cut), cut, rate)
                             val keptSeg = span.last + 1 - span.first
                             ticket.segmentKept += keptSeg
-                            val paddedSeg = maxOf(keptSeg, rate + rate / 10)
-                            val segmentPcm = ShortArray(paddedSeg)
-                            pcm.copyInto(segmentPcm, 0, span.first, span.last + 1)
                             if (Log.isLoggable(LOG_TAG, Log.DEBUG))
                                 Log.d(LOG_TAG, "sealed segment $keptSeg samples (cut=$cut, hard=$hard) at $totalCount")
                             val (hold, overflow) = synchronized(ticket) {
@@ -1241,7 +1318,12 @@ internal class MicCapture(
                                     if (ticket.tickAt == 0L) ticket.tickAt = System.nanoTime()
                                 }
                                 hold -> schedulePendingDrain(ticket)
-                                else -> transcriber.execute { decodeLiveSegment(ticket, segmentPcm, rawSeg) }
+                                else -> {
+                                    val paddedSeg = maxOf(keptSeg, rate + rate / 10)
+                                    val segmentPcm = ShortArray(paddedSeg)
+                                    pcm.copyInto(segmentPcm, 0, span.first, span.last + 1)
+                                    transcriber.execute { decodeLiveSegment(ticket, segmentPcm, rawSeg) }
+                                }
                             }
                         }
                         segCount = 0
@@ -1267,10 +1349,42 @@ internal class MicCapture(
                             }
                             segEdges = carried
                         }
+                    } else if (specTracker != null && !ticket.finish && !ticket.cancelled && !silenced) {
+                        when (specTracker.block(segEdges.first, segEdges.last, segCount, isVoiced)) {
+                            SpeculativeEouAction.Abort -> abortSpeculative()
+                            SpeculativeEouAction.Start -> {
+                                val canRun = synchronized(ticket) {
+                                    ticket.backlogSamples == 0 && ticket.pendingChunks.isEmpty()
+                                }
+                                if (canRun && segEdges.first >= 0) {
+                                    val specSpan = speechSpan(segEdges.first, segEdges.last, segCount, rate)
+                                    val specKept = specSpan.last + 1 - specSpan.first
+                                    val specAudio = ShortArray(maxOf(specKept, rate + rate / 10))
+                                    pcm.copyInto(specAudio, 0, specSpan.first, specSpan.last + 1)
+                                    val specJob = jobs.incrementAndGet()
+                                    val specLast = segEdges.last
+                                    ticket.specActiveJob = specJob
+                                    ticket.specResult = null
+                                    transcriber.execute {
+                                        if (ticket.cancelled || ticket.specActiveJob != specJob) return@execute
+                                        val heard = try {
+                                            recognizer.decode(specAudio, specAudio.size, ticket.options, specJob)
+                                        } catch (_: Throwable) { null }
+                                        if (!ticket.cancelled && ticket.specActiveJob == specJob && heard?.text != null) {
+                                            ticket.specResult = Ticket.SpeculativeResult(
+                                                specJob, specLast, heard, recognizer.spent(specJob))
+                                        }
+                                    }
+                                }
+                            }
+                            SpeculativeEouAction.None -> {}
+                        }
                     }
                     // A stretch the segmenter never seals (no voice at all) fills the buffer: discard it and
                     // keep listening rather than stalling on a zero-length read.
                     if (segCount >= pcm.size) {
+                        abortSpeculative()
+                        specTracker?.reset()
                         segCount = 0
                         blockCount = 0
                         segEdges = SpeechEdges(rate)
@@ -1374,12 +1488,17 @@ internal class MicCapture(
         val span = speechSpan(segEdges.first, segEdges.last, segCount, rate)
         if (Log.isLoggable(LOG_TAG, Log.DEBUG)) Log.d(LOG_TAG, "captured $totalCount samples, $voiced voiced, final kept ${span.first}..${span.last + 1}")
         val skipFinal = skipFinalSegment(segEdges.first, synchronized(ticket) { ticket.sealedAny })
+        val sealedAny = synchronized(ticket) { ticket.sealedAny }
         val kept = span.last + 1 - span.first
         ticket.kept = ticket.segmentKept + kept
         val padded = maxOf(kept, rate + rate / 10)
         val trimmed = ShortArray(padded)
         pcm.copyInto(trimmed, 0, span.first, span.last + 1)
-        val rawFinal = if (skipFinal) null else pcm.copyOfRange(0, segCount)
-        transcribe(ticket, trimmed, padded, rawFinal, stopNote, skipFinal)
+        val rawFinal = when {
+            skipFinal -> null
+            !sealedAny -> ShortArray(0)
+            else -> pcm.copyOfRange(0, segCount)
+        }
+        transcribe(ticket, trimmed, padded, rawFinal, stopNote, skipFinal, segEdges.last)
     }
 }

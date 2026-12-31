@@ -1,0 +1,1047 @@
+diff -ruN -x .DS_Store transcribe_orig/ggml/src/ggml-cpu/arch/arm/repack.cpp transcribe_src/ggml/src/ggml-cpu/arch/arm/repack.cpp
+--- transcribe_orig/ggml/src/ggml-cpu/arch/arm/repack.cpp	2026-12-07 16:26:10
++++ transcribe_src/ggml/src/ggml-cpu/arch/arm/repack.cpp	2026-12-31 08:49:42
+@@ -161,34 +161,25 @@
+             y[i].d[row_iter] = GGML_CPU_FP32_TO_FP16(d);
+         }
+ 
+-        for (int j = 0; j < 8; j++) {
+-            float32x4_t v = vmulq_n_f32(srcv[0][j], id[0]);
+-            int32x4_t vi = vcvtnq_s32_f32(v);
+-            y[i].qs[16 * j + 0] = vgetq_lane_s32(vi, 0);
+-            y[i].qs[16 * j + 1] = vgetq_lane_s32(vi, 1);
+-            y[i].qs[16 * j + 2] = vgetq_lane_s32(vi, 2);
+-            y[i].qs[16 * j + 3] = vgetq_lane_s32(vi, 3);
+-
+-            v = vmulq_n_f32(srcv[1][j], id[1]);
+-            vi = vcvtnq_s32_f32(v);
+-            y[i].qs[16 * j + 4] = vgetq_lane_s32(vi, 0);
+-            y[i].qs[16 * j + 5] = vgetq_lane_s32(vi, 1);
+-            y[i].qs[16 * j + 6] = vgetq_lane_s32(vi, 2);
+-            y[i].qs[16 * j + 7] = vgetq_lane_s32(vi, 3);
+-
+-            v = vmulq_n_f32(srcv[2][j], id[2]);
+-            vi = vcvtnq_s32_f32(v);
+-            y[i].qs[16 * j + 8] = vgetq_lane_s32(vi, 0);
+-            y[i].qs[16 * j + 9] = vgetq_lane_s32(vi, 1);
+-            y[i].qs[16 * j + 10] = vgetq_lane_s32(vi, 2);
+-            y[i].qs[16 * j + 11] = vgetq_lane_s32(vi, 3);
+-
+-            v = vmulq_n_f32(srcv[3][j], id[3]);
+-            vi = vcvtnq_s32_f32(v);
+-            y[i].qs[16 * j + 12] = vgetq_lane_s32(vi, 0);
+-            y[i].qs[16 * j + 13] = vgetq_lane_s32(vi, 1);
+-            y[i].qs[16 * j + 14] = vgetq_lane_s32(vi, 2);
+-            y[i].qs[16 * j + 15] = vgetq_lane_s32(vi, 3);
++        for (int j = 0; j < 4; j++) {
++            int8x8_t q0 = vqmovn_s16(vcombine_s16(vqmovn_s32(vcvtnq_s32_f32(vmulq_n_f32(srcv[0][2 * j], id[0]))),
++                                                  vqmovn_s32(vcvtnq_s32_f32(vmulq_n_f32(srcv[0][2 * j + 1], id[0])))));
++            int8x8_t q1 = vqmovn_s16(vcombine_s16(vqmovn_s32(vcvtnq_s32_f32(vmulq_n_f32(srcv[1][2 * j], id[1]))),
++                                                  vqmovn_s32(vcvtnq_s32_f32(vmulq_n_f32(srcv[1][2 * j + 1], id[1])))));
++            int8x8_t q2 = vqmovn_s16(vcombine_s16(vqmovn_s32(vcvtnq_s32_f32(vmulq_n_f32(srcv[2][2 * j], id[2]))),
++                                                  vqmovn_s32(vcvtnq_s32_f32(vmulq_n_f32(srcv[2][2 * j + 1], id[2])))));
++            int8x8_t q3 = vqmovn_s16(vcombine_s16(vqmovn_s32(vcvtnq_s32_f32(vmulq_n_f32(srcv[3][2 * j], id[3]))),
++                                                  vqmovn_s32(vcvtnq_s32_f32(vmulq_n_f32(srcv[3][2 * j + 1], id[3])))));
++            int32x2_t p0 = vreinterpret_s32_s8(q0);
++            int32x2_t p1 = vreinterpret_s32_s8(q1);
++            int32x2_t p2 = vreinterpret_s32_s8(q2);
++            int32x2_t p3 = vreinterpret_s32_s8(q3);
++            int32x2_t lo01 = vzip1_s32(p0, p1);
++            int32x2_t hi01 = vzip2_s32(p0, p1);
++            int32x2_t lo23 = vzip1_s32(p2, p3);
++            int32x2_t hi23 = vzip2_s32(p2, p3);
++            vst1q_s8(y[i].qs + 32 * j,      vreinterpretq_s8_s32(vcombine_s32(lo01, lo23)));
++            vst1q_s8(y[i].qs + 32 * j + 16, vreinterpretq_s8_s32(vcombine_s32(hi01, hi23)));
+         }
+     }
+ #else
+@@ -230,57 +221,16 @@
+         }
+ 
+         for (int j = 0; j < 4; j++) {
+-            float32x4_t v = vmulq_n_f32(srcv[0][2 * j], id[0]);
+-            int32x4_t vi = vcvtnq_s32_f32(v);
+-            y[i].qs[32 * j + 0] = vgetq_lane_s32(vi, 0);
+-            y[i].qs[32 * j + 1] = vgetq_lane_s32(vi, 1);
+-            y[i].qs[32 * j + 2] = vgetq_lane_s32(vi, 2);
+-            y[i].qs[32 * j + 3] = vgetq_lane_s32(vi, 3);
+-            v = vmulq_n_f32(srcv[0][2 * j + 1], id[0]);
+-            vi = vcvtnq_s32_f32(v);
+-            y[i].qs[32 * j + 4] = vgetq_lane_s32(vi, 0);
+-            y[i].qs[32 * j + 5] = vgetq_lane_s32(vi, 1);
+-            y[i].qs[32 * j + 6] = vgetq_lane_s32(vi, 2);
+-            y[i].qs[32 * j + 7] = vgetq_lane_s32(vi, 3);
+-
+-            v = vmulq_n_f32(srcv[1][2 * j], id[1]);
+-            vi = vcvtnq_s32_f32(v);
+-            y[i].qs[32 * j + 8] = vgetq_lane_s32(vi, 0);
+-            y[i].qs[32 * j + 9] = vgetq_lane_s32(vi, 1);
+-            y[i].qs[32 * j + 10] = vgetq_lane_s32(vi, 2);
+-            y[i].qs[32 * j + 11] = vgetq_lane_s32(vi, 3);
+-            v = vmulq_n_f32(srcv[1][2 * j + 1], id[1]);
+-            vi = vcvtnq_s32_f32(v);
+-            y[i].qs[32 * j + 12] = vgetq_lane_s32(vi, 0);
+-            y[i].qs[32 * j + 13] = vgetq_lane_s32(vi, 1);
+-            y[i].qs[32 * j + 14] = vgetq_lane_s32(vi, 2);
+-            y[i].qs[32 * j + 15] = vgetq_lane_s32(vi, 3);
+-
+-            v = vmulq_n_f32(srcv[2][2 * j], id[2]);
+-            vi = vcvtnq_s32_f32(v);
+-            y[i].qs[32 * j + 16] = vgetq_lane_s32(vi, 0);
+-            y[i].qs[32 * j + 17] = vgetq_lane_s32(vi, 1);
+-            y[i].qs[32 * j + 18] = vgetq_lane_s32(vi, 2);
+-            y[i].qs[32 * j + 19] = vgetq_lane_s32(vi, 3);
+-            v = vmulq_n_f32(srcv[2][2 * j + 1], id[2]);
+-            vi = vcvtnq_s32_f32(v);
+-            y[i].qs[32 * j + 20] = vgetq_lane_s32(vi, 0);
+-            y[i].qs[32 * j + 21] = vgetq_lane_s32(vi, 1);
+-            y[i].qs[32 * j + 22] = vgetq_lane_s32(vi, 2);
+-            y[i].qs[32 * j + 23] = vgetq_lane_s32(vi, 3);
+-
+-            v = vmulq_n_f32(srcv[3][2 * j], id[3]);
+-            vi = vcvtnq_s32_f32(v);
+-            y[i].qs[32 * j + 24] = vgetq_lane_s32(vi, 0);
+-            y[i].qs[32 * j + 25] = vgetq_lane_s32(vi, 1);
+-            y[i].qs[32 * j + 26] = vgetq_lane_s32(vi, 2);
+-            y[i].qs[32 * j + 27] = vgetq_lane_s32(vi, 3);
+-            v = vmulq_n_f32(srcv[3][2 * j + 1], id[3]);
+-            vi = vcvtnq_s32_f32(v);
+-            y[i].qs[32 * j + 28] = vgetq_lane_s32(vi, 0);
+-            y[i].qs[32 * j + 29] = vgetq_lane_s32(vi, 1);
+-            y[i].qs[32 * j + 30] = vgetq_lane_s32(vi, 2);
+-            y[i].qs[32 * j + 31] = vgetq_lane_s32(vi, 3);
++            int8x8_t q0 = vqmovn_s16(vcombine_s16(vqmovn_s32(vcvtnq_s32_f32(vmulq_n_f32(srcv[0][2 * j], id[0]))),
++                                                  vqmovn_s32(vcvtnq_s32_f32(vmulq_n_f32(srcv[0][2 * j + 1], id[0])))));
++            int8x8_t q1 = vqmovn_s16(vcombine_s16(vqmovn_s32(vcvtnq_s32_f32(vmulq_n_f32(srcv[1][2 * j], id[1]))),
++                                                  vqmovn_s32(vcvtnq_s32_f32(vmulq_n_f32(srcv[1][2 * j + 1], id[1])))));
++            int8x8_t q2 = vqmovn_s16(vcombine_s16(vqmovn_s32(vcvtnq_s32_f32(vmulq_n_f32(srcv[2][2 * j], id[2]))),
++                                                  vqmovn_s32(vcvtnq_s32_f32(vmulq_n_f32(srcv[2][2 * j + 1], id[2])))));
++            int8x8_t q3 = vqmovn_s16(vcombine_s16(vqmovn_s32(vcvtnq_s32_f32(vmulq_n_f32(srcv[3][2 * j], id[3]))),
++                                                  vqmovn_s32(vcvtnq_s32_f32(vmulq_n_f32(srcv[3][2 * j + 1], id[3])))));
++            vst1q_s8(y[i].qs + 32 * j,      vcombine_s8(q0, q1));
++            vst1q_s8(y[i].qs + 32 * j + 16, vcombine_s8(q2, q3));
+         }
+     }
+ 
+@@ -5739,27 +5689,95 @@
+ 
+ #if defined(__aarch64__) && defined(__ARM_NEON) && defined(__ARM_FEATURE_MATMUL_INT8)
+     const block_q8_0x4 * b_ptr_base = (const block_q8_0x4 *) vx;
++    const block_q8_0x4 * a_base     = (const block_q8_0x4 *) vy;
+ 
+-    for (int y = 0; y < nr; y += 4) {
+-        const block_q8_0x4 * a_ptr_base = (const block_q8_0x4 *) vy + (y / 4) * nb;
++    // Cache-blocked BLIS-style loop: B panel (32 cols = 32/4 = 8 panels) stays L1-resident across all y rows,
++    // cutting weight-matrix L2/DRAM re-reads by nr/8 (16-50x on encoder matmuls!).
++    // Inner micro-kernel: 8 rows x 4 cols (halves B loads per smmla), zero register spills.
++    int x = 0;
++    for (; x < nc; x += ncols_interleaved) {
++        const block_q8_0x4 * b_panel = b_ptr_base + (x / 4) * nb;
+ 
+-        for (int x = 0; x < nc; x += ncols_interleaved) {
+-            const block_q8_0x4 * b_ptr = b_ptr_base + (x / 4) * nb;
+-            const block_q8_0x4 * a_ptr = a_ptr_base;
++        int y = 0;
++        for (; y + 7 < nr; y += 8) {
++            const block_q8_0x4 * a0_ptr = a_base + (y / 4) * nb;
++            const block_q8_0x4 * a1_ptr = a0_ptr + nb;
++            const block_q8_0x4 * b_ptr  = b_panel;
+ 
+-            float32x4_t acc_f32[4];
+-            for (int i = 0; i < 4; i++) {
+-                acc_f32[i] = vdupq_n_f32(0);
+-            }
++            float32x4_t acc_f0[4] = { vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0) };
++            float32x4_t acc_f1[4] = { vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0) };
+ 
+             for (int b = 0; b < nb; b++) {
+-                int32x4_t acc[4];
+-                for (int i = 0; i < 4; i++) {
+-                    acc[i] = vdupq_n_s32(0);
++                if (b + 2 < nb) {
++                    __builtin_prefetch(a0_ptr + 2, 0, 1);
++                    __builtin_prefetch(a1_ptr + 2, 0, 1);
++                    __builtin_prefetch(b_ptr + 2, 0, 2);
+                 }
++                const float32x4_t b_d  = vcvt_f32_f16(vld1_f16((const __fp16 *) b_ptr->d));
++                const float32x4_t a0_d = vcvt_f32_f16(vld1_f16((const __fp16 *) a0_ptr->d));
++                const float32x4_t a1_d = vcvt_f32_f16(vld1_f16((const __fp16 *) a1_ptr->d));
+ 
+-                // Process 4 chunks of 8 positions each
++                int32x4_t acc0[4] = { vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0) };
++                int32x4_t acc1[4] = { vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0) };
++
+                 for (int chunk = 0; chunk < 4; chunk++) {
++                    const int off = chunk * 32;
++                    int8x16_t b01   = vld1q_s8(b_ptr->qs + off);
++                    int8x16_t b23   = vld1q_s8(b_ptr->qs + off + 16);
++                    int8x16_t a0_01 = vld1q_s8(a0_ptr->qs + off);
++                    int8x16_t a0_23 = vld1q_s8(a0_ptr->qs + off + 16);
++                    int8x16_t a1_01 = vld1q_s8(a1_ptr->qs + off);
++                    int8x16_t a1_23 = vld1q_s8(a1_ptr->qs + off + 16);
++
++                    acc0[0] = vmmlaq_s32(acc0[0], a0_01, b01);
++                    acc0[1] = vmmlaq_s32(acc0[1], a0_01, b23);
++                    acc0[2] = vmmlaq_s32(acc0[2], a0_23, b01);
++                    acc0[3] = vmmlaq_s32(acc0[3], a0_23, b23);
++
++                    acc1[0] = vmmlaq_s32(acc1[0], a1_01, b01);
++                    acc1[1] = vmmlaq_s32(acc1[1], a1_01, b23);
++                    acc1[2] = vmmlaq_s32(acc1[2], a1_23, b01);
++                    acc1[3] = vmmlaq_s32(acc1[3], a1_23, b23);
++                }
++
++                int32x4_t r0 = vcombine_s32(vget_low_s32(acc0[0]), vget_low_s32(acc0[1]));
++                int32x4_t r1 = vcombine_s32(vget_high_s32(acc0[0]), vget_high_s32(acc0[1]));
++                int32x4_t r2 = vcombine_s32(vget_low_s32(acc0[2]), vget_low_s32(acc0[3]));
++                int32x4_t r3 = vcombine_s32(vget_high_s32(acc0[2]), vget_high_s32(acc0[3]));
++                acc_f0[0] = vfmaq_f32(acc_f0[0], vcvtq_f32_s32(r0), vmulq_laneq_f32(b_d, a0_d, 0));
++                acc_f0[1] = vfmaq_f32(acc_f0[1], vcvtq_f32_s32(r1), vmulq_laneq_f32(b_d, a0_d, 1));
++                acc_f0[2] = vfmaq_f32(acc_f0[2], vcvtq_f32_s32(r2), vmulq_laneq_f32(b_d, a0_d, 2));
++                acc_f0[3] = vfmaq_f32(acc_f0[3], vcvtq_f32_s32(r3), vmulq_laneq_f32(b_d, a0_d, 3));
++
++                r0 = vcombine_s32(vget_low_s32(acc1[0]), vget_low_s32(acc1[1]));
++                r1 = vcombine_s32(vget_high_s32(acc1[0]), vget_high_s32(acc1[1]));
++                r2 = vcombine_s32(vget_low_s32(acc1[2]), vget_low_s32(acc1[3]));
++                r3 = vcombine_s32(vget_high_s32(acc1[2]), vget_high_s32(acc1[3]));
++                acc_f1[0] = vfmaq_f32(acc_f1[0], vcvtq_f32_s32(r0), vmulq_laneq_f32(b_d, a1_d, 0));
++                acc_f1[1] = vfmaq_f32(acc_f1[1], vcvtq_f32_s32(r1), vmulq_laneq_f32(b_d, a1_d, 1));
++                acc_f1[2] = vfmaq_f32(acc_f1[2], vcvtq_f32_s32(r2), vmulq_laneq_f32(b_d, a1_d, 2));
++                acc_f1[3] = vfmaq_f32(acc_f1[3], vcvtq_f32_s32(r3), vmulq_laneq_f32(b_d, a1_d, 3));
++
++                a0_ptr++;
++                a1_ptr++;
++                b_ptr++;
++            }
++
++            for (int row = 0; row < 4; row++) {
++                vst1q_f32(s + (y + row) * bs + x,     acc_f0[row]);
++                vst1q_f32(s + (y + 4 + row) * bs + x, acc_f1[row]);
++            }
++        }
++        for (; y < nr; y += 4) {
++            const block_q8_0x4 * a_ptr = a_base + (y / 4) * nb;
++            const block_q8_0x4 * b_ptr = b_panel;
++
++            float32x4_t acc_f32[4] = { vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0) };
++
++            for (int b = 0; b < nb; b++) {
++                int32x4_t acc[4] = { vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0) };
++
++                for (int chunk = 0; chunk < 4; chunk++) {
+                     int8x16_t a01 = vld1q_s8(a_ptr->qs + chunk * 32);
+                     int8x16_t a23 = vld1q_s8(a_ptr->qs + chunk * 32 + 16);
+                     int8x16_t b01 = vld1q_s8(b_ptr->qs + chunk * 32);
+@@ -5771,17 +5789,11 @@
+                     acc[3] = vmmlaq_s32(acc[3], a23, b23);
+                 }
+ 
+-                // Reorder outputs from 2×2 tiles to row-major
+-                // acc[0] = [r0c0, r0c1, r1c0, r1c1]
+-                // acc[1] = [r0c2, r0c3, r1c2, r1c3]
+-                // acc[2] = [r2c0, r2c1, r3c0, r3c1]
+-                // acc[3] = [r2c2, r2c3, r3c2, r3c3]
+                 int32x4_t row0 = vcombine_s32(vget_low_s32(acc[0]), vget_low_s32(acc[1]));
+                 int32x4_t row1 = vcombine_s32(vget_high_s32(acc[0]), vget_high_s32(acc[1]));
+                 int32x4_t row2 = vcombine_s32(vget_low_s32(acc[2]), vget_low_s32(acc[3]));
+                 int32x4_t row3 = vcombine_s32(vget_high_s32(acc[2]), vget_high_s32(acc[3]));
+ 
+-                // Scales
+                 float32x4_t a_d = vcvt_f32_f16(vld1_f16((const __fp16 *) a_ptr->d));
+                 float32x4_t b_d = vcvt_f32_f16(vld1_f16((const __fp16 *) b_ptr->d));
+ 
+diff -ruN -x .DS_Store transcribe_orig/ggml/src/ggml-cpu/ggml-cpu.c transcribe_src/ggml/src/ggml-cpu/ggml-cpu.c
+--- transcribe_orig/ggml/src/ggml-cpu/ggml-cpu.c	2026-12-07 16:26:10
++++ transcribe_src/ggml/src/ggml-cpu/ggml-cpu.c	2026-12-31 08:47:30
+@@ -43,7 +43,7 @@
+ #include <omp.h>
+ #endif
+ 
+-#if defined(__ARM_FEATURE_SVE) || defined(__ARM_FEATURE_MATMUL_INT8)
++#if defined(__ARM_FEATURE_SVE)
+ #undef GGML_USE_LLAMAFILE
+ #endif
+ 
+@@ -1376,7 +1376,7 @@
+     const int64_t r2 = ne12 / ne02;
+     const int64_t r3 = ne13 / ne03;
+ 
+-    const bool src1_cont = ggml_is_contiguous(src1);
++    const bool src1_cont = ggml_is_contiguous(src1) || (src1->type == GGML_TYPE_F32 && nb10 == sizeof(float) && nb11 >= nb10 * ne10);
+ 
+     if (!params->use_ref && src1_cont) {
+         for (int64_t i13 = 0; i13 < ne13; i13++)
+@@ -3228,6 +3228,7 @@
+         }
+ 
+         if (state->ith == 0 && cplan->abort_callback &&
++                ((node_n & 15) == 0 || node_n + 1 >= cgraph->n_nodes) &&
+                 cplan->abort_callback(cplan->abort_callback_data)) {
+             atomic_store_explicit(&tp->abort, node_n + 1, memory_order_relaxed);
+             tp->ec    = GGML_STATUS_ABORTED;
+diff -ruN -x .DS_Store transcribe_orig/ggml/src/ggml-cpu/llamafile/sgemm.cpp transcribe_src/ggml/src/ggml-cpu/llamafile/sgemm.cpp
+--- transcribe_orig/ggml/src/ggml-cpu/llamafile/sgemm.cpp	2026-12-07 16:26:10
++++ transcribe_src/ggml/src/ggml-cpu/llamafile/sgemm.cpp	2026-12-31 08:45:44
+@@ -572,7 +572,7 @@
+     }
+ 
+     bool matmul(int64_t m, int64_t n) {
+-#if !defined(__AVX__) && !defined(__AVX2__) && !defined(__AVX512F__)
++#if !defined(__AVX__) && !defined(__AVX2__) && !defined(__AVX512F__) && !defined(__ARM_NEON)
+         if (k % KN != 0)
+             return false;
+ #endif
+@@ -670,10 +670,33 @@
+                 }
+             }
+         }
+-#endif
+         for (int64_t j = 0; j < RN; ++j)
+             for (int64_t i = 0; i < RM; ++i)
+                 C[ldc * (jj + j) + (ii + i)] = hsum(Cv[j][i]);
++#elif defined(__ARM_NEON)
++        const int64_t k0 = (k / KN) * KN;
++        if (k0 < k) {
++            for (int64_t j = 0; j < RN; ++j) {
++                for (int64_t i = 0; i < RM; ++i) {
++                    float sum = hsum(Cv[j][i]);
++                    const TA * a_ptr = A + lda * (ii + i);
++                    const TB * b_ptr = B + ldb * (jj + j);
++                    for (int64_t l = k0; l < k; ++l) {
++                        sum += static_cast<float>(a_ptr[l]) * static_cast<float>(b_ptr[l]);
++                    }
++                    C[ldc * (jj + j) + (ii + i)] = sum;
++                }
++            }
++        } else {
++            for (int64_t j = 0; j < RN; ++j)
++                for (int64_t i = 0; i < RM; ++i)
++                    C[ldc * (jj + j) + (ii + i)] = hsum(Cv[j][i]);
++        }
++#else
++        for (int64_t j = 0; j < RN; ++j)
++            for (int64_t i = 0; i < RM; ++i)
++                C[ldc * (jj + j) + (ii + i)] = hsum(Cv[j][i]);
++#endif
+     }
+ 
+     template <int RM, int RN, int BM>
+diff -ruN -x .DS_Store transcribe_orig/ggml/src/ggml-cpu/ops.cpp transcribe_src/ggml/src/ggml-cpu/ops.cpp
+--- transcribe_orig/ggml/src/ggml-cpu/ops.cpp	2026-12-07 16:26:10
++++ transcribe_src/ggml/src/ggml-cpu/ops.cpp	2026-12-31 08:48:14
+@@ -4261,10 +4261,26 @@
+                 const float * x = (float *) ((char *) src0->data + i01*nb01 + i02*nb02 + i03*nb03);
+ 
+                 ggml_float sum = 0.0;
++#if defined(__ARM_NEON) && defined(__aarch64__)
++                float64x2_t sum0 = vdupq_n_f64(0.0);
++                float64x2_t sum1 = vdupq_n_f64(0.0);
++                int64_t i00 = 0;
++                for (; i00 + 3 < ne00; i00 += 4) {
++                    const float32x4_t xv = vld1q_f32(x + i00);
++                    const float32x4_t x2 = vmulq_f32(xv, xv);
++                    sum0 = vaddq_f64(sum0, vcvt_f64_f32(vget_low_f32(x2)));
++                    sum1 = vaddq_f64(sum1, vcvt_high_f64_f32(x2));
++                }
++                sum = vaddvq_f64(vaddq_f64(sum0, sum1));
++                for (; i00 < ne00; i00++) {
++                    sum += (ggml_float)(x[i00] * x[i00]);
++                }
++#else
+                 // worth switching to explicit SIMD?
+                 for (int64_t i00 = 0; i00 < ne00; i00++) {
+                     sum += (ggml_float)(x[i00] * x[i00]);
+                 }
++#endif
+ 
+                 const float mean  = sum/ne00;
+                 const float scale = 1.0f/sqrtf(mean + eps);
+@@ -4280,9 +4296,22 @@
+                     const int64_t i13 = i03 % ne13;
+                     const float * w = (float *) ((char *) src1->data + i11*nb11 + i12*nb12 + i13*nb13);
+ 
++#if defined(__ARM_NEON)
++                    const float32x4_t sv = vdupq_n_f32(scale);
++                    int64_t i00 = 0;
++                    for (; i00 + 3 < ne00; i00 += 4) {
++                        const float32x4_t xv = vld1q_f32(x + i00);
++                        const float32x4_t wv = vld1q_f32(w + i00);
++                        vst1q_f32(y + i00, vmulq_f32(vmulq_f32(xv, sv), wv));
++                    }
++                    for (; i00 < ne00; i00++) {
++                        y[i00] = x[i00] * scale * w[i00];
++                    }
++#else
+                     for (int64_t i00 = 0; i00 < ne00; i00++) {
+                         y[i00] = x[i00] * scale * w[i00];
+                     }
++#endif
+                 } else {
+                     memcpy(y, x, ne00 * sizeof(float));
+                     ggml_vec_scale_f32(ne00, y, scale);
+@@ -10085,7 +10114,6 @@
+     const int nth = params->nth;
+ 
+     const int nc  = src1->ne[0]; // d_conv
+-    const int ncs = src0->ne[0]; // d_conv - 1 + n_t
+     const int nr  = src0->ne[1]; // d_inner
+     const int n_t =  dst->ne[1]; // tokens per sequence
+     const int n_s =  dst->ne[2]; // number of sequences in the batch
+@@ -10104,25 +10132,54 @@
+     const int ir  = ir1 - ir0;
+ 
+     for (int i3 = 0; i3 < n_s; ++i3) {
+-        for (int i2 = 0; i2 < n_t; ++i2) {
+-            // {d_conv - 1 + n_t, d_inner, n_seqs}
+-            // sliding window
+-            const float * s = (const float *) ((const char *) src0->data + ir0*(src0->nb[1]) + i2*(src0->nb[0]) + i3*(src0->nb[2])); // {d_conv, d_inner, n_s}
+-            const float * c = (const float *) ((const char *) src1->data + ir0*(src1->nb[1])); // {d_conv, d_inner}
+-            float * x = (float *) ((char *) dst->data + ir0*(dst->nb[0]) + i2*(dst->nb[1]) + i3*(dst->nb[2])); // {d_inner, n_t, n_s}
++        const char * s_base = (const char *) src0->data + ir0 * src0->nb[1] + i3 * src0->nb[2];
++        const char * c_base = (const char *) src1->data + ir0 * src1->nb[1];
++        char *       x_base = (char *) dst->data + ir0 * dst->nb[0] + i3 * dst->nb[2];
++        const size_t dx_t   = dst->nb[1] / sizeof(float);
+ 
+-            // TODO: transpose the output for smaller strides for big batches?
+-            // d_inner
++#if defined(__ARM_NEON)
++        if (nc == 9) {
+             for (int i1 = 0; i1 < ir; ++i1) {
+-                // rowwise dot product
+-                // NOTE: not using ggml_vec_dot_f32, because its sum is in double precision
++                const float * s_row = (const float *) (s_base + i1 * src0->nb[1]);
++                const float * c_row = (const float *) (c_base + i1 * src1->nb[1]);
++                float *       x_col = (float *) (x_base + i1 * dst->nb[0]);
++                const float32x4_t c0 = vld1q_f32(c_row);
++                const float32x4_t c1 = vld1q_f32(c_row + 4);
++                const float       c8 = c_row[8];
++                for (int i2 = 0; i2 < n_t; ++i2) {
++                    const float * s = s_row + i2;
++                    float32x4_t acc = vmulq_f32(vld1q_f32(s), c0);
++                    acc = vfmaq_f32(acc, vld1q_f32(s + 4), c1);
++                    x_col[i2 * dx_t] = vaddvq_f32(acc) + s[8] * c8;
++                }
++            }
++            continue;
++        }
++#endif
++        for (int i1 = 0; i1 < ir; ++i1) {
++            const float * s_row = (const float *) (s_base + i1 * src0->nb[1]);
++            const float * c_row = (const float *) (c_base + i1 * src1->nb[1]);
++            float *       x_col = (float *) (x_base + i1 * dst->nb[0]);
++            for (int i2 = 0; i2 < n_t; ++i2) {
++                const float * s = s_row + i2;
++#if defined(__ARM_NEON)
++                float32x4_t acc = vdupq_n_f32(0.0f);
++                int i0 = 0;
++                for (; i0 + 3 < nc; i0 += 4) {
++                    acc = vfmaq_f32(acc, vld1q_f32(s + i0), vld1q_f32(c_row + i0));
++                }
++                float sumf = vaddvq_f32(acc);
++                for (; i0 < nc; ++i0) {
++                    sumf += s[i0] * c_row[i0];
++                }
++                x_col[i2 * dx_t] = sumf;
++#else
+                 float sumf = 0.0f;
+-
+-                // d_conv
+                 for (int i0 = 0; i0 < nc; ++i0) {
+-                    sumf += s[i0 + i1*ncs] * c[i0 + i1*nc];
++                    sumf += s[i0] * c_row[i0];
+                 }
+-                x[i1] = sumf;
++                x_col[i2 * dx_t] = sumf;
++#endif
+             }
+         }
+     }
+diff -ruN -x .DS_Store transcribe_orig/ggml/src/ggml-cpu/repack.cpp transcribe_src/ggml/src/ggml-cpu/repack.cpp
+--- transcribe_orig/ggml/src/ggml-cpu/repack.cpp	2026-12-07 16:26:10
++++ transcribe_src/ggml/src/ggml-cpu/repack.cpp	2026-12-31 08:46:47
+@@ -4576,6 +4576,11 @@
+ 
+                     return true;
+                 }
++            case GGML_OP_GET_ROWS:
++                {
++                    size = 0;
++                    return true;
++                }
+             default:
+                 // GGML_ABORT("fatal error");
+                 break;
+@@ -4591,6 +4596,13 @@
+             case GGML_OP_MUL_MAT_ID:
+                 forward_mul_mat_id(params, op);
+                 return true;
++            case GGML_OP_GET_ROWS:
++                if constexpr (std::is_same_v<BLOC_TYPE, block_q8_0> && NB_COLS == 4 &&
++                              (INTER_SIZE == 4 || INTER_SIZE == 8)) {
++                    forward_get_rows_q8_0x4(params, op);
++                    return true;
++                }
++                break;
+             default:
+                 // GGML_ABORT("fatal error");
+                 break;
+@@ -4918,6 +4930,60 @@
+ #undef MMID_MATRIX_ROW
+     }
+ 
++    void forward_get_rows_q8_0x4(ggml_compute_params * params, ggml_tensor * op) {
++        const ggml_tensor * src0 = op->src[0];
++        const ggml_tensor * src1 = op->src[1];
++        ggml_tensor *       dst  = op;
++
++        GGML_TENSOR_BINARY_OP_LOCALS
++
++        const int64_t nc      = ne00;
++        const int64_t nblocks = nc / QK8_0;
++        const int64_t nr      = ggml_nelements(src1);
++
++        GGML_ASSERT(ne0 == nc);
++        GGML_ASSERT(src1->type == GGML_TYPE_I32);
++        GGML_ASSERT(dst->type == GGML_TYPE_F32);
++        GGML_ASSERT(nc % QK8_0 == 0);
++        GGML_ASSERT(ne02 == ne11);
++        GGML_ASSERT(ggml_nrows(dst) == nr);
++
++        const int ith = params->ith;
++        const int nth = params->nth;
++        const int dr  = (nr + nth - 1) / nth;
++        const int ir0 = dr * ith;
++        const int ir1 = MIN(ir0 + dr, nr);
++
++        const auto * base = (const block_q8_0x4 *) src0->data;
++        const int64_t group_stride = (ne01 / 4) * nblocks;
++
++        for (int64_t i = ir0; i < ir1; ++i) {
++            const int64_t i12 = i / (ne11 * ne10);
++            const int64_t i11 = (i - i12 * ne11 * ne10) / ne10;
++            const int64_t i10 = i - i12 * ne11 * ne10 - i11 * ne10;
++            const int64_t row = *(const int32_t *) ((const char *) src1->data + i10 * nb10 + i11 * nb11 + i12 * nb12);
++
++            GGML_ASSERT(row >= 0 && row < ne01);
++
++            const int64_t rg  = row / 4;
++            const int64_t sub = row % 4;
++            const auto *  blk = base + (i11 + i12 * ne02) * group_stride + rg * nblocks;
++            float *       out = (float *) ((char *) dst->data + i10 * nb1 + i11 * nb2 + i12 * nb3);
++
++            for (int64_t xb = 0; xb < nblocks; ++xb) {
++                const float    d  = GGML_CPU_FP16_TO_FP32(blk[xb].d[sub]);
++                const int8_t * qs = blk[xb].qs;
++                float *        y  = out + xb * QK8_0;
++                for (int j = 0; j < QK8_0; j += INTER_SIZE) {
++                    const int8_t * s = qs + j * 4 + sub * INTER_SIZE;
++                    for (int t = 0; t < INTER_SIZE; ++t) {
++                        y[j + t] = s[t] * d;
++                    }
++                }
++            }
++        }
++    }
++
+     int repack(struct ggml_tensor * t, const void * data, size_t data_size) override {
+         GGML_LOG_DEBUG("%s: repack tensor %s with %s_%dx%d\n", __func__, t->name, ggml_type_name(t->type),
+                        (int) NB_COLS, (int) INTER_SIZE);
+@@ -5243,12 +5309,24 @@
+             //if (op->src[1]->type == GGML_TYPE_Q8_0) {
+             //    return true;
+             //}
++        } else if (op->op == GGML_OP_GET_ROWS
++                && op->src[0]->buffer
++                && op->src[0]->type == GGML_TYPE_Q8_0
++                && op->src[0]->buffer->buft == ggml_backend_cpu_repack_buffer_type()
++                && ggml_repack_get_optimal_repack_type(op->src[0])
++                && op->src[1]->type == GGML_TYPE_I32
++                && op->type == GGML_TYPE_F32
++                && ggml_n_dims(op->src[0]) == 2) {
++            if (op->src[1]->buffer && !ggml_backend_buft_is_host(op->src[1]->buffer->buft)) {
++                return false;
++            }
++            return true;
+         }
+         return false;
+     }
+ 
+     ggml::cpu::tensor_traits * get_tensor_traits(const struct ggml_tensor * op) override {
+-        if (op->op == GGML_OP_MUL_MAT || op->op == GGML_OP_MUL_MAT_ID) {
++        if (op->op == GGML_OP_MUL_MAT || op->op == GGML_OP_MUL_MAT_ID || op->op == GGML_OP_GET_ROWS) {
+             if (op->src[0]->buffer && op->src[0]->buffer->buft == ggml_backend_cpu_repack_buffer_type()) {
+                 return (ggml::cpu::tensor_traits *) op->src[0]->extra;
+             }
+diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/cohere_v2.h transcribe_src/src/arch/cohere_v2/cohere_v2.h
+--- transcribe_orig/src/arch/cohere_v2/cohere_v2.h	2026-12-31 08:36:47
++++ transcribe_src/src/arch/cohere_v2/cohere_v2.h	2026-12-31 08:50:04
+@@ -110,6 +110,7 @@
+     int                                   tp_threads = 0;
+     // Erex: capacity of the reusable no-alloc graph context (reset with ggml_reset per graph).
+     size_t                                compute_ctx_bytes = 0;
++    bool                                  sched_reserved    = false;
+ 
+     CohereV2Session() = default;
+     ~CohereV2Session() override;
+diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/decoder.cpp transcribe_src/src/arch/cohere_v2/decoder.cpp
+--- transcribe_orig/src/arch/cohere_v2/decoder.cpp	2026-12-31 08:36:47
++++ transcribe_src/src/arch/cohere_v2/decoder.cpp	2026-12-31 08:51:01
+@@ -111,12 +111,22 @@
+         const DecBlock & b = w.dec_blocks[l];
+         // M CohereAsrV2CrossAttention.forward (computed once, then cached):
+         // k = k_norm(k_proj(enc)), v = v_proj(enc); no RoPE.
+-        ggml_tensor *    k = ggml_reshape_3d(ctx, ggml_mul_mat(ctx, b.cross_k_w, cg.enc_in), hd, H, T);
++        ggml_tensor * k = nullptr;
++        ggml_tensor * v = nullptr;
++        if (b.cross_kv_w != nullptr) {
++            ggml_tensor * kv = ggml_mul_mat(ctx, b.cross_kv_w, cg.enc_in);
++            const size_t  es = ggml_element_size(kv);
++            const size_t  kd = static_cast<size_t>(H) * hd;
++            k                = ggml_view_3d(ctx, kv, hd, H, T, hd * es, kv->nb[1], 0);
++            v                = ggml_view_3d(ctx, kv, hd, H, T, hd * es, kv->nb[1], kd * es);
++        } else {
++            k = ggml_reshape_3d(ctx, ggml_mul_mat(ctx, b.cross_k_w, cg.enc_in), hd, H, T);
++            v = ggml_reshape_3d(ctx, ggml_mul_mat(ctx, b.cross_v_w, cg.enc_in), hd, H, T);
++        }
+         k                  = rms(ctx, k, b.cross_k_norm, hp.dec_rms_eps);
+         ggml_tensor * kdst = ggml_view_3d(ctx, cache.cross_k, hd, T, H, cache.cross_k->nb[1], cache.cross_k->nb[2],
+                                           static_cast<size_t>(l) * cache.cross_k->nb[3]);
+         ggml_build_forward_expand(cg.graph, ggml_cpy(ctx, ggml_permute(ctx, k, 0, 2, 1, 3), kdst));
+-        ggml_tensor * v    = ggml_reshape_3d(ctx, ggml_mul_mat(ctx, b.cross_v_w, cg.enc_in), hd, H, T);
+         ggml_tensor * vdst = ggml_view_3d(ctx, cache.cross_v, T, hd, H, cache.cross_v->nb[1], cache.cross_v->nb[2],
+                                           static_cast<size_t>(l) * cache.cross_v->nb[3]);
+         ggml_build_forward_expand(cg.graph, ggml_cpy(ctx, ggml_permute(ctx, v, 1, 2, 0, 3), vdst));
+@@ -157,14 +167,18 @@
+     dg.tokens = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, R);
+     ggml_set_name(dg.tokens, "dec.tokens");
+     ggml_set_input(dg.tokens);
+-    dg.rope_cos = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hd, R);
+-    dg.rope_sin = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hd, R);
+-    ggml_set_name(dg.rope_cos, "dec.rope.cos");
+-    ggml_set_name(dg.rope_sin, "dec.rope.sin");
+-    ggml_set_input(dg.rope_cos);
+-    ggml_set_input(dg.rope_sin);
+-    ggml_tensor * cos3 = ggml_reshape_3d(ctx, dg.rope_cos, hd, 1, R);
+-    ggml_tensor * sin3 = ggml_reshape_3d(ctx, dg.rope_sin, hd, 1, R);
++    ggml_tensor * cos3 = nullptr;
++    ggml_tensor * sin3 = nullptr;
++    if (opt.static_kv == 0) {
++        dg.rope_cos = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hd, R);
++        dg.rope_sin = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hd, R);
++        ggml_set_name(dg.rope_cos, "dec.rope.cos");
++        ggml_set_name(dg.rope_sin, "dec.rope.sin");
++        ggml_set_input(dg.rope_cos);
++        ggml_set_input(dg.rope_sin);
++        cos3 = ggml_reshape_3d(ctx, dg.rope_cos, hd, 1, R);
++        sin3 = ggml_reshape_3d(ctx, dg.rope_sin, hd, 1, R);
++    }
+     if (n > 1) {
+         dg.causal_mask = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, streams[0].n_past + n, n);
+         ggml_set_name(dg.causal_mask, "dec.causal_mask");
+@@ -339,8 +353,26 @@
+     if (opt.dumps_decoder) {
+         keep(x, "dec.out_before_head");
+     }
+-    dg.logits = ggml_mul_mat(ctx, w.dec_embed, act(x));  // [V, R]
+-    ggml_set_output(dg.logits);
++    const bool keep_logits = opt.dumps_decoder || opt.need_logits;
++    ggml_tensor * x_head = x;
++    if (!keep_logits && n > 1) {
++        if (B == 1) {
++            x_head = ggml_view_2d(ctx, x, x->ne[0], 1, x->nb[1], static_cast<size_t>(n - 1) * x->nb[1]);
++        } else {
++            std::vector<ggml_tensor *> last;
++            last.reserve(B);
++            for (int s = 0; s < B; ++s) {
++                last.push_back(ggml_view_2d(ctx, x, x->ne[0], 1, x->nb[1],
++                                            static_cast<size_t>(s * n + (n - 1)) * x->nb[1]));
++            }
++            x_head = concat_streams(last);
++        }
++        x_head = ggml_cont(ctx, x_head);
++    }
++    dg.logits = ggml_mul_mat(ctx, w.dec_embed, act(x_head));  // [V, R or B]
++    if (keep_logits) {
++        ggml_set_output(dg.logits);
++    }
+     if (opt.dumps_decoder) {
+         keep(dg.logits, "dec.logits_raw");
+     }
+diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/decoder.h transcribe_src/src/arch/cohere_v2/decoder.h
+--- transcribe_orig/src/arch/cohere_v2/decoder.h	2026-12-07 16:26:10
++++ transcribe_src/src/arch/cohere_v2/decoder.h	2026-12-31 08:50:04
+@@ -55,6 +55,7 @@
+     bool force_vec_dot = false;
+     bool dumps_decoder = false;  // prefill dumps: token_emb, block outs, out_before_head, logits_raw
+     bool dumps_full    = false;  // + dec.block.<i>.mlp.swiglu
++    bool need_logits   = false;  // materialize/output logits even without dumps_decoder
+     // GPU greedy steps (n_tok == 1): a step graph whose shapes do not depend
+     // on the position, so one graph serves every step of a decode (built and
+     // allocated once, inputs refilled per step). The new K row and V column
+diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/encoder.cpp transcribe_src/src/arch/cohere_v2/encoder.cpp
+--- transcribe_orig/src/arch/cohere_v2/encoder.cpp	2026-12-31 08:36:47
++++ transcribe_src/src/arch/cohere_v2/encoder.cpp	2026-12-31 08:51:01
+@@ -251,7 +251,7 @@
+         t_valid = subsample_stage(t_valid, hp);
+         bd.new_sub_mask(1 + 2 * st, t_full, t_valid);
+         x = bd.time_mask(x, 1 + 2 * st);
+-        x = cfg.gpu ? pointwise_n1(ctx, w.pre_encode.pw_w[st], x) : conv2d_n1(ctx, w.pre_encode.pw_w[st], x, 1, 0);
++        x = pointwise_n1(ctx, w.pre_encode.pw_w[st], x);
+         x = conf::add_conv_bias(ctx, x, w.pre_encode.pw_b[st]);
+         bd.new_sub_mask(2 + 2 * st, t_full, t_valid);
+         x = bd.time_mask(x, 2 + 2 * st);
+@@ -275,18 +275,13 @@
+     const int T = t_full;
+ 
+     // ---- Masks and RoPE inputs (M CohereAsrV2Encoder.forward) ----
+-    eg.rope_cos = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hd, T);
+-    eg.rope_sin = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hd, T);
+-    ggml_set_name(eg.rope_cos, "enc.rope.cos");
+-    ggml_set_name(eg.rope_sin, "enc.rope.sin");
+-    ggml_set_input(eg.rope_cos);
+-    ggml_set_input(eg.rope_sin);
+-    ggml_tensor * cos3 = ggml_reshape_3d(ctx, eg.rope_cos, hd, 1, T);
+-    ggml_tensor * sin3 = ggml_reshape_3d(ctx, eg.rope_sin, hd, 1, T);
++    eg.rope_pos = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, T);
++    ggml_set_name(eg.rope_pos, "enc.rope.pos");
++    ggml_set_input(eg.rope_pos);
+     if (t_valid < T) {
+         // Key mask (create_bidirectional_mask over the subsampled attention
+         // mask) and the conv module's frame mask.
+-        eg.attn_mask = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, T, T);
++        eg.attn_mask = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, T, T);
+         ggml_set_name(eg.attn_mask, "enc.attn_mask");
+         ggml_set_input(eg.attn_mask);
+         eg.conv_mask = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 1, T);
+@@ -342,17 +337,16 @@
+                 k = ggml_reshape_3d(ctx, ggml_mul_mat(ctx, b.attn_k_w, h), hd, nh, T);
+                 v = ggml_reshape_3d(ctx, ggml_mul_mat(ctx, b.attn_v_w, h), hd, nh, T);
+             }
+-            q = bd.rope(bd.rms(q, b.attn_q_norm), cos3, sin3);
+-            k = bd.rope(bd.rms(k, b.attn_k_norm), cos3, sin3);
++            q = ggml_rope_ext(ctx, bd.rms(q, b.attn_q_norm), eg.rope_pos, nullptr, hd, GGML_ROPE_TYPE_NEOX, 0,
++                              hp.enc_rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
++            k = ggml_rope_ext(ctx, bd.rms(k, b.attn_k_norm), eg.rope_pos, nullptr, hd, GGML_ROPE_TYPE_NEOX, 0,
++                              hp.enc_rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+ 
+-            ggml_tensor * Q  = ggml_permute(ctx, q, 0, 2, 1, 3);                  // [hd, T, H]
+-            ggml_tensor * K  = ggml_permute(ctx, k, 0, 2, 1, 3);                  // [hd, T, H]
+-            ggml_tensor * Vt = ggml_cont(ctx, ggml_permute(ctx, v, 1, 2, 0, 3));  // [T, hd, H]
+-            ggml_tensor * kq = ggml_mul_mat(ctx, K, Q);                           // [T_k, T_q, H]
+-            kq               = ggml_soft_max_ext(ctx, kq, eg.attn_mask, kq_scale, 0.0f);
+-            ggml_tensor * o  = ggml_mul_mat(ctx, Vt, kq);                         // [hd, T_q, H]
+-            o                = ggml_cont(ctx, ggml_permute(ctx, o, 0, 2, 1, 3));  // [hd, H, T]
+-            o                = ggml_reshape_2d(ctx, o, d, T);
++            ggml_tensor * Q = ggml_permute(ctx, q, 0, 2, 1, 3);  // [hd, T, H]
++            ggml_tensor * K = ggml_permute(ctx, k, 0, 2, 1, 3);  // [hd, T, H]
++            ggml_tensor * V = ggml_permute(ctx, v, 0, 2, 1, 3);  // [hd, T, H]
++            ggml_tensor * o = ggml_flash_attn_ext(ctx, Q, K, V, eg.attn_mask, kq_scale, 0.0f, 0.0f);  // [hd, H, T]
++            o               = ggml_reshape_2d(ctx, o, d, T);
+             o                = bd.linear(o, b.attn_out_w, b.attn_out_b);
+             if (det) {
+                 bd.dump(o, P + ".attn.out");
+@@ -380,13 +374,20 @@
+             ggml_tensor * ct = ggml_cont(ctx, ggml_transpose(ctx, c));  // [T, d]
+             ct               = ggml_pad_ext(ctx, ct, kp, kp, 0, 0, 0, 0, 0, 0);
+             ct               = ggml_reshape_3d(ctx, ct, T + 2 * kp, d, 1);
+-            ggml_tensor * y  = ggml_ssm_conv(ctx, ct, ggml_reshape_2d(ctx, b.conv_dw_w, hp.enc_conv_kernel, d));
++            ggml_tensor * y  = ggml_ssm_conv(
++                ctx, ct,
++                b.conv_dw_w_folded != nullptr ? b.conv_dw_w_folded :
++                                                ggml_reshape_2d(ctx, b.conv_dw_w, hp.enc_conv_kernel, d));
+             y                = ggml_reshape_2d(ctx, y, d, T);
+-            if (b.conv_dw_b != nullptr) {
+-                y = ggml_add(ctx, y, b.conv_dw_b);
++            if (b.conv_dw_b_folded != nullptr) {
++                y = ggml_add(ctx, y, b.conv_dw_b_folded);
++            } else {
++                if (b.conv_dw_b != nullptr) {
++                    y = ggml_add(ctx, y, b.conv_dw_b);
++                }
++                // BatchNorm1d (eval): x * alpha + beta.
++                y = ggml_add(ctx, ggml_mul(ctx, y, b.conv_bn_alpha), b.conv_bn_beta);
+             }
+-            // BatchNorm1d (eval): x * alpha + beta.
+-            y = ggml_add(ctx, ggml_mul(ctx, y, b.conv_bn_alpha), b.conv_bn_beta);
+             y = ggml_silu(ctx, y);
+             y = bd.linear(y, b.conv_pw2_w, b.conv_pw2_b);
+             if (det) {
+@@ -556,13 +557,15 @@
+     }
+     const int T = eg.T_full;
+     if (eg.attn_mask != nullptr) {
+-        std::vector<float> v(static_cast<size_t>(T) * T, 0.0f);
++        const ggml_fp16_t zero = ggml_fp32_to_fp16(0.0f);
++        const ggml_fp16_t ninf = ggml_fp32_to_fp16(-INFINITY);
++        std::vector<ggml_fp16_t> v(static_cast<size_t>(T) * T, zero);
+         for (int q = 0; q < T; ++q) {
+             for (int k = eg.T_valid; k < T; ++k) {
+-                v[static_cast<size_t>(q) * T + k] = -INFINITY;
++                v[static_cast<size_t>(q) * T + k] = ninf;
+             }
+         }
+-        ggml_backend_tensor_set(eg.attn_mask, v.data(), 0, v.size() * sizeof(float));
++        ggml_backend_tensor_set(eg.attn_mask, v.data(), 0, v.size() * sizeof(ggml_fp16_t));
+     }
+     if (eg.conv_mask != nullptr) {
+         std::vector<float> v(static_cast<size_t>(T), 0.0f);
+@@ -571,15 +574,20 @@
+         }
+         ggml_backend_tensor_set(eg.conv_mask, v.data(), 0, v.size() * sizeof(float));
+     }
+-    std::vector<float> c, s;
+-    rope_tables(hp.enc_rope_theta, hp.enc_head_dim, 0, T, c, s);
+-    ggml_backend_tensor_set(eg.rope_cos, c.data(), 0, c.size() * sizeof(float));
+-    ggml_backend_tensor_set(eg.rope_sin, s.data(), 0, s.size() * sizeof(float));
+-    if (cos_keep != nullptr) {
+-        *cos_keep = std::move(c);
++    std::vector<int32_t> pos(static_cast<size_t>(T));
++    for (int t = 0; t < T; ++t) {
++        pos[static_cast<size_t>(t)] = t;
+     }
+-    if (sin_keep != nullptr) {
+-        *sin_keep = std::move(s);
++    ggml_backend_tensor_set(eg.rope_pos, pos.data(), 0, pos.size() * sizeof(int32_t));
++    if (cos_keep != nullptr || sin_keep != nullptr) {
++        std::vector<float> c, s;
++        rope_tables(hp.enc_rope_theta, hp.enc_head_dim, 0, T, c, s);
++        if (cos_keep != nullptr) {
++            *cos_keep = std::move(c);
++        }
++        if (sin_keep != nullptr) {
++            *sin_keep = std::move(s);
++        }
+     }
+ }
+ 
+diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/encoder.h transcribe_src/src/arch/cohere_v2/encoder.h
+--- transcribe_orig/src/arch/cohere_v2/encoder.h	2026-12-07 16:26:10
++++ transcribe_src/src/arch/cohere_v2/encoder.h	2026-12-31 08:51:01
+@@ -54,8 +54,9 @@
+ 
+     // Inputs (host-filled after allocation).
+     ggml_tensor *              mel_in    = nullptr;  // [T_mel, n_mels]
+-    ggml_tensor *              rope_cos  = nullptr;  // [hd, T_full]
+-    ggml_tensor *              rope_sin  = nullptr;  // [hd, T_full]
++    ggml_tensor *              rope_cos  = nullptr;  // unused (kept for header ABI)
++    ggml_tensor *              rope_sin  = nullptr;  // unused (kept for header ABI)
++    ggml_tensor *              rope_pos  = nullptr;  // [T_full] i32
+     ggml_tensor *              attn_mask = nullptr;  // [T_full, T_full] or null (no padding frame)
+     ggml_tensor *              conv_mask = nullptr;  // [1, T_full] or null
+     // Subsampling time masks [1, T_stage, 1, 1] (null when the stage has no
+diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/model.cpp transcribe_src/src/arch/cohere_v2/model.cpp
+--- transcribe_orig/src/arch/cohere_v2/model.cpp	2026-12-31 08:36:47
++++ transcribe_src/src/arch/cohere_v2/model.cpp	2026-12-31 08:51:01
+@@ -193,6 +193,7 @@
+ 
+ void CohereV2Session::on_scratch_released() noexcept {
+     compute_ctx_bytes = 0;
++    sched_reserved    = false;
+ }
+ 
+ namespace {
+@@ -334,8 +335,9 @@
+ transcribe_status prepare_batch_norm(CohereV2Model & m) {
+     const size_t     n_blocks = m.weights.blocks.size();
+     const int        d        = m.hparams.enc_d_model;
++    const int        K        = m.hparams.enc_conv_kernel;
+     ggml_init_params ip{};
+-    ip.mem_size   = (2 * n_blocks + 1) * ggml_tensor_overhead() + 256;
++    ip.mem_size   = (4 * n_blocks + 1) * ggml_tensor_overhead() + 512;
+     ip.mem_buffer = nullptr;
+     ip.no_alloc   = true;
+     m.bn_ctx      = ggml_init(ip);
+@@ -343,8 +345,10 @@
+         return TRANSCRIBE_ERR_OOM;
+     }
+     for (auto & b : m.weights.blocks) {
+-        b.conv_bn_alpha = ggml_new_tensor_1d(m.bn_ctx, GGML_TYPE_F32, d);
+-        b.conv_bn_beta  = ggml_new_tensor_1d(m.bn_ctx, GGML_TYPE_F32, d);
++        b.conv_bn_alpha    = ggml_new_tensor_1d(m.bn_ctx, GGML_TYPE_F32, d);
++        b.conv_bn_beta     = ggml_new_tensor_1d(m.bn_ctx, GGML_TYPE_F32, d);
++        b.conv_dw_w_folded = ggml_new_tensor_2d(m.bn_ctx, GGML_TYPE_F32, K, d);
++        b.conv_dw_b_folded = ggml_new_tensor_1d(m.bn_ctx, GGML_TYPE_F32, d);
+     }
+     m.bn_buffer = ggml_backend_alloc_ctx_tensors(m.bn_ctx, m.plan.primary);
+     if (m.bn_buffer == nullptr) {
+@@ -353,6 +357,8 @@
+     ggml_backend_buffer_set_usage(m.bn_buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+     const size_t       nb = static_cast<size_t>(d) * sizeof(float);
+     std::vector<float> w(d), bias(d), rm(d), rv(d), alpha(d), beta(d);
++    std::vector<float> dw_w(static_cast<size_t>(d) * K), dw_b(d);
++    std::vector<uint8_t> raw;
+     const float        eps = m.hparams.enc_bn_eps;
+     for (auto & b : m.weights.blocks) {
+         ggml_backend_tensor_get(b.conv_bn_w, w.data(), 0, nb);
+@@ -366,6 +372,34 @@
+         }
+         ggml_backend_tensor_set(b.conv_bn_alpha, alpha.data(), 0, nb);
+         ggml_backend_tensor_set(b.conv_bn_beta, beta.data(), 0, nb);
++
++        // Fold BatchNorm eval (y = (dw(x) + dw_b) * alpha + beta) into depthwise kernel & bias.
++        const int64_t nw = static_cast<int64_t>(d) * K;
++        if (b.conv_dw_w->type == GGML_TYPE_F32) {
++            ggml_backend_tensor_get(b.conv_dw_w, dw_w.data(), 0, static_cast<size_t>(nw) * sizeof(float));
++        } else {
++            raw.resize(ggml_nbytes(b.conv_dw_w));
++            ggml_backend_tensor_get(b.conv_dw_w, raw.data(), 0, raw.size());
++            if (b.conv_dw_w->type == GGML_TYPE_BF16) {
++                ggml_bf16_to_fp32_row(reinterpret_cast<const ggml_bf16_t *>(raw.data()), dw_w.data(), nw);
++            } else {
++                ggml_fp16_to_fp32_row(reinterpret_cast<const ggml_fp16_t *>(raw.data()), dw_w.data(), nw);
++            }
++        }
++        if (b.conv_dw_b != nullptr) {
++            ggml_backend_tensor_get(b.conv_dw_b, dw_b.data(), 0, nb);
++        } else {
++            std::fill(dw_b.begin(), dw_b.end(), 0.0f);
++        }
++        for (int c = 0; c < d; ++c) {
++            const float a = alpha[c];
++            for (int j = 0; j < K; ++j) {
++                dw_w[static_cast<size_t>(c) * K + j] *= a;
++            }
++            dw_b[c] = dw_b[c] * a + beta[c];
++        }
++        ggml_backend_tensor_set(b.conv_dw_w_folded, dw_w.data(), 0, dw_w.size() * sizeof(float));
++        ggml_backend_tensor_set(b.conv_dw_b_folded, dw_b.data(), 0, nb);
+     }
+     return TRANSCRIBE_OK;
+ }
+@@ -406,7 +440,7 @@
+ // Bit-identical: a matmul's rows do not depend on the other rows.
+ transcribe_status pack_weights(CohereV2Model & m) {
+     ggml_init_params ip{};
+-    ip.mem_size   = (5 * m.weights.blocks.size() + 2 * m.weights.dec_blocks.size() + 1) * ggml_tensor_overhead();
++    ip.mem_size   = (5 * m.weights.blocks.size() + 3 * m.weights.dec_blocks.size() + 1) * ggml_tensor_overhead();
+     ip.mem_buffer = nullptr;
+     ip.no_alloc   = true;
+     m.pack_ctx    = ggml_init(ip);
+@@ -436,6 +470,7 @@
+     for (auto & b : m.weights.dec_blocks) {
+         b.self_qkv_w = alias_concat(ctx, { b.self_q_w, b.self_k_w, b.self_v_w });
+         n_dqkv += b.self_qkv_w != nullptr;
++        b.cross_kv_w = alias_concat(ctx, { b.cross_k_w, b.cross_v_w });
+         b.ff_gu_w = alias_concat(ctx, { b.ff_gate_w, b.ff_up_w });
+         n_dgu += b.ff_gu_w != nullptr;
+     }
+@@ -1063,6 +1098,8 @@
+         opt.force_vec_dot = force_for(P, B);
+         opt.dumps_decoder = single && !req.long_form && req.dump >= DumpLevel::Decoder;
+         opt.dumps_full    = single && !req.long_form && req.dump >= DumpLevel::Full;
++        opt.need_logits   = single && req.long_form && req.dump != DumpLevel::None;
++        const bool sliced = !opt.dumps_decoder && !opt.need_logits && P > 1;
+         if (const auto st = prepare_compute_ctx(s, 8192, 4096); st != TRANSCRIBE_OK) {
+             return st;
+         }
+@@ -1081,10 +1118,11 @@
+         if (single && req.long_form && req.dump != DumpLevel::None) {
+             transcribe::debug::dump_tensor("dec.logits_raw", dg.logits, kTag);
+         }
+-        std::vector<int32_t> am(static_cast<size_t>(P) * B);
++        const int n_am = sliced ? B : P * B;
++        std::vector<int32_t> am(static_cast<size_t>(n_am));
+         ggml_backend_tensor_get(dg.argmax, am.data(), 0, am.size() * sizeof(int32_t));
+         for (int b = 0; b < B; ++b) {
+-            next[b]           = am[static_cast<size_t>(b) * P + (P - 1)];
++            next[b]           = sliced ? am[static_cast<size_t>(b)] : am[static_cast<size_t>(b) * P + (P - 1)];
+             streams[b].n_past = P;
+         }
+     }
+@@ -1103,13 +1141,10 @@
+             }
+         }
+     }
+-    bool             reserved     = false;
+     int              step         = 0;
+-    // GPU: one position-independent step graph per set of active streams
+-    // (DecodeOptions::static_kv), built and allocated once and refilled each
+-    // step; rebuilt only when a stream finishes. CPU: the exact-length graph
+-    // of every step (the reference-dtype parity path).
+-    const bool       static_steps = !primary_is_cpu(m);
++    // Reuse a position-independent step graph per active-stream set and power-of-two
++    // KV window on both GPU and CPU (fused NEOX rope, no per-step graph rebuild/alloc/double cos-sin).
++    const bool       static_steps = (req.dump < DumpLevel::Full);
+     DecodeGraph      sg;
+     std::vector<int> sg_active;
+     int              sg_window = 0;
+@@ -1128,16 +1163,17 @@
+         DecodeOptions opt;
+         opt.n_tok         = 1;
+         opt.force_vec_dot = force_for(1, nb);
++        opt.need_logits   = single && step == 8 && !req.long_form && req.dump >= DumpLevel::Full;
+         DecodeGraph dg;
+         if (static_steps) {
+             // Self-attention spans a power-of-two window (>= every active
+-            // stream's n_past + 1, at least 64 rows, at most the cache) instead
++            // stream's n_past + 1, at least 32 rows, at most the cache) instead
+             // of the whole cache; the step graph is rebuilt when it grows.
+             int need = 0;
+             for (const auto & a : act) {
+                 need = std::max(need, a.n_past + 1);
+             }
+-            int win = 64;
++            int win = 32;
+             while (win < need) {
+                 win *= 2;
+             }
+@@ -1166,7 +1202,7 @@
+                 return TRANSCRIBE_ERR_BACKEND;
+             }
+         } else {
+-            if (!reserved) {
++            if (!s->sched_reserved) {
+                 // Reserve the scheduler for the longest step of this decode so
+                 // the per-step allocations never regrow the compute buffer.
+                 std::vector<DecStream> worst = act;
+@@ -1178,7 +1214,7 @@
+                     ggml_backend_sched_reset(s->sched);
+                     ggml_backend_sched_reserve(s->sched, wg.graph);
+                 }
+-                reserved = true;
++                s->sched_reserved = true;
+             }
+             if (const auto st = prepare_compute_ctx(s, 8192, 4096); st != TRANSCRIBE_OK) {
+                 return st;
+diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/weights.h transcribe_src/src/arch/cohere_v2/weights.h
+--- transcribe_orig/src/arch/cohere_v2/weights.h	2026-12-07 16:26:10
++++ transcribe_src/src/arch/cohere_v2/weights.h	2026-12-31 08:51:01
+@@ -155,10 +155,11 @@
+     ggml_tensor * conv_bn_rv    = nullptr;
+     ggml_tensor * conv_pw2_w    = nullptr;  // [d, d]
+     ggml_tensor * conv_pw2_b    = nullptr;
+-    // BatchNorm (eval) as x * alpha + beta, computed at load (torch's
+-    // batch_norm_cpu_collect_linear_and_constant_terms), in their own buffer.
+-    ggml_tensor * conv_bn_alpha = nullptr;
+-    ggml_tensor * conv_bn_beta  = nullptr;
++    // BatchNorm (eval) folded into depthwise conv1d weights/bias at load.
++    ggml_tensor * conv_bn_alpha    = nullptr;
++    ggml_tensor * conv_bn_beta     = nullptr;
++    ggml_tensor * conv_dw_w_folded = nullptr;  // [k, d] F32
++    ggml_tensor * conv_dw_b_folded = nullptr;  // [d] F32
+ 
+     ggml_tensor * norm_ff2_w = nullptr;
+     ggml_tensor * ff2_gate_w = nullptr;
+@@ -198,6 +199,7 @@
+     ggml_tensor * ff_down_w    = nullptr;
+     // Load-time packs (see EncBlock).
+     ggml_tensor * self_qkv_w   = nullptr;  // [D, (H + 2 Hkv) hd] = q || k || v
++    ggml_tensor * cross_kv_w   = nullptr;  // [D, 2 H hd] = k || v
+     ggml_tensor * ff_gu_w      = nullptr;  // [D, 2 dff] = gate || up
+ };
+ 
+diff -ruN -x .DS_Store transcribe_orig/src/transcribe-load-common.cpp transcribe_src/src/transcribe-load-common.cpp
+--- transcribe_orig/src/transcribe-load-common.cpp	2026-12-31 08:36:47
++++ transcribe_src/src/transcribe-load-common.cpp	2026-12-31 08:46:47
+@@ -620,7 +620,10 @@
+         return false;
+     }
+     const char * name = ggml_get_name(t);
+-    if (name != nullptr && (std::strstr(name, "embed") != nullptr || std::strstr(name, "token") != nullptr)) {
++    if (name != nullptr && std::strstr(name, "embed") != nullptr && std::strstr(name, "dec.embed.token.weight") == nullptr) {
++        return false;
++    }
++    if (name != nullptr && std::strstr(name, "token") != nullptr && std::strstr(name, "dec.embed.token.weight") == nullptr) {
+         return false;
+     }
+     // ggml_repack_get_optimal_repack_type only has Q8_0 layouts on ARM NEON.

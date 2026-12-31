@@ -29,6 +29,7 @@ static std::atomic<int> failure{TRANSCRIBE_OK};
 // performance cores on big.LITTLE phones, matching hexspeech.cpp's policy.
 static std::mutex masks_lock;
 static std::unordered_map<transcribe_session *, jlong> session_masks;
+static std::unordered_map<transcribe_session *, std::vector<float>> session_pcms;
 
 static jlong core_bits(const cpu_set_t &set) {
     jlong bits = 0;
@@ -46,7 +47,7 @@ static jlong usable_fast_mask(jlong fast, int threads) {
     CPU_ZERO(&wanted);
     for (int core = 0; core < 64; ++core) {
         const jlong bit = static_cast<jlong>(1) << core;
-        if (fast & bit) { usable |= bit; ++cores; CPU_SET(core, &wanted); }
+        if ((fast & bit) && CPU_ISSET(core, &allowed)) { usable |= bit; ++cores; CPU_SET(core, &wanted); }
     }
     if (cores < threads) return 0;
     bool pinned = sched_setaffinity(0, sizeof(wanted), &wanted) == 0;
@@ -143,6 +144,7 @@ Java_ly_anoma_hex_speech_Parakeet_free(JNIEnv *, jobject, jlong handle) {
         if (session) {
             std::lock_guard<std::mutex> hold(masks_lock);
             session_masks.erase(session);
+            session_pcms.erase(session);
         }
         transcribe_close(session);
     } catch (...) {}
@@ -157,7 +159,14 @@ Java_ly_anoma_hex_speech_Parakeet_decode(JNIEnv *env, jobject, jlong handle, jsh
     try {
     auto session = reinterpret_cast<transcribe_session *>(handle);
     if (!session || !samples || count < 1 || count > env->GetArrayLength(samples)) return nullptr;
-    std::vector<float> pcm(count);
+    std::vector<float> pcm_local;
+    std::vector<float> *pcm_ptr = &pcm_local;
+    {
+        std::lock_guard<std::mutex> hold(masks_lock);
+        pcm_ptr = &session_pcms[session];
+    }
+    std::vector<float> &pcm = *pcm_ptr;
+    pcm.resize(static_cast<size_t>(count));
     jshort page[2048];
     for (int i = 0; i < count; i += 2048) {
         const int n = std::min(2048, count - i);
