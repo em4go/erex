@@ -95,7 +95,7 @@ Java_ly_anoma_hex_speech_Parakeet_load(JNIEnv *env, jobject, jstring file, jint 
         (void) quiet;
         const char *path = env->GetStringUTFChars(file, nullptr);
         if (!path) { failure.store(TRANSCRIBE_ERR_OOM); return 0; }
-        int n_threads = std::clamp<int>(threads, 1, 4);
+        int n_threads = std::clamp<int>(threads, 1, 8);
         const jlong mask = usable_fast_mask(fastCores, n_threads);
         if (mask == 0) n_threads = unpinned_threads(n_threads);
         transcribe_model_load_params load;

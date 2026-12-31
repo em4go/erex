@@ -56,6 +56,19 @@ internal const val COHERE_MIN_AVAIL_MEMORY = 1_200_000_000L
 internal const val COHERE_REPACK_MIN_AVAIL_MEMORY = 1_500_000_000L
 internal fun cohereFitsMemory(availMem: Long, lowMemory: Boolean) = !lowMemory && availMem >= COHERE_MIN_AVAIL_MEMORY
 internal fun coherePacksWeights(availMem: Long, lowMemory: Boolean) = !lowMemory && availMem >= COHERE_REPACK_MIN_AVAIL_MEMORY
+/** Cohere's heterogeneous big.LITTLE threadpool keeps M==1 decode on big cores and splits encoder work
+ * across all cores using capacity-weighted ranges. Use up to 8 threads on big.LITTLE SoCs; otherwise keep [fallback]. */
+internal fun cohereThreadCount(capacities: List<Int?>, fallback: Int): Int {
+    val rated = capacities.filterNotNull()
+    if (rated.size == capacities.size && rated.isNotEmpty()) {
+        val maxCap = rated.max()
+        val minCap = rated.min()
+        if (maxCap > 0 && minCap > 0 && minCap * 2 < maxCap) {
+            return capacities.size.coerceIn(1, 8)
+        }
+    }
+    return fallback.coerceIn(1, 4)
+}
 
 internal class LocalSpeech(private val app: Context) : Recognizer {
     override fun prepare(options: SpeechOptions, job: Long) = SpeechModel.prepare(
@@ -136,6 +149,9 @@ internal object SpeechModel {
         val fast = if (rated.size == capacities.size && rated.max() > 0) rated.count { it * 2 >= rated.max() } else capacities.size
         fast.coerceIn(1, 4)
     }
+
+    /** Thread count for Cohere Nano ([Engine.Ultra]), allowing up to 8 cores on big.LITTLE SoCs. */
+    internal val cohereThreads: Int by lazy { cohereThreadCount(capacities, threads) }
 
     /** The cores [threads] counts, for the pool the model keeps ([open]): 0 when Hex can't tell them apart. */
     internal val poolMask: Long by lazy { fastCoreMask(capacities) }
@@ -439,8 +455,12 @@ internal object SpeechModel {
         val file = store.verified(app) ?: return EnglishResult.Unavailable(Unready.NoFile)
         unload(); freeParakeet(); freeTinyAsr()
         val pack = if (kind == Engine.Ultra) ultraCpuPack(app) else true
+        // Cohere's GGML threadpool pins big cores for M==1 decode and uses capacity-weighted scheduling across
+        // all cores for the encoder, so pass fastCores=0L to avoid restricting it to big cores alone.
+        val loadThreads = if (kind == Engine.Ultra) cohereThreads else threads
+        val loadMask = if (kind == Engine.Ultra) 0L else poolMask
         val loadedSession = try {
-            Parakeet.load(file.absolutePath, threads, poolMask, pack)
+            Parakeet.load(file.absolutePath, loadThreads, loadMask, pack)
         } catch (_: UnsatisfiedLinkError) {
             return EnglishResult.Unavailable(Unready.LoadFailed)
         }

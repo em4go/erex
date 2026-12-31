@@ -1,6 +1,6 @@
 diff -ruN -x .DS_Store transcribe_orig/ggml/src/ggml-cpu/arch/arm/repack.cpp transcribe_src/ggml/src/ggml-cpu/arch/arm/repack.cpp
 --- transcribe_orig/ggml/src/ggml-cpu/arch/arm/repack.cpp	2026-12-07 16:26:10
-+++ transcribe_src/ggml/src/ggml-cpu/arch/arm/repack.cpp	2026-12-31 08:49:42
++++ transcribe_src/ggml/src/ggml-cpu/arch/arm/repack.cpp	2026-12-31 09:15:26
 @@ -161,34 +161,25 @@
              y[i].d[row_iter] = GGML_CPU_FP32_TO_FP16(d);
          }
@@ -123,7 +123,67 @@ diff -ruN -x .DS_Store transcribe_orig/ggml/src/ggml-cpu/arch/arm/repack.cpp tra
          }
      }
  
-@@ -5739,27 +5689,95 @@
+@@ -2021,7 +1971,58 @@
+         const block_q8_0 * a_ptr = (const block_q8_0 *) vy;
+         float32x4_t        acc   = vdupq_n_f32(0);
+ 
+-        for (int b = 0; b < nb; b++) {
++        int b = 0;
++        for (; b + 1 < nb; b += 2) {
++            if (b + 4 < nb) {
++                __builtin_prefetch(b_ptr + 4, 0, 1);
++                __builtin_prefetch(b_ptr + 5, 0, 1);
++            }
++            // Block 0
++            int8x16x4_t b0_low  = vld1q_s8_x4((const int8_t *) b_ptr[0].qs);
++            int8x16x4_t b0_high = vld1q_s8_x4((const int8_t *) b_ptr[0].qs + 64);
++            float16x4_t b0d     = vld1_f16((const __fp16 *) b_ptr[0].d);
++            int8x8x4_t  a0_ch   = vld1_s8_x4(a_ptr[0].qs);
++            int8x16_t   a0_0    = vcombine_s8(a0_ch.val[0], a0_ch.val[0]);
++            int8x16_t   a0_1    = vcombine_s8(a0_ch.val[1], a0_ch.val[1]);
++            int8x16_t   a0_2    = vcombine_s8(a0_ch.val[2], a0_ch.val[2]);
++            int8x16_t   a0_3    = vcombine_s8(a0_ch.val[3], a0_ch.val[3]);
++            float16x4_t a0d     = vld1_dup_f16((const __fp16 *) &a_ptr[0].d);
++
++            int32x4_t r0 = vdotq_s32(vdupq_n_s32(0), b0_low.val[0], a0_0);
++            int32x4_t r1 = vdotq_s32(vdupq_n_s32(0), b0_low.val[1], a0_0);
++            r0 = vdotq_s32(r0, b0_low.val[2], a0_1);
++            r1 = vdotq_s32(r1, b0_low.val[3], a0_1);
++            r0 = vdotq_s32(r0, b0_high.val[0], a0_2);
++            r1 = vdotq_s32(r1, b0_high.val[1], a0_2);
++            r0 = vdotq_s32(r0, b0_high.val[2], a0_3);
++            r1 = vdotq_s32(r1, b0_high.val[3], a0_3);
++
++            // Block 1
++            int8x16x4_t b1_low  = vld1q_s8_x4((const int8_t *) b_ptr[1].qs);
++            int8x16x4_t b1_high = vld1q_s8_x4((const int8_t *) b_ptr[1].qs + 64);
++            float16x4_t b1d     = vld1_f16((const __fp16 *) b_ptr[1].d);
++            int8x8x4_t  a1_ch   = vld1_s8_x4(a_ptr[1].qs);
++            int8x16_t   a1_0    = vcombine_s8(a1_ch.val[0], a1_ch.val[0]);
++            int8x16_t   a1_1    = vcombine_s8(a1_ch.val[1], a1_ch.val[1]);
++            int8x16_t   a1_2    = vcombine_s8(a1_ch.val[2], a1_ch.val[2]);
++            int8x16_t   a1_3    = vcombine_s8(a1_ch.val[3], a1_ch.val[3]);
++            float16x4_t a1d     = vld1_dup_f16((const __fp16 *) &a_ptr[1].d);
++
++            int32x4_t r2 = vdotq_s32(vdupq_n_s32(0), b1_low.val[0], a1_0);
++            int32x4_t r3 = vdotq_s32(vdupq_n_s32(0), b1_low.val[1], a1_0);
++            r2 = vdotq_s32(r2, b1_low.val[2], a1_1);
++            r3 = vdotq_s32(r3, b1_low.val[3], a1_1);
++            r2 = vdotq_s32(r2, b1_high.val[0], a1_2);
++            r3 = vdotq_s32(r3, b1_high.val[1], a1_2);
++            r2 = vdotq_s32(r2, b1_high.val[2], a1_3);
++            r3 = vdotq_s32(r3, b1_high.val[3], a1_3);
++
++            acc = vfmaq_f32(acc, vcvtq_f32_s32(vpaddq_s32(r0, r1)), vmulq_f32(vcvt_f32_f16(a0d), vcvt_f32_f16(b0d)));
++            acc = vfmaq_f32(acc, vcvtq_f32_s32(vpaddq_s32(r2, r3)), vmulq_f32(vcvt_f32_f16(a1d), vcvt_f32_f16(b1d)));
++            a_ptr += 2;
++            b_ptr += 2;
++        }
++        for (; b < nb; b++) {
+             int8x16x4_t b_low  = vld1q_s8_x4((const int8_t *) b_ptr->qs);
+             int8x16x4_t b_high = vld1q_s8_x4((const int8_t *) b_ptr->qs + 64);
+             float16x4_t bd     = vld1_f16((const __fp16 *) b_ptr->d);
+@@ -5739,63 +5740,129 @@
  
  #if defined(__aarch64__) && defined(__ARM_NEON) && defined(__ARM_FEATURE_MATMUL_INT8)
      const block_q8_0x4 * b_ptr_base = (const block_q8_0x4 *) vx;
@@ -131,128 +191,225 @@ diff -ruN -x .DS_Store transcribe_orig/ggml/src/ggml-cpu/arch/arm/repack.cpp tra
  
 -    for (int y = 0; y < nr; y += 4) {
 -        const block_q8_0x4 * a_ptr_base = (const block_q8_0x4 *) vy + (y / 4) * nb;
-+    // Cache-blocked BLIS-style loop: B panel (32 cols = 32/4 = 8 panels) stays L1-resident across all y rows,
-+    // cutting weight-matrix L2/DRAM re-reads by nr/8 (16-50x on encoder matmuls!).
-+    // Inner micro-kernel: 8 rows x 4 cols (halves B loads per smmla), zero register spills.
-+    int x = 0;
-+    for (; x < nc; x += ncols_interleaved) {
-+        const block_q8_0x4 * b_panel = b_ptr_base + (x / 4) * nb;
- 
--        for (int x = 0; x < nc; x += ncols_interleaved) {
+-
++    // 2-level cache blocking for mobile L1/L2 (Cortex-A715: 64 KB L1D, 512 KB L2):
++    //   Outer MC=64 rows keeps a_sub resident in L2 across all x panels.
++    //   Middle x loop keeps b_panel (3-9 KB) resident in L1D across MC rows.
++    //   Inner 8x4 smmla micro-kernel accumulates in native 2x2 tile layout (ZERO vcombine_s32 per K-block!).
++    constexpr int MC = 64;
++    for (int y0 = 0; y0 < nr; y0 += MC) {
++        const int y_end = (y0 + MC < nr) ? (y0 + MC) : nr;
+         for (int x = 0; x < nc; x += ncols_interleaved) {
 -            const block_q8_0x4 * b_ptr = b_ptr_base + (x / 4) * nb;
 -            const block_q8_0x4 * a_ptr = a_ptr_base;
-+        int y = 0;
-+        for (; y + 7 < nr; y += 8) {
-+            const block_q8_0x4 * a0_ptr = a_base + (y / 4) * nb;
-+            const block_q8_0x4 * a1_ptr = a0_ptr + nb;
-+            const block_q8_0x4 * b_ptr  = b_panel;
++            const block_q8_0x4 * b_panel = b_ptr_base + (x / 4) * nb;
  
 -            float32x4_t acc_f32[4];
 -            for (int i = 0; i < 4; i++) {
 -                acc_f32[i] = vdupq_n_f32(0);
 -            }
-+            float32x4_t acc_f0[4] = { vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0) };
-+            float32x4_t acc_f1[4] = { vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0) };
++            int y = y0;
++            for (; y + 7 < y_end; y += 8) {
++                const block_q8_0x4 * a0_ptr = a_base + (y / 4) * nb;
++                const block_q8_0x4 * a1_ptr = a0_ptr + nb;
++                const block_q8_0x4 * b_ptr  = b_panel;
  
-             for (int b = 0; b < nb; b++) {
+-            for (int b = 0; b < nb; b++) {
 -                int32x4_t acc[4];
 -                for (int i = 0; i < 4; i++) {
 -                    acc[i] = vdupq_n_s32(0);
-+                if (b + 2 < nb) {
-+                    __builtin_prefetch(a0_ptr + 2, 0, 1);
-+                    __builtin_prefetch(a1_ptr + 2, 0, 1);
-+                    __builtin_prefetch(b_ptr + 2, 0, 2);
-                 }
-+                const float32x4_t b_d  = vcvt_f32_f16(vld1_f16((const __fp16 *) b_ptr->d));
-+                const float32x4_t a0_d = vcvt_f32_f16(vld1_f16((const __fp16 *) a0_ptr->d));
-+                const float32x4_t a1_d = vcvt_f32_f16(vld1_f16((const __fp16 *) a1_ptr->d));
+-                }
++                float32x4_t acc_f0[4] = { vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0) };
++                float32x4_t acc_f1[4] = { vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0) };
  
 -                // Process 4 chunks of 8 positions each
-+                int32x4_t acc0[4] = { vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0) };
-+                int32x4_t acc1[4] = { vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0) };
-+
-                 for (int chunk = 0; chunk < 4; chunk++) {
-+                    const int off = chunk * 32;
-+                    int8x16_t b01   = vld1q_s8(b_ptr->qs + off);
-+                    int8x16_t b23   = vld1q_s8(b_ptr->qs + off + 16);
-+                    int8x16_t a0_01 = vld1q_s8(a0_ptr->qs + off);
-+                    int8x16_t a0_23 = vld1q_s8(a0_ptr->qs + off + 16);
-+                    int8x16_t a1_01 = vld1q_s8(a1_ptr->qs + off);
-+                    int8x16_t a1_23 = vld1q_s8(a1_ptr->qs + off + 16);
-+
-+                    acc0[0] = vmmlaq_s32(acc0[0], a0_01, b01);
-+                    acc0[1] = vmmlaq_s32(acc0[1], a0_01, b23);
-+                    acc0[2] = vmmlaq_s32(acc0[2], a0_23, b01);
-+                    acc0[3] = vmmlaq_s32(acc0[3], a0_23, b23);
-+
-+                    acc1[0] = vmmlaq_s32(acc1[0], a1_01, b01);
-+                    acc1[1] = vmmlaq_s32(acc1[1], a1_01, b23);
-+                    acc1[2] = vmmlaq_s32(acc1[2], a1_23, b01);
-+                    acc1[3] = vmmlaq_s32(acc1[3], a1_23, b23);
-+                }
-+
-+                int32x4_t r0 = vcombine_s32(vget_low_s32(acc0[0]), vget_low_s32(acc0[1]));
-+                int32x4_t r1 = vcombine_s32(vget_high_s32(acc0[0]), vget_high_s32(acc0[1]));
-+                int32x4_t r2 = vcombine_s32(vget_low_s32(acc0[2]), vget_low_s32(acc0[3]));
-+                int32x4_t r3 = vcombine_s32(vget_high_s32(acc0[2]), vget_high_s32(acc0[3]));
-+                acc_f0[0] = vfmaq_f32(acc_f0[0], vcvtq_f32_s32(r0), vmulq_laneq_f32(b_d, a0_d, 0));
-+                acc_f0[1] = vfmaq_f32(acc_f0[1], vcvtq_f32_s32(r1), vmulq_laneq_f32(b_d, a0_d, 1));
-+                acc_f0[2] = vfmaq_f32(acc_f0[2], vcvtq_f32_s32(r2), vmulq_laneq_f32(b_d, a0_d, 2));
-+                acc_f0[3] = vfmaq_f32(acc_f0[3], vcvtq_f32_s32(r3), vmulq_laneq_f32(b_d, a0_d, 3));
-+
-+                r0 = vcombine_s32(vget_low_s32(acc1[0]), vget_low_s32(acc1[1]));
-+                r1 = vcombine_s32(vget_high_s32(acc1[0]), vget_high_s32(acc1[1]));
-+                r2 = vcombine_s32(vget_low_s32(acc1[2]), vget_low_s32(acc1[3]));
-+                r3 = vcombine_s32(vget_high_s32(acc1[2]), vget_high_s32(acc1[3]));
-+                acc_f1[0] = vfmaq_f32(acc_f1[0], vcvtq_f32_s32(r0), vmulq_laneq_f32(b_d, a1_d, 0));
-+                acc_f1[1] = vfmaq_f32(acc_f1[1], vcvtq_f32_s32(r1), vmulq_laneq_f32(b_d, a1_d, 1));
-+                acc_f1[2] = vfmaq_f32(acc_f1[2], vcvtq_f32_s32(r2), vmulq_laneq_f32(b_d, a1_d, 2));
-+                acc_f1[3] = vfmaq_f32(acc_f1[3], vcvtq_f32_s32(r3), vmulq_laneq_f32(b_d, a1_d, 3));
-+
-+                a0_ptr++;
-+                a1_ptr++;
-+                b_ptr++;
-+            }
-+
-+            for (int row = 0; row < 4; row++) {
-+                vst1q_f32(s + (y + row) * bs + x,     acc_f0[row]);
-+                vst1q_f32(s + (y + 4 + row) * bs + x, acc_f1[row]);
-+            }
-+        }
-+        for (; y < nr; y += 4) {
-+            const block_q8_0x4 * a_ptr = a_base + (y / 4) * nb;
-+            const block_q8_0x4 * b_ptr = b_panel;
-+
-+            float32x4_t acc_f32[4] = { vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0) };
-+
-+            for (int b = 0; b < nb; b++) {
-+                int32x4_t acc[4] = { vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0) };
-+
-+                for (int chunk = 0; chunk < 4; chunk++) {
-                     int8x16_t a01 = vld1q_s8(a_ptr->qs + chunk * 32);
-                     int8x16_t a23 = vld1q_s8(a_ptr->qs + chunk * 32 + 16);
-                     int8x16_t b01 = vld1q_s8(b_ptr->qs + chunk * 32);
-@@ -5771,17 +5789,11 @@
-                     acc[3] = vmmlaq_s32(acc[3], a23, b23);
-                 }
+-                for (int chunk = 0; chunk < 4; chunk++) {
+-                    int8x16_t a01 = vld1q_s8(a_ptr->qs + chunk * 32);
+-                    int8x16_t a23 = vld1q_s8(a_ptr->qs + chunk * 32 + 16);
+-                    int8x16_t b01 = vld1q_s8(b_ptr->qs + chunk * 32);
+-                    int8x16_t b23 = vld1q_s8(b_ptr->qs + chunk * 32 + 16);
++                for (int b = 0; b < nb; b++) {
++                    const float32x4_t b_d  = vcvt_f32_f16(vld1_f16((const __fp16 *) b_ptr->d));
++                    const float32x4_t a0_d = vcvt_f32_f16(vld1_f16((const __fp16 *) a0_ptr->d));
++                    const float32x4_t a1_d = vcvt_f32_f16(vld1_f16((const __fp16 *) a1_ptr->d));
+ 
+-                    acc[0] = vmmlaq_s32(acc[0], a01, b01);
+-                    acc[1] = vmmlaq_s32(acc[1], a01, b23);
+-                    acc[2] = vmmlaq_s32(acc[2], a23, b01);
+-                    acc[3] = vmmlaq_s32(acc[3], a23, b23);
+-                }
++                    int32x4_t acc0[4] = { vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0) };
++                    int32x4_t acc1[4] = { vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0) };
  
 -                // Reorder outputs from 2×2 tiles to row-major
 -                // acc[0] = [r0c0, r0c1, r1c0, r1c1]
 -                // acc[1] = [r0c2, r0c3, r1c2, r1c3]
 -                // acc[2] = [r2c0, r2c1, r3c0, r3c1]
 -                // acc[3] = [r2c2, r2c3, r3c2, r3c3]
-                 int32x4_t row0 = vcombine_s32(vget_low_s32(acc[0]), vget_low_s32(acc[1]));
-                 int32x4_t row1 = vcombine_s32(vget_high_s32(acc[0]), vget_high_s32(acc[1]));
-                 int32x4_t row2 = vcombine_s32(vget_low_s32(acc[2]), vget_low_s32(acc[3]));
-                 int32x4_t row3 = vcombine_s32(vget_high_s32(acc[2]), vget_high_s32(acc[3]));
+-                int32x4_t row0 = vcombine_s32(vget_low_s32(acc[0]), vget_low_s32(acc[1]));
+-                int32x4_t row1 = vcombine_s32(vget_high_s32(acc[0]), vget_high_s32(acc[1]));
+-                int32x4_t row2 = vcombine_s32(vget_low_s32(acc[2]), vget_low_s32(acc[3]));
+-                int32x4_t row3 = vcombine_s32(vget_high_s32(acc[2]), vget_high_s32(acc[3]));
++                    for (int chunk = 0; chunk < 4; chunk++) {
++                        const int off = chunk * 32;
++                        int8x16_t b01   = vld1q_s8(b_ptr->qs + off);
++                        int8x16_t b23   = vld1q_s8(b_ptr->qs + off + 16);
++                        int8x16_t a0_01 = vld1q_s8(a0_ptr->qs + off);
++                        int8x16_t a0_23 = vld1q_s8(a0_ptr->qs + off + 16);
++                        int8x16_t a1_01 = vld1q_s8(a1_ptr->qs + off);
++                        int8x16_t a1_23 = vld1q_s8(a1_ptr->qs + off + 16);
  
 -                // Scales
-                 float32x4_t a_d = vcvt_f32_f16(vld1_f16((const __fp16 *) a_ptr->d));
-                 float32x4_t b_d = vcvt_f32_f16(vld1_f16((const __fp16 *) b_ptr->d));
+-                float32x4_t a_d = vcvt_f32_f16(vld1_f16((const __fp16 *) a_ptr->d));
+-                float32x4_t b_d = vcvt_f32_f16(vld1_f16((const __fp16 *) b_ptr->d));
++                        acc0[0] = vmmlaq_s32(acc0[0], a0_01, b01);
++                        acc0[1] = vmmlaq_s32(acc0[1], a0_01, b23);
++                        acc0[2] = vmmlaq_s32(acc0[2], a0_23, b01);
++                        acc0[3] = vmmlaq_s32(acc0[3], a0_23, b23);
  
+-                acc_f32[0] = vfmaq_f32(acc_f32[0], vcvtq_f32_s32(row0), vmulq_laneq_f32(b_d, a_d, 0));
+-                acc_f32[1] = vfmaq_f32(acc_f32[1], vcvtq_f32_s32(row1), vmulq_laneq_f32(b_d, a_d, 1));
+-                acc_f32[2] = vfmaq_f32(acc_f32[2], vcvtq_f32_s32(row2), vmulq_laneq_f32(b_d, a_d, 2));
+-                acc_f32[3] = vfmaq_f32(acc_f32[3], vcvtq_f32_s32(row3), vmulq_laneq_f32(b_d, a_d, 3));
++                        acc1[0] = vmmlaq_s32(acc1[0], a1_01, b01);
++                        acc1[1] = vmmlaq_s32(acc1[1], a1_01, b23);
++                        acc1[2] = vmmlaq_s32(acc1[2], a1_23, b01);
++                        acc1[3] = vmmlaq_s32(acc1[3], a1_23, b23);
++                    }
+ 
+-                a_ptr++;
+-                b_ptr++;
++                    // Keep acc_f0/acc_f1 in native 2x2 smmla layout: zero vcombine_s32 per block!
++                    const float32x4_t bd01  = vcombine_f32(vget_low_f32(b_d), vget_low_f32(b_d));
++                    const float32x4_t bd23  = vcombine_f32(vget_high_f32(b_d), vget_high_f32(b_d));
++                    const float32x4_t a0d01 = vzip1q_f32(a0_d, a0_d);
++                    const float32x4_t a0d23 = vzip2q_f32(a0_d, a0_d);
++                    const float32x4_t a1d01 = vzip1q_f32(a1_d, a1_d);
++                    const float32x4_t a1d23 = vzip2q_f32(a1_d, a1_d);
++
++                    acc_f0[0] = vfmaq_f32(acc_f0[0], vcvtq_f32_s32(acc0[0]), vmulq_f32(bd01, a0d01));
++                    acc_f0[1] = vfmaq_f32(acc_f0[1], vcvtq_f32_s32(acc0[1]), vmulq_f32(bd23, a0d01));
++                    acc_f0[2] = vfmaq_f32(acc_f0[2], vcvtq_f32_s32(acc0[2]), vmulq_f32(bd01, a0d23));
++                    acc_f0[3] = vfmaq_f32(acc_f0[3], vcvtq_f32_s32(acc0[3]), vmulq_f32(bd23, a0d23));
++
++                    acc_f1[0] = vfmaq_f32(acc_f1[0], vcvtq_f32_s32(acc1[0]), vmulq_f32(bd01, a1d01));
++                    acc_f1[1] = vfmaq_f32(acc_f1[1], vcvtq_f32_s32(acc1[1]), vmulq_f32(bd23, a1d01));
++                    acc_f1[2] = vfmaq_f32(acc_f1[2], vcvtq_f32_s32(acc1[2]), vmulq_f32(bd01, a1d23));
++                    acc_f1[3] = vfmaq_f32(acc_f1[3], vcvtq_f32_s32(acc1[3]), vmulq_f32(bd23, a1d23));
++
++                    a0_ptr++;
++                    a1_ptr++;
++                    b_ptr++;
++                }
++
++                // Unzip 2x2 -> row-major once per output tile.
++                vst1q_f32(s + (y + 0) * bs + x, vcombine_f32(vget_low_f32(acc_f0[0]), vget_low_f32(acc_f0[1])));
++                vst1q_f32(s + (y + 1) * bs + x, vcombine_f32(vget_high_f32(acc_f0[0]), vget_high_f32(acc_f0[1])));
++                vst1q_f32(s + (y + 2) * bs + x, vcombine_f32(vget_low_f32(acc_f0[2]), vget_low_f32(acc_f0[3])));
++                vst1q_f32(s + (y + 3) * bs + x, vcombine_f32(vget_high_f32(acc_f0[2]), vget_high_f32(acc_f0[3])));
++                vst1q_f32(s + (y + 4) * bs + x, vcombine_f32(vget_low_f32(acc_f1[0]), vget_low_f32(acc_f1[1])));
++                vst1q_f32(s + (y + 5) * bs + x, vcombine_f32(vget_high_f32(acc_f1[0]), vget_high_f32(acc_f1[1])));
++                vst1q_f32(s + (y + 6) * bs + x, vcombine_f32(vget_low_f32(acc_f1[2]), vget_low_f32(acc_f1[3])));
++                vst1q_f32(s + (y + 7) * bs + x, vcombine_f32(vget_high_f32(acc_f1[2]), vget_high_f32(acc_f1[3])));
+             }
++            for (; y < y_end; y += 4) {
++                const block_q8_0x4 * a_ptr = a_base + (y / 4) * nb;
++                const block_q8_0x4 * b_ptr = b_panel;
+ 
+-            for (int row = 0; row < 4; row++) {
+-                vst1q_f32(s + (y + row) * bs + x, acc_f32[row]);
++                float32x4_t acc_f32[4] = { vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0) };
++
++                for (int b = 0; b < nb; b++) {
++                    const float32x4_t a_d = vcvt_f32_f16(vld1_f16((const __fp16 *) a_ptr->d));
++                    const float32x4_t b_d = vcvt_f32_f16(vld1_f16((const __fp16 *) b_ptr->d));
++                    int32x4_t acc[4] = { vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0) };
++
++                    for (int chunk = 0; chunk < 4; chunk++) {
++                        int8x16_t a01 = vld1q_s8(a_ptr->qs + chunk * 32);
++                        int8x16_t a23 = vld1q_s8(a_ptr->qs + chunk * 32 + 16);
++                        int8x16_t b01 = vld1q_s8(b_ptr->qs + chunk * 32);
++                        int8x16_t b23 = vld1q_s8(b_ptr->qs + chunk * 32 + 16);
++
++                        acc[0] = vmmlaq_s32(acc[0], a01, b01);
++                        acc[1] = vmmlaq_s32(acc[1], a01, b23);
++                        acc[2] = vmmlaq_s32(acc[2], a23, b01);
++                        acc[3] = vmmlaq_s32(acc[3], a23, b23);
++                    }
++
++                    const float32x4_t bd01 = vcombine_f32(vget_low_f32(b_d), vget_low_f32(b_d));
++                    const float32x4_t bd23 = vcombine_f32(vget_high_f32(b_d), vget_high_f32(b_d));
++                    const float32x4_t ad01 = vzip1q_f32(a_d, a_d);
++                    const float32x4_t ad23 = vzip2q_f32(a_d, a_d);
++
++                    acc_f32[0] = vfmaq_f32(acc_f32[0], vcvtq_f32_s32(acc[0]), vmulq_f32(bd01, ad01));
++                    acc_f32[1] = vfmaq_f32(acc_f32[1], vcvtq_f32_s32(acc[1]), vmulq_f32(bd23, ad01));
++                    acc_f32[2] = vfmaq_f32(acc_f32[2], vcvtq_f32_s32(acc[2]), vmulq_f32(bd01, ad23));
++                    acc_f32[3] = vfmaq_f32(acc_f32[3], vcvtq_f32_s32(acc[3]), vmulq_f32(bd23, ad23));
++
++                    a_ptr++;
++                    b_ptr++;
++                }
++
++                vst1q_f32(s + (y + 0) * bs + x, vcombine_f32(vget_low_f32(acc_f32[0]), vget_low_f32(acc_f32[1])));
++                vst1q_f32(s + (y + 1) * bs + x, vcombine_f32(vget_high_f32(acc_f32[0]), vget_high_f32(acc_f32[1])));
++                vst1q_f32(s + (y + 2) * bs + x, vcombine_f32(vget_low_f32(acc_f32[2]), vget_low_f32(acc_f32[3])));
++                vst1q_f32(s + (y + 3) * bs + x, vcombine_f32(vget_high_f32(acc_f32[2]), vget_high_f32(acc_f32[3])));
+             }
+         }
+     }
+diff -ruN -x .DS_Store transcribe_orig/ggml/src/ggml-cpu/common.h transcribe_src/ggml/src/ggml-cpu/common.h
+--- transcribe_orig/ggml/src/ggml-cpu/common.h	2026-12-07 16:26:10
++++ transcribe_src/ggml/src/ggml-cpu/common.h	2026-12-31 09:17:02
+@@ -6,7 +6,7 @@
+ #include "ggml-impl.h"
+ #include "simd-mappings.h"
+ 
+-#define GGML_FA_TILE_Q  64
++#define GGML_FA_TILE_Q  32
+ #define GGML_FA_TILE_KV 64
+ 
+ #ifdef __cplusplus
+@@ -86,18 +86,8 @@
+ };
+ 
+ static std::pair<int64_t, int64_t> get_thread_range(const struct ggml_compute_params * params, const struct ggml_tensor * src0) {
+-    const int64_t ith = params->ith;
+-    const int64_t nth = params->nth;
+-
+-    const int64_t nr  = ggml_nrows(src0);
+-
+-    // rows per thread
+-    const int64_t dr = (nr + nth - 1)/nth;
+-
+-    // row range for this thread
+-    const int64_t ir0 = dr*ith;
+-    const int64_t ir1 = MIN(ir0 + dr, nr);
+-
++    int64_t ir0 = 0, ir1 = 0;
++    ggml_threadpool_weighted_range(params, ggml_nrows(src0), &ir0, &ir1);
+     return {ir0, ir1};
+ }
+ 
+diff -ruN -x .DS_Store transcribe_orig/ggml/src/ggml-cpu/ggml-cpu-impl.h transcribe_src/ggml/src/ggml-cpu/ggml-cpu-impl.h
+--- transcribe_orig/ggml/src/ggml-cpu/ggml-cpu-impl.h	2026-12-07 16:26:10
++++ transcribe_src/ggml/src/ggml-cpu/ggml-cpu-impl.h	2026-12-31 09:17:15
+@@ -534,6 +534,12 @@
+ 
+ void ggml_threadpool_chunk_set(struct ggml_threadpool * tp, int value);
+ int  ggml_threadpool_chunk_add(struct ggml_threadpool * tp, int value);
++int  ggml_threadpool_chunk_get(const struct ggml_threadpool * tp);
++void ggml_threadpool_weighted_range(const struct ggml_compute_params * params, int64_t nr, int64_t * ir0, int64_t * ir1);
++int  ggml_threadpool_is_little(const struct ggml_compute_params * params);
++int  ggml_threadpool_n_big(const struct ggml_compute_params * params);
++int  ggml_threadpool_is_hetero(const struct ggml_compute_params * params);
++int  ggml_threadpool_big_dec_enabled(const struct ggml_compute_params * params);
+ 
+ #ifdef __cplusplus
+ }
 diff -ruN -x .DS_Store transcribe_orig/ggml/src/ggml-cpu/ggml-cpu.c transcribe_src/ggml/src/ggml-cpu/ggml-cpu.c
 --- transcribe_orig/ggml/src/ggml-cpu/ggml-cpu.c	2026-12-07 16:26:10
-+++ transcribe_src/ggml/src/ggml-cpu/ggml-cpu.c	2026-12-31 08:47:30
++++ transcribe_src/ggml/src/ggml-cpu/ggml-cpu.c	2026-12-31 09:35:43
 @@ -43,7 +43,7 @@
  #include <omp.h>
  #endif
@@ -262,7 +419,30 @@ diff -ruN -x .DS_Store transcribe_orig/ggml/src/ggml-cpu/ggml-cpu.c transcribe_s
  #undef GGML_USE_LLAMAFILE
  #endif
  
-@@ -1376,7 +1376,7 @@
+@@ -510,6 +510,13 @@
+     int32_t      prio;        // Scheduling priority
+     uint32_t     poll;        // Polling level (0 - no polling)
+ 
++    // Heterogeneous big.LITTLE metadata (populated automatically on Linux/Android when cpu_capacity differs).
++    bool         hetero;
++    bool         big_dec;
++    int          n_big;
++    uint32_t     w_prefix[65];
++    uint8_t      is_big[64];
++
+     enum ggml_status ec;
+ };
+ 
+@@ -571,7 +578,7 @@
+ // Pause-spin iterations to burn before falling back to ggml_thread_yield(). Large
+ // enough that a normally-fast barrier (all workers already arriving) never yields,
+ // small enough to recover quickly when a worker is being starved.
+-#define GGML_BARRIER_SPIN_BEFORE_YIELD 4096
++#define GGML_BARRIER_SPIN_BEFORE_YIELD 1024
+ 
+ //
+ // NUMA support
+@@ -1376,7 +1383,7 @@
      const int64_t r2 = ne12 / ne02;
      const int64_t r3 = ne13 / ne03;
  
@@ -271,7 +451,55 @@ diff -ruN -x .DS_Store transcribe_orig/ggml/src/ggml-cpu/ggml-cpu.c transcribe_s
  
      if (!params->use_ref && src1_cont) {
          for (int64_t i13 = 0; i13 < ne13; i13++)
-@@ -3228,6 +3228,7 @@
+@@ -3144,10 +3151,18 @@
+ // Returns the number of nodes skipped by fusion (>=1), or 0 if no fusion was applied.
+ static bool ggml_cpu_disable_fusion = false;  // initialized once in ggml_cpu_init(), read-only afterwards
+ 
++static inline bool ggml_tensors_overlap(const struct ggml_tensor * a, const struct ggml_tensor * b) {
++    const uintptr_t a0 = (uintptr_t) a->data;
++    const uintptr_t a1 = a0 + ggml_nbytes(a);
++    const uintptr_t b0 = (uintptr_t) b->data;
++    const uintptr_t b1 = b0 + ggml_nbytes(b);
++    return a0 < b1 && b0 < a1;
++}
++
+ static int ggml_cpu_try_fuse_ops(
+         const struct ggml_cgraph * cgraph,
+         const int node_n,
+-        const struct ggml_compute_params * params,
++        struct ggml_compute_params * params,
+         const struct ggml_cplan * cplan) {
+ 
+     if (ggml_cpu_disable_fusion || cplan->use_ref) {
+@@ -3173,6 +3188,27 @@
+                 return 1;
+             }
+         }
++    } else if (node->op == GGML_OP_MUL_MAT) {
++        // MUL_MAT (CPU_REPACK) + ADD (1D F32 bias) epilogue fusion
++        const enum ggml_op fuse_ops[] = { GGML_OP_MUL_MAT, GGML_OP_ADD };
++        if (ggml_can_fuse(cgraph, node_n, fuse_ops, 2)) {
++            struct ggml_tensor * add_node = cgraph->nodes[node_n + 1];
++            const struct ggml_tensor * bias = (add_node->src[0] == node)
++                ? add_node->src[1] : add_node->src[0];
++            if (node->type == GGML_TYPE_F32 &&
++                add_node->type == GGML_TYPE_F32 &&
++                bias->type == GGML_TYPE_F32 &&
++                bias->ne[0] == add_node->ne[0] &&
++                bias->ne[1] == 1 && bias->ne[2] == 1 && bias->ne[3] == 1 &&
++                ggml_is_contiguous(bias) &&
++                ggml_are_same_shape(node, add_node) &&
++                ggml_is_contiguous(node) && ggml_is_contiguous(add_node) &&
++                !ggml_tensors_overlap(add_node, bias)) {
++                if (ggml_cpu_extra_compute_forward_mul_mat_add(params, node, add_node, bias)) {
++                    return 1;
++                }
++            }
++        }
+     }
+ 
+     return 0;
+@@ -3228,6 +3264,7 @@
          }
  
          if (state->ith == 0 && cplan->abort_callback &&
@@ -279,6 +507,184 @@ diff -ruN -x .DS_Store transcribe_orig/ggml/src/ggml-cpu/ggml-cpu.c transcribe_s
                  cplan->abort_callback(cplan->abort_callback_data)) {
              atomic_store_explicit(&tp->abort, node_n + 1, memory_order_relaxed);
              tp->ec    = GGML_STATUS_ABORTED;
+@@ -3412,6 +3449,11 @@
+         threadpool->n_threads        = tpp->n_threads;
+         threadpool->poll             = tpp->poll;
+         threadpool->prio             = tpp->prio;
++        threadpool->hetero           = false;
++        threadpool->big_dec          = false;
++        threadpool->n_big            = tpp->n_threads;
++        memset(threadpool->w_prefix, 0, sizeof(threadpool->w_prefix));
++        memset(threadpool->is_big, 1, sizeof(threadpool->is_big));
+         threadpool->ec               = GGML_STATUS_SUCCESS;
+     }
+ 
+@@ -3427,6 +3469,66 @@
+ 
+     threadpool->workers = workers;
+ 
++    // Auto-detect heterogeneous big.LITTLE cores on Linux/Android via sysfs cpu_capacity.
++    // Assigns ith=0..n_big-1 to fastest cores (descending capacity) and ith=n_big..nth-1 to little cores,
++    // with prefix-sum capacity weights so static ops avoid little-core stragglers.
++#if defined(__linux__) && !defined(GGML_USE_OPENMP)
++    if (tpp->n_threads > 1 && tpp->n_threads <= 64 && getenv("GGML_NO_HETERO") == NULL) {
++        struct cpu_cap_ent { int cpu; uint32_t cap; };
++        struct cpu_cap_ent caps[64];
++        int n_caps = 0;
++        cpu_set_t allowed;
++        if (sched_getaffinity(0, sizeof(allowed), &allowed) == 0) {
++            uint32_t max_cap = 0, min_cap = UINT32_MAX;
++            for (int c = 0; c < 64; ++c) {
++                if (!CPU_ISSET(c, &allowed)) continue;
++                char path[128];
++                snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpu_capacity", c);
++                FILE * f = fopen(path, "r");
++                if (!f) { n_caps = 0; break; }
++                unsigned val = 0;
++                if (fscanf(f, "%u", &val) != 1 || val == 0) { fclose(f); n_caps = 0; break; }
++                fclose(f);
++                caps[n_caps].cpu = c;
++                caps[n_caps].cap = val;
++                if (val > max_cap) max_cap = val;
++                if (val < min_cap) min_cap = val;
++                n_caps++;
++            }
++            if (n_caps >= tpp->n_threads && max_cap > 0 && min_cap * 2 <= max_cap) {
++                // Sort descending by capacity (stable tie-break by lower cpu index).
++                for (int a = 0; a < n_caps; ++a) {
++                    for (int b = a + 1; b < n_caps; ++b) {
++                        if (caps[b].cap > caps[a].cap ||
++                            (caps[b].cap == caps[a].cap && caps[b].cpu < caps[a].cpu)) {
++                            struct cpu_cap_ent tmp = caps[a];
++                            caps[a] = caps[b];
++                            caps[b] = tmp;
++                        }
++                    }
++                }
++                const char * big_dec_env = getenv("GGML_HETERO_BIG_DEC");
++                threadpool->hetero  = true;
++                threadpool->big_dec = (big_dec_env != NULL && big_dec_env[0] == '1');
++                threadpool->n_big   = 0;
++                threadpool->w_prefix[0] = 0;
++                // Optional env override for little-core weight ratio (e.g. GGML_LITTLE_W=236).
++                const char * lw_env = getenv("GGML_LITTLE_W");
++                const uint32_t lw_ovr = (lw_env && atoi(lw_env) > 0) ? (uint32_t) atoi(lw_env) : 0;
++                for (int j = 0; j < tpp->n_threads; ++j) {
++                    memset(workers[j].cpumask, 0, sizeof(workers[j].cpumask));
++                    workers[j].cpumask[caps[j].cpu] = true;
++                    const bool big = (caps[j].cap * 2 >= max_cap);
++                    threadpool->is_big[j] = big ? 1 : 0;
++                    if (big) threadpool->n_big++;
++                    const uint32_t w = (!big) ? (lw_ovr > 0 ? lw_ovr : MAX(1u, (caps[j].cap * 3u) / 4u)) : caps[j].cap;
++                    threadpool->w_prefix[j + 1] = threadpool->w_prefix[j] + w;
++                }
++            }
++        }
++    }
++#endif
++
+ #ifdef GGML_USE_OPENMP
+     int32_t cpumask_iter = 0;
+ 
+@@ -3444,13 +3546,17 @@
+     int32_t cpumask_iter = 0;
+ 
+     for (int j = 1; j < tpp->n_threads; j++) {
+-        ggml_thread_cpumask_next(tpp->cpumask, workers[j].cpumask, tpp->strict_cpu, &cpumask_iter);
++        if (!threadpool->hetero) {
++            ggml_thread_cpumask_next(tpp->cpumask, workers[j].cpumask, tpp->strict_cpu, &cpumask_iter);
++        }
+ 
+         int32_t rc = ggml_thread_create(&workers[j].thrd, NULL, ggml_graph_compute_secondary_thread, &workers[j]);
+         GGML_ASSERT(rc == 0);
+     }
+ 
+-    ggml_thread_cpumask_next(tpp->cpumask, workers[0].cpumask, tpp->strict_cpu, &cpumask_iter);
++    if (!threadpool->hetero) {
++        ggml_thread_cpumask_next(tpp->cpumask, workers[0].cpumask, tpp->strict_cpu, &cpumask_iter);
++    }
+ 
+     if (!threadpool->pause) {
+         // Update main thread prio and affinity at the start, otherwise we'll do it in resume
+@@ -3464,6 +3570,51 @@
+     return threadpool;
+ }
+ 
++void ggml_threadpool_weighted_range(const struct ggml_compute_params * params, int64_t nr, int64_t * ir0, int64_t * ir1) {
++    const int64_t ith = params->ith;
++    const int64_t nth = params->nth;
++    const struct ggml_threadpool * tp = params->threadpool;
++    if (tp && tp->hetero && nth <= 64 && tp->w_prefix[nth] > 0) {
++        const uint64_t total = tp->w_prefix[nth];
++        *ir0 = (int64_t) (((uint64_t) nr * tp->w_prefix[ith]) / total);
++        *ir1 = (int64_t) (((uint64_t) nr * tp->w_prefix[ith + 1]) / total);
++        return;
++    }
++    const int64_t dr = (nr + nth - 1) / nth;
++    *ir0 = dr * ith;
++    *ir1 = MIN(*ir0 + dr, nr);
++}
++
++int ggml_threadpool_is_little(const struct ggml_compute_params * params) {
++    const struct ggml_threadpool * tp = params->threadpool;
++    if (tp && tp->hetero && params->ith >= 0 && params->ith < 64) {
++        return !tp->is_big[params->ith];
++    }
++    return 0;
++}
++
++int ggml_threadpool_n_big(const struct ggml_compute_params * params) {
++    const struct ggml_threadpool * tp = params->threadpool;
++    if (tp && tp->hetero) {
++        return tp->n_big;
++    }
++    return params->nth;
++}
++
++int ggml_threadpool_is_hetero(const struct ggml_compute_params * params) {
++    const struct ggml_threadpool * tp = params->threadpool;
++    return (tp && tp->hetero) ? 1 : 0;
++}
++
++int ggml_threadpool_big_dec_enabled(const struct ggml_compute_params * params) {
++    const struct ggml_threadpool * tp = params->threadpool;
++    return (tp && tp->hetero && tp->big_dec) ? 1 : 0;
++}
++
++int ggml_threadpool_chunk_get(const struct ggml_threadpool * tp) {
++    return atomic_load_explicit(&tp->current_chunk, memory_order_relaxed);
++}
++
+ struct ggml_threadpool * ggml_threadpool_new(struct ggml_threadpool_params * tpp) {
+     return ggml_threadpool_new_impl(tpp, NULL, NULL);
+ }
+@@ -3524,6 +3675,26 @@
+     if (n_threads > threadpool->n_threads) {
+         GGML_LOG_WARN("cplan requested more threads (%d) than available (%d)\n", n_threads, threadpool->n_threads);
+         n_threads = threadpool->n_threads;
++    }
++
++    // On heterogeneous big.LITTLE SoCs, run M==1 decode-step graphs exclusively on the big cores
++    // (avoids waking and barrier-syncing slow little cores across hundreds of tiny ops).
++    if (threadpool->hetero && n_threads > threadpool->n_big && threadpool->n_big > 0 && cgraph->n_nodes > 0) {
++        bool is_m1_decode = true;
++        int n_mm = 0;
++        for (int ni = 0; ni < cgraph->n_nodes; ++ni) {
++            const struct ggml_tensor * nd = cgraph->nodes[ni];
++            if (nd->op == GGML_OP_MUL_MAT && nd->src[1] != NULL) {
++                n_mm++;
++                if (nd->src[1]->ne[1] > 1 || nd->src[1]->ne[2] > 1) {
++                    is_m1_decode = false;
++                    break;
++                }
++            }
++        }
++        if (n_mm > 0 && is_m1_decode) {
++            n_threads = threadpool->n_big;
++        }
+     }
+ 
+     // Kick all threads to start the new graph
 diff -ruN -x .DS_Store transcribe_orig/ggml/src/ggml-cpu/llamafile/sgemm.cpp transcribe_src/ggml/src/ggml-cpu/llamafile/sgemm.cpp
 --- transcribe_orig/ggml/src/ggml-cpu/llamafile/sgemm.cpp	2026-12-07 16:26:10
 +++ transcribe_src/ggml/src/ggml-cpu/llamafile/sgemm.cpp	2026-12-31 08:45:44
@@ -328,8 +734,694 @@ diff -ruN -x .DS_Store transcribe_orig/ggml/src/ggml-cpu/llamafile/sgemm.cpp tra
      template <int RM, int RN, int BM>
 diff -ruN -x .DS_Store transcribe_orig/ggml/src/ggml-cpu/ops.cpp transcribe_src/ggml/src/ggml-cpu/ops.cpp
 --- transcribe_orig/ggml/src/ggml-cpu/ops.cpp	2026-12-07 16:26:10
-+++ transcribe_src/ggml/src/ggml-cpu/ops.cpp	2026-12-31 08:48:14
-@@ -4261,10 +4261,26 @@
++++ transcribe_src/ggml/src/ggml-cpu/ops.cpp	2026-12-31 09:35:43
+@@ -494,6 +494,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int dr = (nr + nth - 1)/nth;
+ 
+@@ -600,6 +601,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const ggml_type type = src0->type;
+     const ggml_type dtype = dst->type;
+@@ -729,6 +731,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nr  = ggml_nrows(src0);
+ 
+@@ -799,6 +802,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nr  = ggml_nrows(src0);
+ 
+@@ -852,6 +856,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nr  = ggml_nrows(src0);
+ 
+@@ -900,6 +905,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nr  = ggml_nrows(src0);
+ 
+@@ -948,6 +954,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nr  = ggml_nrows(src0);
+ 
+@@ -1013,6 +1020,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nr  = ggml_nrows(src0);
+ 
+@@ -1061,6 +1069,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nr  = ggml_nrows(src0);
+ 
+@@ -1201,6 +1210,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nr = ggml_nrows(src1);
+     const int nc = src1->ne[0];
+@@ -1664,6 +1674,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     int64_t * sums = (int64_t *) params->wdata;
+     int64_t sum_thread = 0;
+@@ -2028,6 +2039,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src0->ne[0];
+     const int nr = ggml_nrows(src0);
+@@ -2068,6 +2080,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src0->ne[0];
+     const int nr = ggml_nrows(src0);
+@@ -2115,6 +2128,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src0->ne[0];
+     const int nr = ggml_nrows(src0);
+@@ -2327,6 +2341,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src0->ne[0];
+     const int nr = ggml_nrows(src0);
+@@ -2374,6 +2389,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src0->ne[0];
+     const int nr = ggml_nrows(src0);
+@@ -2456,6 +2472,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src0->ne[0];
+     const int nr = ggml_nrows(src0);
+@@ -2503,6 +2520,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src0->ne[0];
+     const int nr = ggml_nrows(src0);
+@@ -2585,6 +2603,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src0->ne[0];
+     const int nr = ggml_nrows(src0);
+@@ -2632,6 +2651,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src0->ne[0];
+     const int nr = ggml_nrows(src0);
+@@ -2804,18 +2824,18 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src1->ne[0];
+     const int nr = ggml_nrows(src1);
+ 
+-    // rows per thread
+-    const int dr = (nr + nth - 1)/nth;
++    // weighted row range for this thread (big.LITTLE safe)
++    int64_t ir0 = 0, ir1 = 0;
++    ggml_threadpool_weighted_range(params, nr, &ir0, &ir1);
++    (void) ith;
++    (void) nth;
+ 
+-    // row range for this thread
+-    const int ir0 = dr*ith;
+-    const int ir1 = MIN(ir0 + dr, nr);
+-
+-    for (int i1 = ir0; i1 < ir1; i1++) {
++    for (int i1 = (int) ir0; i1 < (int) ir1; i1++) {
+         ggml_vec_silu_backward_f32(nc,
+                 (float *) ((char *) dst->data  + i1*( dst->nb[1])),
+                 (float *) ((char *) src1->data + i1*(src1->nb[1])),
+@@ -2847,18 +2867,18 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src1->ne[0];
+     const int nr = ggml_nrows(src1);
+ 
+-    // rows per thread
+-    const int dr = (nr + nth - 1)/nth;
++    // weighted row range for this thread (big.LITTLE safe)
++    int64_t ir0 = 0, ir1 = 0;
++    ggml_threadpool_weighted_range(params, nr, &ir0, &ir1);
++    (void) ith;
++    (void) nth;
+ 
+-    // row range for this thread
+-    const int ir0 = dr*ith;
+-    const int ir1 = MIN(ir0 + dr, nr);
+-
+-    for (int i1 = ir0; i1 < ir1; i1++) {
++    for (int i1 = (int) ir0; i1 < (int) ir1; i1++) {
+         ggml_vec_silu_backward_f16(nc,
+                 (ggml_fp16_t *) ((char *) dst->data  + i1*( dst->nb[1])),
+                 (ggml_fp16_t *) ((char *) src1->data + i1*(src1->nb[1])),
+@@ -2916,18 +2936,18 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src1->ne[0];
+     const int nr = ggml_nrows(src1);
+ 
+-    // rows per thread
+-    const int dr = (nr + nth - 1)/nth;
++    // weighted row range for this thread (big.LITTLE safe)
++    int64_t ir0 = 0, ir1 = 0;
++    ggml_threadpool_weighted_range(params, nr, &ir0, &ir1);
++    (void) ith;
++    (void) nth;
+ 
+-    // row range for this thread
+-    const int ir0 = dr*ith;
+-    const int ir1 = MIN(ir0 + dr, nr);
+-
+-    for (int i1 = ir0; i1 < ir1; i1++) {
++    for (int i1 = (int) ir0; i1 < (int) ir1; i1++) {
+         ggml_vec_sigmoid_backward_f32(nc,
+                 (float *) ((char *) dst->data  + i1*( dst->nb[1])),
+                 (float *) ((char *) src1->data + i1*(src1->nb[1])),
+@@ -2959,18 +2979,18 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src1->ne[0];
+     const int nr = ggml_nrows(src1);
+ 
+-    // rows per thread
+-    const int dr = (nr + nth - 1)/nth;
++    // weighted row range for this thread (big.LITTLE safe)
++    int64_t ir0 = 0, ir1 = 0;
++    ggml_threadpool_weighted_range(params, nr, &ir0, &ir1);
++    (void) ith;
++    (void) nth;
+ 
+-    // row range for this thread
+-    const int ir0 = dr*ith;
+-    const int ir1 = MIN(ir0 + dr, nr);
+-
+-    for (int i1 = ir0; i1 < ir1; i1++) {
++    for (int i1 = (int) ir0; i1 < (int) ir1; i1++) {
+         ggml_vec_sigmoid_backward_f16(nc,
+                 (ggml_fp16_t *) ((char *) dst->data  + i1*( dst->nb[1])),
+                 (ggml_fp16_t *) ((char *) src1->data + i1*(src1->nb[1])),
+@@ -3035,6 +3055,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src1 ? src0->ne[0] : src0->ne[0] / 2;
+     const int nr = ggml_nrows(src0);
+@@ -3044,14 +3065,13 @@
+ 
+     const int32_t swapped = ggml_get_op_params_i32(dst, 1);
+ 
+-    // rows per thread
+-    const int dr = (nr + nth - 1)/nth;
++    // weighted row range for this thread (big.LITTLE safe)
++    int64_t ir0 = 0, ir1 = 0;
++    ggml_threadpool_weighted_range(params, nr, &ir0, &ir1);
++    (void) ith;
++    (void) nth;
+ 
+-    // row range for this thread
+-    const int ir0 = dr*ith;
+-    const int ir1 = MIN(ir0 + dr, nr);
+-
+-    for (int i1 = ir0; i1 < ir1; i1++) {
++    for (int i1 = (int) ir0; i1 < (int) ir1; i1++) {
+         const ggml_bf16_t * src0_p = (const ggml_bf16_t *) (src0_d + i1*src0_o);
+         const ggml_bf16_t * src1_p = (const ggml_bf16_t *) (src1_d + i1*src1_o);
+         ggml_bf16_t       * dst_p  = (ggml_bf16_t *) ((char *) dst->data + i1*(dst->nb[1]));
+@@ -3086,6 +3106,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src1 ? src0->ne[0] : src0->ne[0] / 2;
+     const int nr = ggml_nrows(src0);
+@@ -3095,14 +3116,13 @@
+ 
+     const int32_t swapped = ggml_get_op_params_i32(dst, 1);
+ 
+-    // rows per thread
+-    const int dr = (nr + nth - 1)/nth;
++    // weighted row range for this thread (big.LITTLE safe)
++    int64_t ir0 = 0, ir1 = 0;
++    ggml_threadpool_weighted_range(params, nr, &ir0, &ir1);
++    (void) ith;
++    (void) nth;
+ 
+-    // row range for this thread
+-    const int ir0 = dr*ith;
+-    const int ir1 = MIN(ir0 + dr, nr);
+-
+-    for (int i1 = ir0; i1 < ir1; i1++) {
++    for (int i1 = (int) ir0; i1 < (int) ir1; i1++) {
+         float * src0_p = (float *) (src0_d + i1*src0_o);
+         float * src1_p = (float *) (src1_d + i1*src1_o);
+ 
+@@ -3145,6 +3165,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src1 ? src0->ne[0] : src0->ne[0] / 2;
+     const int nr = ggml_nrows(src0);
+@@ -3154,14 +3175,13 @@
+ 
+     const int32_t swapped = ggml_get_op_params_i32(dst, 1);
+ 
+-    // rows per thread
+-    const int dr = (nr + nth - 1)/nth;
++    // weighted row range for this thread (big.LITTLE safe)
++    int64_t ir0 = 0, ir1 = 0;
++    ggml_threadpool_weighted_range(params, nr, &ir0, &ir1);
++    (void) ith;
++    (void) nth;
+ 
+-    // row range for this thread
+-    const int ir0 = dr*ith;
+-    const int ir1 = MIN(ir0 + dr, nr);
+-
+-    for (int i1 = ir0; i1 < ir1; i1++) {
++    for (int i1 = (int) ir0; i1 < (int) ir1; i1++) {
+         ggml_fp16_t * src0_p = (ggml_fp16_t *) (src0_d + i1*src0_o);
+         ggml_fp16_t * src1_p = (ggml_fp16_t *) (src1_d + i1*src1_o);
+ 
+@@ -3239,6 +3259,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src1 ? src0->ne[0] : src0->ne[0] / 2;
+     const int nr = ggml_nrows(src0);
+@@ -3248,14 +3269,13 @@
+ 
+     const int32_t swapped = ggml_get_op_params_i32(dst, 1);
+ 
+-    // rows per thread
+-    const int dr = (nr + nth - 1)/nth;
++    // weighted row range for this thread (big.LITTLE safe)
++    int64_t ir0 = 0, ir1 = 0;
++    ggml_threadpool_weighted_range(params, nr, &ir0, &ir1);
++    (void) ith;
++    (void) nth;
+ 
+-    // row range for this thread
+-    const int ir0 = dr*ith;
+-    const int ir1 = MIN(ir0 + dr, nr);
+-
+-    for (int i1 = ir0; i1 < ir1; i1++) {
++    for (int i1 = (int) ir0; i1 < (int) ir1; i1++) {
+         float * src0_p = (float *) (src0_d + i1*src0_o);
+         float * src1_p = (float *) (src1_d + i1*src1_o);
+ 
+@@ -3298,6 +3318,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src1 ? src0->ne[0] : src0->ne[0] / 2;
+     const int nr = ggml_nrows(src0);
+@@ -3307,14 +3328,13 @@
+ 
+     const int32_t swapped = ggml_get_op_params_i32(dst, 1);
+ 
+-    // rows per thread
+-    const int dr = (nr + nth - 1)/nth;
++    // weighted row range for this thread (big.LITTLE safe)
++    int64_t ir0 = 0, ir1 = 0;
++    ggml_threadpool_weighted_range(params, nr, &ir0, &ir1);
++    (void) ith;
++    (void) nth;
+ 
+-    // row range for this thread
+-    const int ir0 = dr*ith;
+-    const int ir1 = MIN(ir0 + dr, nr);
+-
+-    for (int i1 = ir0; i1 < ir1; i1++) {
++    for (int i1 = (int) ir0; i1 < (int) ir1; i1++) {
+         ggml_fp16_t * src0_p = (ggml_fp16_t *) (src0_d + i1*src0_o);
+         ggml_fp16_t * src1_p = (ggml_fp16_t *) (src1_d + i1*src1_o);
+ 
+@@ -3392,6 +3412,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src1 ? src0->ne[0] : src0->ne[0] / 2;
+     const int nr = ggml_nrows(src0);
+@@ -3401,14 +3422,13 @@
+ 
+     const int32_t swapped = ggml_get_op_params_i32(dst, 1);
+ 
+-    // rows per thread
+-    const int dr = (nr + nth - 1)/nth;
++    // weighted row range for this thread (big.LITTLE safe)
++    int64_t ir0 = 0, ir1 = 0;
++    ggml_threadpool_weighted_range(params, nr, &ir0, &ir1);
++    (void) ith;
++    (void) nth;
+ 
+-    // row range for this thread
+-    const int ir0 = dr*ith;
+-    const int ir1 = MIN(ir0 + dr, nr);
+-
+-    for (int i1 = ir0; i1 < ir1; i1++) {
++    for (int i1 = (int) ir0; i1 < (int) ir1; i1++) {
+         float * src0_p = (float *) (src0_d + i1*src0_o);
+         float * src1_p = (float *) (src1_d + i1*src1_o);
+ 
+@@ -3451,6 +3471,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src1 ? src0->ne[0] : src0->ne[0] / 2;
+     const int nr = ggml_nrows(src0);
+@@ -3460,14 +3481,13 @@
+ 
+     const int32_t swapped = ggml_get_op_params_i32(dst, 1);
+ 
+-    // rows per thread
+-    const int dr = (nr + nth - 1)/nth;
++    // weighted row range for this thread (big.LITTLE safe)
++    int64_t ir0 = 0, ir1 = 0;
++    ggml_threadpool_weighted_range(params, nr, &ir0, &ir1);
++    (void) ith;
++    (void) nth;
+ 
+-    // row range for this thread
+-    const int ir0 = dr*ith;
+-    const int ir1 = MIN(ir0 + dr, nr);
+-
+-    for (int i1 = ir0; i1 < ir1; i1++) {
++    for (int i1 = (int) ir0; i1 < (int) ir1; i1++) {
+         ggml_fp16_t * src0_p = (ggml_fp16_t *) (src0_d + i1*src0_o);
+         ggml_fp16_t * src1_p = (ggml_fp16_t *) (src1_d + i1*src1_o);
+ 
+@@ -3545,6 +3565,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src1 ? src0->ne[0] : src0->ne[0] / 2;
+     const int nr = ggml_nrows(src0);
+@@ -3556,14 +3577,13 @@
+     const float alpha = ggml_get_op_params_f32(dst, 2);
+     const float limit = ggml_get_op_params_f32(dst, 3);
+ 
+-    // rows per thread
+-    const int dr = (nr + nth - 1)/nth;
++    // weighted row range for this thread (big.LITTLE safe)
++    int64_t ir0 = 0, ir1 = 0;
++    ggml_threadpool_weighted_range(params, nr, &ir0, &ir1);
++    (void) ith;
++    (void) nth;
+ 
+-    // row range for this thread
+-    const int ir0 = dr*ith;
+-    const int ir1 = MIN(ir0 + dr, nr);
+-
+-    for (int i1 = ir0; i1 < ir1; i1++) {
++    for (int i1 = (int) ir0; i1 < (int) ir1; i1++) {
+         float * src0_p = (float *) (src0_d + i1*src0_o);
+         float * src1_p = (float *) (src1_d + i1*src1_o);
+         float * dst_p  = (float *) ((char *) dst->data + i1*(dst->nb[1]));
+@@ -3613,6 +3633,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src1 ? src0->ne[0] : src0->ne[0] / 2;
+     const int nr = ggml_nrows(src0);
+@@ -3624,14 +3645,13 @@
+     const float alpha = ggml_get_op_params_f32(dst, 2);
+     const float limit = ggml_get_op_params_f32(dst, 3);
+ 
+-    // rows per thread
+-    const int dr = (nr + nth - 1)/nth;
++    // weighted row range for this thread (big.LITTLE safe)
++    int64_t ir0 = 0, ir1 = 0;
++    ggml_threadpool_weighted_range(params, nr, &ir0, &ir1);
++    (void) ith;
++    (void) nth;
+ 
+-    // row range for this thread
+-    const int ir0 = dr*ith;
+-    const int ir1 = MIN(ir0 + dr, nr);
+-
+-    for (int i1 = ir0; i1 < ir1; i1++) {
++    for (int i1 = (int) ir0; i1 < (int) ir1; i1++) {
+         T * src0_p = (T *) (src0_d + i1*src0_o);
+         T * src1_p = (T *) (src1_d + i1*src1_o);
+         T * dst_p  = (T *) ((char *) dst->data + i1*(dst->nb[1]));
+@@ -3705,6 +3725,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src1 ? src0->ne[0] : src0->ne[0] / 2;
+     const int nr = ggml_nrows(src0);
+@@ -3765,6 +3786,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src1 ? src0->ne[0] : src0->ne[0] / 2;
+     const int nr = ggml_nrows(src0);
+@@ -3845,6 +3867,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src1 ? src0->ne[0] : src0->ne[0] / 2;
+     const int nr = ggml_nrows(src0);
+@@ -3854,14 +3877,13 @@
+ 
+     const int32_t swapped = ggml_get_op_params_i32(dst, 1);
+ 
+-    // rows per thread
+-    const int dr = (nr + nth - 1)/nth;
++    // weighted row range for this thread (big.LITTLE safe)
++    int64_t ir0 = 0, ir1 = 0;
++    ggml_threadpool_weighted_range(params, nr, &ir0, &ir1);
++    (void) ith;
++    (void) nth;
+ 
+-    // row range for this thread
+-    const int ir0 = dr*ith;
+-    const int ir1 = MIN(ir0 + dr, nr);
+-
+-    for (int i1 = ir0; i1 < ir1; i1++) {
++    for (int i1 = (int) ir0; i1 < (int) ir1; i1++) {
+         float * src0_p = (float *) (src0_d + i1*src0_o);
+         float * src1_p = (float *) (src1_d + i1*src1_o);
+ 
+@@ -3904,6 +3926,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src1 ? src0->ne[0] : src0->ne[0] / 2;
+     const int nr = ggml_nrows(src0);
+@@ -3913,14 +3936,13 @@
+ 
+     const int32_t swapped = ggml_get_op_params_i32(dst, 1);
+ 
+-    // rows per thread
+-    const int dr = (nr + nth - 1)/nth;
++    // weighted row range for this thread (big.LITTLE safe)
++    int64_t ir0 = 0, ir1 = 0;
++    ggml_threadpool_weighted_range(params, nr, &ir0, &ir1);
++    (void) ith;
++    (void) nth;
+ 
+-    // row range for this thread
+-    const int ir0 = dr*ith;
+-    const int ir1 = MIN(ir0 + dr, nr);
+-
+-    for (int i1 = ir0; i1 < ir1; i1++) {
++    for (int i1 = (int) ir0; i1 < (int) ir1; i1++) {
+         ggml_fp16_t * src0_p = (ggml_fp16_t *) (src0_d + i1*src0_o);
+         ggml_fp16_t * src1_p = (ggml_fp16_t *) (src1_d + i1*src1_o);
+ 
+@@ -3998,6 +4020,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src1 ? src0->ne[0] : src0->ne[0] / 2;
+     const int nr = ggml_nrows(src0);
+@@ -4007,14 +4030,13 @@
+ 
+     const int32_t swapped = ggml_get_op_params_i32(dst, 1);
+ 
+-    // rows per thread
+-    const int dr = (nr + nth - 1)/nth;
++    // weighted row range for this thread (big.LITTLE safe)
++    int64_t ir0 = 0, ir1 = 0;
++    ggml_threadpool_weighted_range(params, nr, &ir0, &ir1);
++    (void) ith;
++    (void) nth;
+ 
+-    // row range for this thread
+-    const int ir0 = dr*ith;
+-    const int ir1 = MIN(ir0 + dr, nr);
+-
+-    for (int i1 = ir0; i1 < ir1; i1++) {
++    for (int i1 = (int) ir0; i1 < (int) ir1; i1++) {
+         float * src0_p = (float *) (src0_d + i1*src0_o);
+         float * src1_p = (float *) (src1_d + i1*src1_o);
+ 
+@@ -4057,6 +4079,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src1 ? src0->ne[0] : src0->ne[0] / 2;
+     const int nr = ggml_nrows(src0);
+@@ -4066,14 +4089,13 @@
+ 
+     const int32_t swapped = ggml_get_op_params_i32(dst, 1);
+ 
+-    // rows per thread
+-    const int dr = (nr + nth - 1)/nth;
++    // weighted row range for this thread (big.LITTLE safe)
++    int64_t ir0 = 0, ir1 = 0;
++    ggml_threadpool_weighted_range(params, nr, &ir0, &ir1);
++    (void) ith;
++    (void) nth;
+ 
+-    // row range for this thread
+-    const int ir0 = dr*ith;
+-    const int ir1 = MIN(ir0 + dr, nr);
+-
+-    for (int i1 = ir0; i1 < ir1; i1++) {
++    for (int i1 = (int) ir0; i1 < (int) ir1; i1++) {
+         ggml_fp16_t * src0_p = (ggml_fp16_t *) (src0_d + i1*src0_o);
+         ggml_fp16_t * src1_p = (ggml_fp16_t *) (src1_d + i1*src1_o);
+ 
+@@ -4140,6 +4162,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     GGML_TENSOR_UNARY_OP_LOCALS
+ 
+@@ -4247,6 +4270,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     GGML_TENSOR_BINARY_OP_LOCALS
+ 
+@@ -4254,17 +4278,38 @@
+     memcpy(&eps, dst_rms_norm->op_params, sizeof(float));
+     GGML_ASSERT(eps >= 0.0f);
+ 
++    int64_t ir0 = 0, ir1 = 0;
++    ggml_threadpool_weighted_range(params, ne01, &ir0, &ir1);
++    (void) ith;
++    (void) nth;
++
+     // TODO: optimize
+     for (int64_t i03 = 0; i03 < ne03; i03++) {
+         for (int64_t i02 = 0; i02 < ne02; i02++) {
+-            for (int64_t i01 = ith; i01 < ne01; i01 += nth) {
++            for (int64_t i01 = ir0; i01 < ir1; i01++) {
                  const float * x = (float *) ((char *) src0->data + i01*nb01 + i02*nb02 + i03*nb03);
  
                  ggml_float sum = 0.0;
@@ -356,7 +1448,7 @@ diff -ruN -x .DS_Store transcribe_orig/ggml/src/ggml-cpu/ops.cpp transcribe_src/
  
                  const float mean  = sum/ne00;
                  const float scale = 1.0f/sqrtf(mean + eps);
-@@ -4280,9 +4296,22 @@
+@@ -4280,9 +4325,22 @@
                      const int64_t i13 = i03 % ne13;
                      const float * w = (float *) ((char *) src1->data + i11*nb11 + i12*nb12 + i13*nb13);
  
@@ -379,16 +1471,452 @@ diff -ruN -x .DS_Store transcribe_orig/ggml/src/ggml-cpu/ops.cpp transcribe_src/
                  } else {
                      memcpy(y, x, ne00 * sizeof(float));
                      ggml_vec_scale_f32(ne00, y, scale);
-@@ -10085,7 +10114,6 @@
+@@ -4303,6 +4361,7 @@
+ 
+     const int ith = params->ith;
      const int nth = params->nth;
++    (void) nth;
+ 
+     GGML_TENSOR_UNARY_OP_LOCALS
+ 
+@@ -4396,16 +4455,22 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     GGML_TENSOR_BINARY_OP_LOCALS
+ 
+     float eps;
+     memcpy(&eps, dst->op_params, sizeof(float));
+ 
++    int64_t ir0 = 0, ir1 = 0;
++    ggml_threadpool_weighted_range(params, ne01, &ir0, &ir1);
++    (void) ith;
++    (void) nth;
++
+     // TODO: optimize
+     for (int64_t i03 = 0; i03 < ne03; i03++) {
+         for (int64_t i02 = 0; i02 < ne02; i02++) {
+-            for (int64_t i01 = ith; i01 < ne01; i01 += nth) {
++            for (int64_t i01 = ir0; i01 < ir1; i01++) {
+                 // src1 is same shape as src0 => same indices
+                 const int64_t i11 = i01;
+                 const int64_t i12 = i02;
+@@ -4571,6 +4636,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     GGML_TENSOR_UNARY_OP_LOCALS
+ 
+@@ -4664,6 +4730,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     GGML_TENSOR_UNARY_OP_LOCALS
+ 
+@@ -4672,10 +4739,15 @@
+ 
+     GGML_ASSERT(eps >= 0.0f);
+ 
++    int64_t ir0 = 0, ir1 = 0;
++    ggml_threadpool_weighted_range(params, ne01, &ir0, &ir1);
++    (void) ith;
++    (void) nth;
++
+     // TODO: optimize
+     for (int64_t i03 = 0; i03 < ne03; i03++) {
+         for (int64_t i02 = 0; i02 < ne02; i02++) {
+-            for (int64_t i01 = ith; i01 < ne01; i01 += nth) {
++            for (int64_t i01 = ir0; i01 < ir1; i01++) {
+                 const char * x = (const char *) src0->data + i01*nb01 + i02*nb02 + i03*nb03;
+ 
+                 ggml_float sum = 0.0;
+@@ -4737,6 +4809,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     GGML_ASSERT(ne0 == ne00);
+     GGML_ASSERT(ne1 == ne10);
+@@ -4854,6 +4927,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const ggml_type type = src0->type;
+     ggml_to_float_t const dequantize_row_q = ggml_get_type_traits(type)->to_float;
+@@ -4943,6 +5017,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     GGML_ASSERT(src0->type == GGML_TYPE_F16);
+     GGML_ASSERT(src1->type == GGML_TYPE_F32);
+@@ -5067,6 +5142,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src0->ne[0];
+     const int nr = ggml_nrows(src0);
+@@ -5120,6 +5196,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src0->ne[0];
+     const int nr = ggml_nrows(src0);
+@@ -5206,6 +5283,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nr = ggml_nrows(src1);
+     const int nc = src1->ne[0];
+@@ -5277,6 +5355,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nr = ggml_nrows(src1);
+     const int nc = src1->ne[0];
+@@ -5407,6 +5486,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     // rows per thread
+     const int dr = (nr + nth - 1)/nth;
+@@ -5448,6 +5528,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     // rows per thread
+     const int dr = (nr + nth - 1)/nth;
+@@ -5489,6 +5570,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     // rows per thread
+     const int dr = (nr + nth - 1)/nth;
+@@ -5530,6 +5612,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     // rows per thread
+     const int dr = (nr + nth - 1)/nth;
+@@ -5649,6 +5732,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     // rows per thread
+     const int64_t dr = (nr + nth - 1)/nth;
+@@ -5956,6 +6040,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     GGML_TENSOR_UNARY_OP_LOCALS
+ 
+@@ -5981,9 +6066,12 @@
+     // sinks
+     const float * sk = src2 ? (float *)((char *) src2->data) : nullptr;
+ 
++    int64_t ir0_s = 0, ir1_s = 0;
++    ggml_threadpool_weighted_range(params, ne01, &ir0_s, &ir1_s);
++
+     for (int64_t i03 = 0; i03 < ne03; i03++) {
+         for (int64_t i02 = 0; i02 < ne02; i02++) {
+-            for (int64_t i01 = ith; i01 < ne01; i01 += nth) {
++            for (int64_t i01 = ir0_s; i01 < ir1_s; i01++) {
+                 const int64_t i11 = i01;
+                 const int64_t i12 = i02%ne12;
+                 const int64_t i13 = i03%ne13;
+@@ -6095,18 +6183,18 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nc = src0->ne[0];
+     const int nr = ggml_nrows(src0);
+ 
+-    // rows per thread
+-    const int dr = (nr + nth - 1)/nth;
++    // weighted row range for this thread (big.LITTLE safe)
++    int64_t ir0 = 0, ir1 = 0;
++    ggml_threadpool_weighted_range(params, nr, &ir0, &ir1);
++    (void) ith;
++    (void) nth;
+ 
+-    // row range for this thread
+-    const int ir0 = dr*ith;
+-    const int ir1 = MIN(ir0 + dr, nr);
+-
+-    for (int i1 = ir0; i1 < ir1; i1++) {
++    for (int i1 = (int) ir0; i1 < (int) ir1; i1++) {
+         float *dy = (float *)((char *) src0->data + i1*src0->nb[1]);
+         float *y  = (float *)((char *) src1->data + i1*src1->nb[1]);
+         float *dx = (float *)((char *) dst->data  + i1*dst->nb[1]);
+@@ -6186,6 +6274,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int n  = ggml_nrows(src0);
+     const int nc = src0->ne[0];
+@@ -6223,6 +6312,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int n  = ggml_nrows(src0);
+     const int nc = src0->ne[0];
+@@ -6480,6 +6570,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nr = ggml_nrows(dst);
+ 
+@@ -6490,13 +6581,13 @@
+     GGML_ASSERT(n_offs % 2 == 0);
+     GGML_ASSERT(n_offs + n_dims <= ne0);
+ 
+-    // rows per thread
+-    const int dr = (nr + nth - 1)/nth;
++    int64_t ir0_64 = 0, ir1_64 = 0;
++    ggml_threadpool_weighted_range(params, nr, &ir0_64, &ir1_64);
++    const int ir0 = (int) ir0_64;
++    const int ir1 = (int) ir1_64;
++    (void) ith;
++    (void) nth;
+ 
+-    // row range for this thread
+-    const int ir0 = dr*ith;
+-    const int ir1 = MIN(ir0 + dr, nr);
+-
+     // row index used to determine which thread to use
+     int ir = 0;
+ 
+@@ -6668,6 +6759,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     GGML_ASSERT(nb00 == sizeof(ggml_fp16_t));
+     GGML_ASSERT(nb10 == sizeof(float));
+@@ -6754,6 +6846,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nk = ne00*ne01*ne02;
+ 
+@@ -6875,6 +6968,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int64_t N  = is_2D ? ne13 : ne12;
+     const int64_t IC = is_2D ? ne12 : ne11;
+@@ -6951,6 +7045,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int64_t N  = is_2D ? ne13 : ne12;
+     const int64_t IC = is_2D ? ne12 : ne11;
+@@ -7053,6 +7148,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int64_t N  = is_2D ? ne3 : ne2;
+     const int64_t IC = is_2D ? ne2 : ne1;
+@@ -7154,6 +7250,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int64_t N  = ne13 / IC;
+     const int64_t ID = ne12;
+@@ -7244,6 +7341,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int64_t N  = ne13 / IC;
+     const int64_t ID = ne12;
+@@ -7404,6 +7502,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     // Parallelize over the time axis: the split stays balanced whatever OC is,
+     // down to OC = 1 for mono audio, and threads read disjoint column bands
+@@ -7727,6 +7826,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nsrc = ne10*ne11*ne12*ne13;
+ 
+@@ -7957,9 +8057,8 @@
+         const ggml_conv_2d_dw_params & p) {
+ 
+     const int64_t n = p.channels * p.batch;
+-    const int64_t per_thread = (n + params->nth - 1) / params->nth;
+-    const int64_t start = params->ith * per_thread;
+-    const int64_t end = MIN(start + per_thread, n);
++    int64_t start = 0, end = 0;
++    ggml_threadpool_weighted_range(params, n, &start, &end);
+     const char * knl_base = (const char *)kernel->data;
+     const ggml_type knl_type = kernel->type;
+ 
+@@ -8334,6 +8433,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     GGML_TENSOR_UNARY_OP_LOCALS
+ 
+@@ -8552,6 +8652,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     GGML_TENSOR_UNARY_OP_LOCALS
+ 
+@@ -8648,6 +8749,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int32_t * opts = (const int32_t *) dst->op_params;
+     const int p0 = opts[0];
+@@ -8747,6 +8849,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const float start = ggml_get_op_params_f32(dst, 0);
+     const float stop  = ggml_get_op_params_f32(dst, 1);
+@@ -8787,6 +8890,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     GGML_TENSOR_UNARY_OP_LOCALS
+ 
+@@ -8854,6 +8958,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int64_t nr = ggml_nrows(src0);
+ 
+@@ -8922,6 +9027,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int64_t nr = ggml_nrows(src0);
+ 
+@@ -9526,6 +9632,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int64_t wdata_per_thread = DK + 2*DV + CACHE_LINE_SIZE_F32;
+     float *       thread_wdata     = (float *) params->wdata + ith * wdata_per_thread;
+@@ -9623,6 +9730,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     // When use_ref is set, force the vec-only reference implementation (no tiling, no KV-chunking)
+     const bool use_ref = params->use_ref;
+@@ -9762,6 +9870,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int64_t D = neq0;
+     const int64_t N = neq1;
+@@ -10083,9 +10192,9 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
  
      const int nc  = src1->ne[0]; // d_conv
 -    const int ncs = src0->ne[0]; // d_conv - 1 + n_t
      const int nr  = src0->ne[1]; // d_inner
      const int n_t =  dst->ne[1]; // tokens per sequence
      const int n_s =  dst->ne[2]; // number of sequences in the batch
-@@ -10104,25 +10132,54 @@
+@@ -10095,34 +10204,64 @@
+     GGML_ASSERT(src1->nb[0] == sizeof(float));
+     GGML_ASSERT(src0->nb[1] == src0->ne[0]*sizeof(float));
+ 
+-    // rows per thread
+-    const int dr = (nr + nth - 1)/nth;
+-
+-    // row range for this thread
+-    const int ir0 = dr*ith;
+-    const int ir1 = MIN(ir0 + dr, nr);
++    // weighted row range for this thread (big.LITTLE safe)
++    int64_t ir0_64 = 0, ir1_64 = 0;
++    ggml_threadpool_weighted_range(params, nr, &ir0_64, &ir1_64);
++    const int ir0 = (int) ir0_64;
++    const int ir1 = (int) ir1_64;
      const int ir  = ir1 - ir0;
++    (void) ith;
++    (void) nth;
  
      for (int i3 = 0; i3 < n_s; ++i3) {
 -        for (int i2 = 0; i2 < n_t; ++i2) {
@@ -456,10 +1984,141 @@ diff -ruN -x .DS_Store transcribe_orig/ggml/src/ggml-cpu/ops.cpp transcribe_src/
              }
          }
      }
+@@ -10158,6 +10297,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int64_t nc = src0->ne[0]; // d_state
+     const int64_t nr = src0->ne[1]; // dim
+@@ -10732,6 +10872,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     // total patches in dst
+     const int np = ne13;
+@@ -10799,6 +10940,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int h_start =  (HEADS * (ith    )) / nth;
+     const int h_end   = ((HEADS * (ith + 1)) / nth < HEADS) ?
+@@ -11012,6 +11154,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int h_start =  (HEADS * (ith    )) / nth;
+     const int h_end   = ((HEADS * (ith + 1)) / nth < HEADS) ?
+@@ -11215,6 +11358,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int64_t k = ne10;   // number of RHS columns
+     const int64_t n = ne11;   // A is n×n
+@@ -11600,6 +11744,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int64_t dr  = (n_tokens + nth - 1) / nth;
+     const int64_t it0 = dr * ith;
+@@ -11704,6 +11849,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int64_t nr  = n_embd * n_tokens;
+     const int64_t dr  = (nr + nth - 1) / nth;
+@@ -11796,6 +11942,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int64_t nr  = n_embd * hc * n_tokens;
+     const int64_t dr  = (nr + nth - 1) / nth;
+@@ -11869,6 +12016,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     for (int64_t ir = ith; ir < n_rows; ir += nth) {
+         const int64_t i1 = ir % ne1;
+@@ -11944,6 +12092,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int h_start =  (HEADS * (ith    )) / nth;
+     const int h_end   = ((HEADS * (ith + 1)) / nth < HEADS) ?
+@@ -12225,6 +12374,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     float * sums =  (float *) params->wdata;
+     float * st   = ((float *) params->wdata) + nth + ith*nc;
+@@ -12398,6 +12548,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nr  = ggml_nrows(src0);
+ 
+@@ -12476,6 +12627,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int nr = ggml_nrows(src0);
+ 
+@@ -12546,6 +12698,7 @@
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     const int64_t n = ne10;
+     GGML_ASSERT((n & (n - 1)) == 0); // must be power of 2
+@@ -12677,6 +12830,7 @@
+     const int nr  = n_kv;
+     const int ith = params->ith;
+     const int nth = params->nth;
++    (void) nth;
+ 
+     // (temporary) buffer for K converted to float
+     float * k_row_f32 = (float *) params->wdata + ith*(1*n_embd + CACHE_LINE_SIZE_F32);
 diff -ruN -x .DS_Store transcribe_orig/ggml/src/ggml-cpu/repack.cpp transcribe_src/ggml/src/ggml-cpu/repack.cpp
 --- transcribe_orig/ggml/src/ggml-cpu/repack.cpp	2026-12-07 16:26:10
-+++ transcribe_src/ggml/src/ggml-cpu/repack.cpp	2026-12-31 08:46:47
-@@ -4576,6 +4576,11 @@
++++ transcribe_src/ggml/src/ggml-cpu/repack.cpp	2026-12-31 09:32:52
+@@ -4550,6 +4550,10 @@
+ class tensor_traits_base : public ggml::cpu::tensor_traits {
+   public:
+     virtual int repack(struct ggml_tensor * t, const void * data, size_t data_size) = 0;
++    virtual bool compute_forward_mul_mat_add(struct ggml_compute_params * params,
++                                             struct ggml_tensor * mm,
++                                             struct ggml_tensor * add_dst,
++                                             const struct ggml_tensor * bias) = 0;
+ };
+ 
+ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PARAM_TYPE> class tensor_traits : public tensor_traits_base {
+@@ -4576,6 +4580,11 @@
  
                      return true;
                  }
@@ -471,7 +2130,7 @@ diff -ruN -x .DS_Store transcribe_orig/ggml/src/ggml-cpu/repack.cpp transcribe_s
              default:
                  // GGML_ABORT("fatal error");
                  break;
-@@ -4591,6 +4596,13 @@
+@@ -4591,6 +4600,13 @@
              case GGML_OP_MUL_MAT_ID:
                  forward_mul_mat_id(params, op);
                  return true;
@@ -485,7 +2144,241 @@ diff -ruN -x .DS_Store transcribe_orig/ggml/src/ggml-cpu/repack.cpp transcribe_s
              default:
                  // GGML_ABORT("fatal error");
                  break;
-@@ -4918,6 +4930,60 @@
+@@ -4598,15 +4614,25 @@
+         return false;
+     }
+ 
++    bool compute_forward_mul_mat_add(struct ggml_compute_params * params,
++                                     struct ggml_tensor * mm,
++                                     struct ggml_tensor * add_dst,
++                                     const struct ggml_tensor * bias) override {
++        forward_mul_mat(params, mm, add_dst, (const float *) bias->data);
++        return true;
++    }
++
+     void forward_mul_mat_one_chunk(ggml_compute_params * params,
+                                    ggml_tensor *         op,
++                                   ggml_tensor *         dst_override,
++                                   const float *         bias_ptr,
+                                    int64_t               src0_start,
+                                    int64_t               src0_end,
+                                    int64_t               src1_start,
+                                    int64_t               src1_end) {
+         const ggml_tensor * src0 = op->src[0];
+         const ggml_tensor * src1 = op->src[1];
+-        ggml_tensor *       dst  = op;
++        ggml_tensor *       dst  = dst_override ? dst_override : op;
+ 
+         GGML_TENSOR_BINARY_OP_LOCALS
+ 
+@@ -4635,22 +4661,72 @@
+         GGML_ASSERT(src1_ptr + src1_col_stride * nrows <= (const char *) params->wdata + params->wsize);
+ 
+         // If there are more than three rows in src1, use gemm; otherwise, use gemv.
+-        if (nrows > 3) {
+-            gemm<BLOC_TYPE, INTER_SIZE, NB_COLS, PARAM_TYPE>(ne00, (float *) (dst_ptr) + src0_start, nb1 / nb0,
+-                                                             src0_ptr + src0_start * nb01, src1_ptr,
+-                                                             nrows - (nrows % 4), ncols);
++        const bool has_row_mask = (bias_ptr == nullptr && nrows == 1 && NB_COLS == 4 &&
++                                   op->op_params[2] == 0x4C41544D && op->op_params[5] > 0 &&
++                                   static_cast<int64_t>(op->op_params[5]) * 4 == ne01 &&
++                                   (src0_start % 4) == 0 && (src0_end % 4) == 0);
++        if (has_row_mask) {
++            uint64_t mask_addr = 0;
++            std::memcpy(&mask_addr, &op->op_params[3], sizeof(mask_addr));
++            const uint8_t * mask = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(mask_addr));
++            const int64_t g_start = src0_start / 4;
++            const int64_t g_end   = src0_end / 4;
++            float * out_base = (float *) dst_ptr;
++            int64_t g = g_start;
++            while (g < g_end) {
++                if (mask[g] == 0) {
++                    const int64_t r = g * 4;
++                    out_base[r + 0] = -INFINITY;
++                    out_base[r + 1] = -INFINITY;
++                    out_base[r + 2] = -INFINITY;
++                    out_base[r + 3] = -INFINITY;
++                    ++g;
++                    continue;
++                }
++                const int64_t run_start = g;
++                while (g < g_end && mask[g] != 0) {
++                    ++g;
++                }
++                const int64_t col_start = run_start * 4;
++                const int64_t col_count = (g - run_start) * 4;
++                gemv<BLOC_TYPE, INTER_SIZE, NB_COLS, PARAM_TYPE>(
++                    ne00, out_base + col_start, ne01, src0_ptr + col_start * nb01,
++                    src1_ptr, 1 /* nrows */, col_count);
++            }
++        } else {
++            if (nrows > 3) {
++                gemm<BLOC_TYPE, INTER_SIZE, NB_COLS, PARAM_TYPE>(ne00, (float *) (dst_ptr) + src0_start, nb1 / nb0,
++                                                                 src0_ptr + src0_start * nb01, src1_ptr,
++                                                                 nrows - (nrows % 4), ncols);
++            }
++            for (int iter = nrows - (nrows % 4); iter < nrows; iter++) {
++                gemv<BLOC_TYPE, INTER_SIZE, NB_COLS, PARAM_TYPE>(ne00, (float *) (dst_ptr + (iter * nb1)) + src0_start,
++                                                                 ne01, src0_ptr + src0_start * nb01,
++                                                                 src1_ptr + (src1_col_stride * iter), 1 /* nrows */, ncols);
++            }
+         }
+-        for (int iter = nrows - (nrows % 4); iter < nrows; iter++) {
+-            gemv<BLOC_TYPE, INTER_SIZE, NB_COLS, PARAM_TYPE>(ne00, (float *) (dst_ptr + (iter * nb1)) + src0_start,
+-                                                             ne01, src0_ptr + src0_start * nb01,
+-                                                             src1_ptr + (src1_col_stride * iter), 1 /* nrows */, ncols);
++        if (bias_ptr != nullptr) {
++            const float * b = bias_ptr + src0_start;
++            for (int64_t r = 0; r < nrows; ++r) {
++                float * out = (float *) (dst_ptr + r * nb1) + src0_start;
++                int64_t c = 0;
++#if defined(__ARM_NEON)
++                for (; c + 3 < ncols; c += 4) {
++                    vst1q_f32(out + c, vaddq_f32(vld1q_f32(out + c), vld1q_f32(b + c)));
++                }
++#endif
++                for (; c < ncols; ++c) {
++                    out[c] += b[c];
++                }
++            }
+         }
+     }
+ 
+-    void forward_mul_mat(ggml_compute_params * params, ggml_tensor * op) {
++    void forward_mul_mat(ggml_compute_params * params, ggml_tensor * op,
++                         ggml_tensor * dst_override = nullptr, const float * bias_ptr = nullptr) {
+         const ggml_tensor * src0 = op->src[0];
+         const ggml_tensor * src1 = op->src[1];
+-        ggml_tensor *       dst  = op;
++        ggml_tensor *       dst  = dst_override ? dst_override : op;
+ 
+         GGML_TENSOR_BINARY_OP_LOCALS
+ 
+@@ -4687,95 +4763,97 @@
+ 
+         const ggml_from_float_t from_float = ggml_get_type_traits_cpu(PARAM_TYPE)->from_float;
+ 
+-        // INFO: Quantization is done in planes to avoid extra complexity in chunking.
+-        // Flattening dimensions not multiple of INTER_SIZE would require extra handling depending on how
+-        // the planes are broadcast.
++        // Weighted src1 quantization across big.LITTLE cores (avoids A510 barrier stragglers).
++        const int64_t n4 = ne11 / 4;
++        int64_t q0 = 0, q1 = 0;
++        if (n4 > 0) {
++            ggml_threadpool_weighted_range(params, n4, &q0, &q1);
++        }
++        const int64_t i11_processed = n4 * 4;
+         for (int64_t i12 = 0; i12 < ne12; i12++) {
+             char * data_ptr  = (char *) src1->data + i12 * nb12;
+             char * wdata_ptr = wdata + i12 * nbw2;
+ 
+-            for (int64_t i11 = ith * 4; i11 < ne11 - ne11 % 4; i11 += nth * 4) {
++            for (int64_t g = q0; g < q1; ++g) {
++                const int64_t i11 = g * 4;
+                 ggml_quantize_mat_t<INTER_SIZE, PARAM_TYPE>((float *) (data_ptr + i11 * nb11),
+                                                             (void *) (wdata_ptr + i11 * nbw1), 4, ne10);
+             }
+ 
+-            const int64_t i11_processed = ne11 - ne11 % 4;
+             for (int64_t i11 = i11_processed + ith; i11 < ne11; i11 += nth) {
+                 from_float((float *) (data_ptr + i11 * nb11), (void *) (wdata_ptr + i11 * nbw1), ne10);
+             }
+         }
+ 
++        const bool is_little = ggml_threadpool_is_little(params) != 0;
++        const int  n_big     = ggml_threadpool_n_big(params);
++        const int  eff_nth   = nth;
++
+         // disable for NUMA
+         const bool disable_chunking = ggml_is_numa();
+ 
+-        // 4x chunks per thread
++        // Finer dynamic chunking on heterogeneous big.LITTLE avoids oversized tail chunks on little cores.
+         const int64_t nr0 = ggml_nrows(op->src[0]);
+ 
+-        int     nth_scaled  = nth * 4;
++        const int     chunk_mult  = ggml_threadpool_is_hetero(params) ? 8 : 4;
++        int     nth_scaled  = eff_nth * chunk_mult;
+         int64_t chunk_size0 = (nr0 + nth_scaled - 1) / nth_scaled;
+         int64_t nchunk0     = (nr0 + chunk_size0 - 1) / chunk_size0;
+ 
+         // src1 is chunked only by full planes.
+-        // When we flatten we need to address dimensions not multiple of the q8 INTER_SIZE
+-        // to route them thorugh GEMV.
+-        // nchunk1 = ne12 also avoids messing the chunking for models with no 3d tensors
+-        // to avoid affecting their performance
+         int64_t nchunk1 = ne12;
+ 
+         // Ensure minimum chunk size to avoid alignment issues with high thread counts
+-        // Minimum chunk size should be at least NB_COLS to prevent overlapping chunks after alignment
+-        const int64_t min_chunk_size = NB_COLS;
++        const int64_t min_chunk_size = MAX(NB_COLS, ggml_threadpool_is_hetero(params) ? 16 : NB_COLS);
+         if (nchunk0 > 0 && (nr0 / nchunk0) < min_chunk_size && nr0 >= min_chunk_size) {
+             nchunk0 = (nr0 + min_chunk_size - 1) / min_chunk_size;
+         }
+ 
+         int64_t dr0 = (nr0 + nchunk0 - 1) / nchunk0;
+-        // Only increase nchunk0 to nth if it won't make chunks too small
+-        if (nth == 1 || ((nchunk0 < nth || disable_chunking) && (nr0 + nth - 1) / nth >= min_chunk_size)) {
+-            nchunk0 = nth;
++        if (eff_nth == 1 || ((nchunk0 < eff_nth || disable_chunking) && (nr0 + eff_nth - 1) / eff_nth >= min_chunk_size)) {
++            nchunk0 = eff_nth;
+             dr0 = (nr0 + nchunk0 - 1) / nchunk0;
+         }
+ 
+-        // Ensure nchunk doesn't exceed the number of rows divided by minimum chunk size
+-        // This prevents creating too many tiny chunks that could overlap after alignment
+         const int64_t max_nchunk = (nr0 + min_chunk_size - 1) / min_chunk_size;
+         nchunk0                  = MIN(nchunk0, max_nchunk);
++        const int total_chunks   = (int) (nchunk0 * nchunk1);
+ 
+         if (ith == 0) {
+-            // Every thread starts at ith, so the first unprocessed chunk is nth.  This save a bit of coordination right at the start.
+-            ggml_threadpool_chunk_set(params->threadpool, nth);
++            ggml_threadpool_chunk_set(params->threadpool, eff_nth);
+         }
+ 
+         ggml_barrier(params->threadpool);
+ 
+         // The first chunk comes from our thread_id, the rest will get auto-assigned.
+         int current_chunk = ith;
++        const bool tail_guard = is_little && total_chunks > n_big * 2;
+ 
+-        while (current_chunk < nchunk0 * nchunk1) {
++        while (current_chunk < total_chunks) {
+             const int64_t ith0 = current_chunk % nchunk0;
+             const int64_t ith1 = current_chunk / nchunk0;
+ 
+             int64_t src0_start = dr0 * ith0;
+             int64_t src0_end   = MIN(src0_start + dr0, nr0);
+ 
+-            // full-plane range for src1
+             int64_t src1_start = ith1 * ne11;
+             int64_t src1_end = (ith1 + 1) * ne11;
+ 
+-            // Align boundaries to NB_COLS - round up to ensure all data is included
+-            // The chunk size limiting above ensures chunks are large enough to prevent overlaps
+             src0_start = (src0_start % NB_COLS) ? src0_start + NB_COLS - (src0_start % NB_COLS) : src0_start;
+             src0_end   = (src0_end % NB_COLS) ? src0_end + NB_COLS - (src0_end % NB_COLS) : src0_end;
+             src0_end   = MIN(src0_end, ne01);
+ 
+-            // Make sure current plane is the last one before exiting
+             if (src0_start >= src0_end) {
+                 current_chunk = ggml_threadpool_chunk_add(params->threadpool, 1);
+                 continue;
+             }
+ 
+-            forward_mul_mat_one_chunk(params, dst, src0_start, src0_end, src1_start, src1_end);
++            forward_mul_mat_one_chunk(params, op, dst_override, bias_ptr, src0_start, src0_end, src1_start, src1_end);
+ 
++            // Stop grabbing more work near the tail so big cores finish the last chunks without waiting on a little core.
++            if (tail_guard && ggml_threadpool_chunk_get(params->threadpool) >= total_chunks - n_big) {
++                break;
++            }
+             current_chunk = ggml_threadpool_chunk_add(params->threadpool, 1);
+         }
+     }
+@@ -4918,6 +4996,60 @@
  #undef MMID_MATRIX_ROW
      }
  
@@ -546,7 +2439,7 @@ diff -ruN -x .DS_Store transcribe_orig/ggml/src/ggml-cpu/repack.cpp transcribe_s
      int repack(struct ggml_tensor * t, const void * data, size_t data_size) override {
          GGML_LOG_DEBUG("%s: repack tensor %s with %s_%dx%d\n", __func__, t->name, ggml_type_name(t->type),
                         (int) NB_COLS, (int) INTER_SIZE);
-@@ -5243,12 +5309,24 @@
+@@ -5243,12 +5375,24 @@
              //if (op->src[1]->type == GGML_TYPE_Q8_0) {
              //    return true;
              //}
@@ -572,10 +2465,54 @@ diff -ruN -x .DS_Store transcribe_orig/ggml/src/ggml-cpu/repack.cpp transcribe_s
              if (op->src[0]->buffer && op->src[0]->buffer->buft == ggml_backend_cpu_repack_buffer_type()) {
                  return (ggml::cpu::tensor_traits *) op->src[0]->extra;
              }
+@@ -5275,4 +5419,20 @@
+     };
+ 
+     return &ggml_backend_cpu_buffer_type_repack;
++}
++
++bool ggml_cpu_extra_compute_forward_mul_mat_add(struct ggml_compute_params * params,
++                                                struct ggml_tensor * mm,
++                                                struct ggml_tensor * add_dst,
++                                                const struct ggml_tensor * bias) {
++    if (mm->src[0] == nullptr || mm->src[0]->buffer == nullptr ||
++        mm->src[0]->buffer->buft != ggml_backend_cpu_repack_buffer_type() ||
++        mm->src[0]->extra == nullptr ||
++        mm->src[1]->type != GGML_TYPE_F32 ||
++        ggml_n_dims(mm->src[0]) != 2 ||
++        (mm->src[1]->buffer && !ggml_backend_buft_is_host(mm->src[1]->buffer->buft))) {
++        return false;
++    }
++    auto * traits = (ggml::cpu::repack::tensor_traits_base *) mm->src[0]->extra;
++    return traits->compute_forward_mul_mat_add(params, mm, add_dst, bias);
+ }
+diff -ruN -x .DS_Store transcribe_orig/ggml/src/ggml-cpu/traits.h transcribe_src/ggml/src/ggml-cpu/traits.h
+--- transcribe_orig/ggml/src/ggml-cpu/traits.h	2026-12-07 16:26:10
++++ transcribe_src/ggml/src/ggml-cpu/traits.h	2026-12-31 09:21:18
+@@ -10,6 +10,7 @@
+ 
+ // return true if op part of extra "accelerator"
+ bool ggml_cpu_extra_compute_forward(struct ggml_compute_params * params, struct ggml_tensor * op);
++bool ggml_cpu_extra_compute_forward_mul_mat_add(struct ggml_compute_params * params, struct ggml_tensor * mm, struct ggml_tensor * add_dst, const struct ggml_tensor * bias);
+ bool ggml_cpu_extra_work_size(int n_threads, const struct ggml_tensor * op, size_t * size);
+ 
+ #ifdef __cplusplus
 diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/cohere_v2.h transcribe_src/src/arch/cohere_v2/cohere_v2.h
 --- transcribe_orig/src/arch/cohere_v2/cohere_v2.h	2026-12-31 08:36:47
-+++ transcribe_src/src/arch/cohere_v2/cohere_v2.h	2026-12-31 08:50:04
-@@ -110,6 +110,7 @@
++++ transcribe_src/src/arch/cohere_v2/cohere_v2.h	2026-12-31 09:32:52
+@@ -95,6 +95,11 @@
+     // set at load (weights_are_quantized in model.cpp).
+     bool quantized_weights = false;
+ 
++    // Erex: zero-RAM Latin-script lm_head group mask (1 bit/byte per 4-row Q8_0x4 block).
++    // Entry g is 1 if any token in [4g..4g+3] is special/control/byte or Latin-safe.
++    std::vector<uint8_t> latin_group_mask;
++    int                  latin_kept_groups = 0;
++
+     std::optional<transcribe::MelFrontend> mel;
+ 
+     CohereV2Model() = default;
+@@ -110,6 +115,7 @@
      int                                   tp_threads = 0;
      // Erex: capacity of the reusable no-alloc graph context (reset with ggml_reset per graph).
      size_t                                compute_ctx_bytes = 0;
@@ -585,8 +2522,18 @@ diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/cohere_v2.h transcribe
      ~CohereV2Session() override;
 diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/decoder.cpp transcribe_src/src/arch/cohere_v2/decoder.cpp
 --- transcribe_orig/src/arch/cohere_v2/decoder.cpp	2026-12-31 08:36:47
-+++ transcribe_src/src/arch/cohere_v2/decoder.cpp	2026-12-31 08:51:01
-@@ -111,12 +111,22 @@
++++ transcribe_src/src/arch/cohere_v2/decoder.cpp	2026-12-31 09:33:29
+@@ -13,7 +13,9 @@
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <cstdint>
+ #include <cstdio>
++#include <cstring>
+ #include <string>
+ 
+ namespace transcribe::cohere_v2 {
+@@ -111,12 +113,22 @@
          const DecBlock & b = w.dec_blocks[l];
          // M CohereAsrV2CrossAttention.forward (computed once, then cached):
          // k = k_norm(k_proj(enc)), v = v_proj(enc); no RoPE.
@@ -611,7 +2558,7 @@ diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/decoder.cpp transcribe
          ggml_tensor * vdst = ggml_view_3d(ctx, cache.cross_v, T, hd, H, cache.cross_v->nb[1], cache.cross_v->nb[2],
                                            static_cast<size_t>(l) * cache.cross_v->nb[3]);
          ggml_build_forward_expand(cg.graph, ggml_cpy(ctx, ggml_permute(ctx, v, 1, 2, 0, 3), vdst));
-@@ -157,14 +167,18 @@
+@@ -157,14 +169,18 @@
      dg.tokens = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, R);
      ggml_set_name(dg.tokens, "dec.tokens");
      ggml_set_input(dg.tokens);
@@ -638,7 +2585,7 @@ diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/decoder.cpp transcribe
      if (n > 1) {
          dg.causal_mask = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, streams[0].n_past + n, n);
          ggml_set_name(dg.causal_mask, "dec.causal_mask");
-@@ -339,8 +353,26 @@
+@@ -339,8 +355,35 @@
      if (opt.dumps_decoder) {
          keep(x, "dec.out_before_head");
      }
@@ -661,6 +2608,15 @@ diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/decoder.cpp transcribe
 +        x_head = ggml_cont(ctx, x_head);
 +    }
 +    dg.logits = ggml_mul_mat(ctx, w.dec_embed, act(x_head));  // [V, R or B]
++    if (!keep_logits && opt.lm_head_group_mask != nullptr && opt.lm_head_n_groups > 0 &&
++        w.dec_embed->ne[1] == static_cast<int64_t>(opt.lm_head_n_groups) * 4) {
++        // Magic tag + pointer + n_groups in op_params[2..5] (unused by GGML_OP_MUL_MAT;
++        // op_params[0]=prec, op_params[1]=hint). Safe across pool threads & sessions.
++        dg.logits->op_params[2] = 0x4C41544D;  // 'LATM'
++        const uint64_t mask_ptr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(opt.lm_head_group_mask));
++        std::memcpy(&dg.logits->op_params[3], &mask_ptr, sizeof(mask_ptr));
++        dg.logits->op_params[5] = opt.lm_head_n_groups;
++    }
 +    if (keep_logits) {
 +        ggml_set_output(dg.logits);
 +    }
@@ -669,7 +2625,7 @@ diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/decoder.cpp transcribe
      }
 diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/decoder.h transcribe_src/src/arch/cohere_v2/decoder.h
 --- transcribe_orig/src/arch/cohere_v2/decoder.h	2026-12-07 16:26:10
-+++ transcribe_src/src/arch/cohere_v2/decoder.h	2026-12-31 08:50:04
++++ transcribe_src/src/arch/cohere_v2/decoder.h	2026-12-31 09:32:52
 @@ -55,6 +55,7 @@
      bool force_vec_dot = false;
      bool dumps_decoder = false;  // prefill dumps: token_emb, block outs, out_before_head, logits_raw
@@ -678,9 +2634,19 @@ diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/decoder.h transcribe_s
      // GPU greedy steps (n_tok == 1): a step graph whose shapes do not depend
      // on the position, so one graph serves every step of a decode (built and
      // allocated once, inputs refilled per step). The new K row and V column
+@@ -72,6 +73,9 @@
+     // every stream's n_past + 1 and rebuilds the step graph when it grows; the
+     // rows past n_past are masked, so only the reduction length changes.
+     int  static_window = 0;
++    // Optional zero-RAM 4-row lm_head vocabulary group mask for greedy argmax decode.
++    const uint8_t * lm_head_group_mask = nullptr;
++    int32_t         lm_head_n_groups   = 0;
+ };
+ 
+ struct DecodeGraph {
 diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/encoder.cpp transcribe_src/src/arch/cohere_v2/encoder.cpp
 --- transcribe_orig/src/arch/cohere_v2/encoder.cpp	2026-12-31 08:36:47
-+++ transcribe_src/src/arch/cohere_v2/encoder.cpp	2026-12-31 08:51:01
++++ transcribe_src/src/arch/cohere_v2/encoder.cpp	2026-12-31 09:21:18
 @@ -251,7 +251,7 @@
          t_valid = subsample_stage(t_valid, hp);
          bd.new_sub_mask(1 + 2 * st, t_full, t_valid);
@@ -740,33 +2706,38 @@ diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/encoder.cpp transcribe
              o                = bd.linear(o, b.attn_out_w, b.attn_out_b);
              if (det) {
                  bd.dump(o, P + ".attn.out");
-@@ -380,13 +374,20 @@
+@@ -380,14 +374,23 @@
              ggml_tensor * ct = ggml_cont(ctx, ggml_transpose(ctx, c));  // [T, d]
              ct               = ggml_pad_ext(ctx, ct, kp, kp, 0, 0, 0, 0, 0, 0);
              ct               = ggml_reshape_3d(ctx, ct, T + 2 * kp, d, 1);
 -            ggml_tensor * y  = ggml_ssm_conv(ctx, ct, ggml_reshape_2d(ctx, b.conv_dw_w, hp.enc_conv_kernel, d));
+-            y                = ggml_reshape_2d(ctx, y, d, T);
+-            if (b.conv_dw_b != nullptr) {
+-                y = ggml_add(ctx, y, b.conv_dw_b);
 +            ggml_tensor * y  = ggml_ssm_conv(
 +                ctx, ct,
 +                b.conv_dw_w_folded != nullptr ? b.conv_dw_w_folded :
 +                                                ggml_reshape_2d(ctx, b.conv_dw_w, hp.enc_conv_kernel, d));
-             y                = ggml_reshape_2d(ctx, y, d, T);
--            if (b.conv_dw_b != nullptr) {
--                y = ggml_add(ctx, y, b.conv_dw_b);
 +            if (b.conv_dw_b_folded != nullptr) {
 +                y = ggml_add(ctx, y, b.conv_dw_b_folded);
++                y = ggml_silu(ctx, y);
++                y = ggml_reshape_2d(ctx, y, d, T);
 +            } else {
++                y = ggml_reshape_2d(ctx, y, d, T);
 +                if (b.conv_dw_b != nullptr) {
 +                    y = ggml_add(ctx, y, b.conv_dw_b);
 +                }
 +                // BatchNorm1d (eval): x * alpha + beta.
 +                y = ggml_add(ctx, ggml_mul(ctx, y, b.conv_bn_alpha), b.conv_bn_beta);
++                y = ggml_silu(ctx, y);
              }
 -            // BatchNorm1d (eval): x * alpha + beta.
 -            y = ggml_add(ctx, ggml_mul(ctx, y, b.conv_bn_alpha), b.conv_bn_beta);
-             y = ggml_silu(ctx, y);
+-            y = ggml_silu(ctx, y);
              y = bd.linear(y, b.conv_pw2_w, b.conv_pw2_b);
              if (det) {
-@@ -556,13 +557,15 @@
+                 bd.dump(y, P + ".conv.out");
+@@ -556,13 +559,15 @@
      }
      const int T = eg.T_full;
      if (eg.attn_mask != nullptr) {
@@ -785,7 +2756,7 @@ diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/encoder.cpp transcribe
      }
      if (eg.conv_mask != nullptr) {
          std::vector<float> v(static_cast<size_t>(T), 0.0f);
-@@ -571,15 +574,20 @@
+@@ -571,15 +576,20 @@
          }
          ggml_backend_tensor_set(eg.conv_mask, v.data(), 0, v.size() * sizeof(float));
      }
@@ -831,7 +2802,7 @@ diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/encoder.h transcribe_s
      // Subsampling time masks [1, T_stage, 1, 1] (null when the stage has no
 diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/model.cpp transcribe_src/src/arch/cohere_v2/model.cpp
 --- transcribe_orig/src/arch/cohere_v2/model.cpp	2026-12-31 08:36:47
-+++ transcribe_src/src/arch/cohere_v2/model.cpp	2026-12-31 08:51:01
++++ transcribe_src/src/arch/cohere_v2/model.cpp	2026-12-31 09:33:00
 @@ -193,6 +193,7 @@
  
  void CohereV2Session::on_scratch_released() noexcept {
@@ -925,16 +2896,122 @@ diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/model.cpp transcribe_s
          b.ff_gu_w = alias_concat(ctx, { b.ff_gate_w, b.ff_up_w });
          n_dgu += b.ff_gu_w != nullptr;
      }
-@@ -1063,6 +1098,8 @@
+@@ -489,6 +524,70 @@
+                 m->text.n_tokens(), m->hparams.vocab_size);
+         return TRANSCRIBE_ERR_GGUF;
+     }
++    // Build zero-RAM 4-row Latin-script lm_head group mask (~4 KB) for explicit Latin-language greedy decode.
++    {
++        auto is_latin_cp = [](uint32_t cp) {
++            return cp <= 0x007F || (cp >= 0x0080 && cp <= 0x024F) || (cp >= 0x0300 && cp <= 0x036F) ||
++                   (cp >= 0x1E00 && cp <= 0x1EFF) || (cp >= 0x2000 && cp <= 0x20CF) || cp == 0x2581;
++        };
++        auto token_is_latin_safe = [&](int32_t id) {
++            if (m->text.token_type(id) != 1) {
++                return true;  // keep ALL special/control/unknown/user-defined/unused/byte tokens
++            }
++            const std::string & tok = m->text.token(id);
++            if (tok.empty() || (tok.size() >= 2 && tok.front() == '<' && tok.back() == '>')) {
++                return true;
++            }
++            const unsigned char * p = reinterpret_cast<const unsigned char *>(tok.data());
++            const unsigned char * end = p + tok.size();
++            while (p < end) {
++                uint32_t cp = 0;
++                const unsigned char b0 = *p++;
++                if (b0 < 0x80) {
++                    cp = b0;
++                } else if ((b0 & 0xE0) == 0xC0 && p < end) {
++                    cp = ((b0 & 0x1Fu) << 6) | (*p++ & 0x3Fu);
++                } else if ((b0 & 0xF0) == 0xE0 && p + 1 < end) {
++                    const unsigned char b1 = *p++;
++                    const unsigned char b2 = *p++;
++                    cp = ((b0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
++                } else if ((b0 & 0xF8) == 0xF0 && p + 2 < end) {
++                    const unsigned char b1 = *p++;
++                    const unsigned char b2 = *p++;
++                    const unsigned char b3 = *p++;
++                    cp = ((b0 & 0x07u) << 18) | ((b1 & 0x3Fu) << 12) | ((b2 & 0x3Fu) << 6) | (b3 & 0x3Fu);
++                } else {
++                    return true;
++                }
++                if (!is_latin_cp(cp)) {
++                    return false;
++                }
++            }
++            return true;
++        };
++        const int V = m->hparams.vocab_size;
++        const int n_groups = (V + 3) / 4;
++        m->latin_group_mask.assign(static_cast<size_t>(n_groups), 0);
++        int kept = 0;
++        int kept_toks = 0;
++        for (int g = 0; g < n_groups; ++g) {
++            bool any = false;
++            for (int r = 0; r < 4; ++r) {
++                const int tid = g * 4 + r;
++                if (tid >= V || token_is_latin_safe(tid)) {
++                    any = true;
++                    if (tid < V) ++kept_toks;
++                }
++            }
++            if (any) {
++                m->latin_group_mask[static_cast<size_t>(g)] = 1;
++                ++kept;
++            }
++        }
++        m->latin_kept_groups = kept;
++        log_msg(TRANSCRIBE_LOG_LEVEL_INFO, "%s: latin lm_head mask keeps %d/%d 4-row groups (%d/%d tokens, %.1f%% pruned)",
++                kTag, kept, n_groups, kept_toks, V, 100.0 * (n_groups - kept) / std::max(1, n_groups));
++    }
+     // Input contract (docs/input-limits.md, bucket 1 "chunked"): long audio is
+     // cut by the reference energy chunker, so there is no input bound
+     // (caps.max_audio_ms = 0) and the LimitsBasis stays zero (no context cap
+@@ -969,13 +1068,25 @@
+ };
+ 
+ struct DecodeRequest {
+-    const std::vector<int32_t> * prompt    = nullptr;
+-    int                          cap       = 0;
+-    ggml_type                    kv_type   = GGML_TYPE_F32;
+-    DumpLevel                    dump      = DumpLevel::None;  // single stream only
+-    bool                         long_form = false;
++    const std::vector<int32_t> * prompt      = nullptr;
++    int                          cap         = 0;
++    ggml_type                    kv_type     = GGML_TYPE_F32;
++    DumpLevel                    dump        = DumpLevel::None;  // single stream only
++    bool                         long_form   = false;
++    bool                         latin_prune = false;
+ };
+ 
++static bool is_latin_language(const std::string & lang) {
++    static const char * const kLatin[] = {
++        "es", "en", "fr", "de", "it", "pt", "nl", "pl", "vi", "ca", "gl", "eu",
++        "ro", "sv", "da", "no", "fi", "cs", "sk", "hu", "tr", "id", "ms",
++    };
++    for (const char * c : kLatin) {
++        if (lang == c) return true;
++    }
++    return false;
++}
++
+ KvCache * ensure_cache(CohereV2Session * s, CohereV2Model * m, size_t idx, int n_ctx, int T, ggml_type type) {
+     if (s->caches.size() <= idx) {
+         s->caches.resize(idx + 1);
+@@ -1063,6 +1174,12 @@
          opt.force_vec_dot = force_for(P, B);
          opt.dumps_decoder = single && !req.long_form && req.dump >= DumpLevel::Decoder;
          opt.dumps_full    = single && !req.long_form && req.dump >= DumpLevel::Full;
 +        opt.need_logits   = single && req.long_form && req.dump != DumpLevel::None;
 +        const bool sliced = !opt.dumps_decoder && !opt.need_logits && P > 1;
++        if (req.latin_prune && !m->latin_group_mask.empty() && !opt.dumps_decoder && !opt.need_logits) {
++            opt.lm_head_group_mask = m->latin_group_mask.data();
++            opt.lm_head_n_groups   = static_cast<int32_t>(m->latin_group_mask.size());
++        }
          if (const auto st = prepare_compute_ctx(s, 8192, 4096); st != TRANSCRIBE_OK) {
              return st;
          }
-@@ -1081,10 +1118,11 @@
+@@ -1081,10 +1198,11 @@
          if (single && req.long_form && req.dump != DumpLevel::None) {
              transcribe::debug::dump_tensor("dec.logits_raw", dg.logits, kTag);
          }
@@ -948,7 +3025,7 @@ diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/model.cpp transcribe_s
              streams[b].n_past = P;
          }
      }
-@@ -1103,13 +1141,10 @@
+@@ -1103,13 +1221,10 @@
              }
          }
      }
@@ -965,11 +3042,15 @@ diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/model.cpp transcribe_s
      DecodeGraph      sg;
      std::vector<int> sg_active;
      int              sg_window = 0;
-@@ -1128,16 +1163,17 @@
+@@ -1128,16 +1243,21 @@
          DecodeOptions opt;
          opt.n_tok         = 1;
          opt.force_vec_dot = force_for(1, nb);
 +        opt.need_logits   = single && step == 8 && !req.long_form && req.dump >= DumpLevel::Full;
++        if (req.latin_prune && !m->latin_group_mask.empty() && !opt.dumps_decoder && !opt.need_logits) {
++            opt.lm_head_group_mask = m->latin_group_mask.data();
++            opt.lm_head_n_groups   = static_cast<int32_t>(m->latin_group_mask.size());
++        }
          DecodeGraph dg;
          if (static_steps) {
              // Self-attention spans a power-of-two window (>= every active
@@ -985,7 +3066,7 @@ diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/model.cpp transcribe_s
              while (win < need) {
                  win *= 2;
              }
-@@ -1166,7 +1202,7 @@
+@@ -1166,7 +1286,7 @@
                  return TRANSCRIBE_ERR_BACKEND;
              }
          } else {
@@ -994,7 +3075,7 @@ diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/model.cpp transcribe_s
                  // Reserve the scheduler for the longest step of this decode so
                  // the per-step allocations never regrow the compute buffer.
                  std::vector<DecStream> worst = act;
-@@ -1178,7 +1214,7 @@
+@@ -1178,7 +1298,7 @@
                      ggml_backend_sched_reset(s->sched);
                      ggml_backend_sched_reserve(s->sched, wg.graph);
                  }
@@ -1003,6 +3084,54 @@ diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/model.cpp transcribe_s
              }
              if (const auto st = prepare_compute_ctx(s, 8192, 4096); st != TRANSCRIBE_OK) {
                  return st;
+@@ -1450,9 +1570,10 @@
+         dr.prompt    = &rc.prompt;
+         dr.cap       = rc.cap;
+         dr.kv_type   = rc.kv_type;
+-        dr.dump      = dump;
+-        dr.long_form = long_form;
+-        st           = decode_streams(s, m, { &enc }, dr, outs);
++        dr.dump        = dump;
++        dr.long_form   = long_form;
++        dr.latin_prune = is_latin_language(rc.language);
++        st             = decode_streams(s, m, { &enc }, dr, outs);
+         if (!outs.empty()) {
+             pr.text      = m->text.decode(outs[0].generated.data(), outs[0].generated.size());
+             pr.truncated = outs[0].truncated;
+@@ -1628,6 +1749,7 @@
+         dr.prompt          = &rc.prompt;
+         dr.cap             = rc.cap;
+         dr.kv_type         = rc.kv_type;
++        dr.latin_prune     = is_latin_language(rc.language);
+         const auto    st   = decode_streams(s, m, ep, dr, outs);
+         const int64_t dt   = ggml_time_us() - t_dec0;
+         const int64_t dper = dt / static_cast<int64_t>(ok_idx.size());
+diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/text.cpp transcribe_src/src/arch/cohere_v2/text.cpp
+--- transcribe_orig/src/arch/cohere_v2/text.cpp	2026-12-07 16:26:10
++++ transcribe_src/src/arch/cohere_v2/text.cpp	2026-12-31 09:32:52
+@@ -788,6 +788,10 @@
+            (token_type_[id] == kTokenTypeControl || token_type_[id] == kTokenTypeUnknown);
+ }
+ 
++int32_t TextProcessor::token_type(int32_t id) const {
++    return id >= 0 && static_cast<size_t>(id) < token_type_.size() ? token_type_[id] : 0;
++}
++
+ const std::string & TextProcessor::token(int32_t id) const {
+     static const std::string empty;
+     return id >= 0 && static_cast<size_t>(id) < tokens_.size() ? tokens_[id] : empty;
+diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/text.h transcribe_src/src/arch/cohere_v2/text.h
+--- transcribe_orig/src/arch/cohere_v2/text.h	2026-12-07 16:26:10
++++ transcribe_src/src/arch/cohere_v2/text.h	2026-12-31 09:32:52
+@@ -71,6 +71,8 @@
+ 
+     bool is_special(int32_t id) const;
+ 
++    int32_t token_type(int32_t id) const;
++
+     int n_tokens() const { return static_cast<int>(tokens_.size()); }
+ 
+     const std::string & token(int32_t id) const;
 diff -ruN -x .DS_Store transcribe_orig/src/arch/cohere_v2/weights.h transcribe_src/src/arch/cohere_v2/weights.h
 --- transcribe_orig/src/arch/cohere_v2/weights.h	2026-12-07 16:26:10
 +++ transcribe_src/src/arch/cohere_v2/weights.h	2026-12-31 08:51:01
